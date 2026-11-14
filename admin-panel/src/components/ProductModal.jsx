@@ -2,6 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { ImagePlus, X } from 'lucide-react';
 
 const COLLECTIONS = [
+  'Classic Cinema',
+  'Literature & Poetry',
+  'Vintage Kolkata',
+  'Theatre & Culture',
+  'Modern Bangla',
   'Bengali Detective Legends',
   'Bengali Cinema',
   'Tagore Literary',

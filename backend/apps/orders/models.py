@@ -1,0 +1,152 @@
+"""
+Order and OrderItem Database Models (PostgreSQL)
+-----------------------------------------------
+Stores customer orders, fulfillment lifecycle statuses, delivery tracking,
+and individual line items linked to the poster catalog[cite: 1].
+"""
+
+from django.db import models
+from django.conf import settings
+from apps.products.models import Poster
+
+
+class Order(models.Model):
+    """
+    Main order record stored in PostgreSQL (`orders_order`)[cite: 1].
+    Created upon successful customer checkout and subsequently updated
+    by administrators to manage shipping and delivery tracking[cite: 1].
+    """
+
+    STATUS_CHOICES = [
+        ('PENDING', 'Pending Payment / Confirmation'),
+        ('PROCESSING', 'Processing & Printing'),
+        ('SHIPPED', 'Dispatched / In Transit'),
+        ('OUT_FOR_DELIVERY', 'Out for Delivery'),
+        ('DELIVERED', 'Delivered'),
+        ('CANCELLED', 'Cancelled'),
+    ]
+
+    # Reference to the registered customer account[cite: 1]
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='orders',
+        help_text="Customer account associated with this purchase[cite: 1]."
+    )
+
+    # Shipping and delivery contact information[cite: 1]
+    full_name = models.CharField(
+        max_length=200,
+        help_text="Recipient's full name[cite: 1]."
+    )
+    phone = models.CharField(
+        max_length=20,
+        help_text="Delivery contact phone number[cite: 1]."
+    )
+    address = models.TextField(
+        help_text="Complete street address, apartment, or landmark[cite: 1]."
+    )
+    city = models.CharField(
+        max_length=100,
+        help_text="Destination city or district[cite: 1]."
+    )
+    pincode = models.CharField(
+        max_length=10,
+        help_text="Postal PIN code[cite: 1]."
+    )
+
+    # Financial and lifecycle status tracking[cite: 1]
+    total_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        help_text="Total order amount in INR[cite: 1]."
+    )
+    status = models.CharField(
+        max_length=30,
+        choices=STATUS_CHOICES,
+        default='PROCESSING',
+        help_text="Current fulfillment lifecycle state[cite: 1]."
+    )
+
+    # Courier and tracking attributes managed via Admin Panel[cite: 1]
+    courier_name = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        help_text="Logistics provider (e.g., Blue Dart, Delhivery, India Post)[cite: 1]."
+    )
+    tracking_number = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        help_text="Consignment / AWB tracking identifier[cite: 1]."
+    )
+    delivery_notes = models.TextField(
+        blank=True,
+        null=True,
+        help_text="Administrative or fulfillment dispatch notes[cite: 1]."
+    )
+
+    # Timestamps[cite: 1]
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'orders_order'
+        verbose_name = 'Customer Order'
+        verbose_name_plural = 'Customer Orders'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"Order #{self.id} - {self.full_name} ({self.status})"
+
+
+class OrderItem(models.Model):
+    """
+    Line items within an order stored in PostgreSQL (`orders_orderitem`)[cite: 1].
+    Preserves historical product reference, dimension, frame style, and unit price[cite: 1].
+    """
+
+    order = models.ForeignKey(
+        Order,
+        on_delete=models.CASCADE,
+        related_name='items',
+        help_text="Parent order reference[cite: 1]."
+    )
+    poster = models.ForeignKey(
+        Poster,
+        on_delete=models.PROTECT,
+        related_name='order_items',
+        help_text="Catalog poster item purchased (protected from cascading deletion)[cite: 1]."
+    )
+
+    # Customization choices[cite: 1]
+    size = models.CharField(
+        max_length=10,
+        default='A4',
+        help_text="Print size (e.g., A4, A3, A2)[cite: 1]."
+    )
+    frame_type = models.CharField(
+        max_length=50,
+        default='None',
+        help_text="Framing selection (e.g., None, Black Wood, Teak, Acrylic Glass)[cite: 1]."
+    )
+
+    # Unit price captured at the moment of checkout[cite: 1]
+    price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        help_text="Unit price per item in INR at the time of purchase[cite: 1]."
+    )
+    quantity = models.PositiveIntegerField(
+        default=1,
+        help_text="Quantity ordered[cite: 1]."
+    )
+
+    class Meta:
+        db_table = 'orders_orderitem'
+        verbose_name = 'Order Line Item'
+        verbose_name_plural = 'Order Line Items'
+
+    def __str__(self):
+        return f"{self.quantity}x {self.poster.title} ({self.size}) [Order #{self.order_id}]"

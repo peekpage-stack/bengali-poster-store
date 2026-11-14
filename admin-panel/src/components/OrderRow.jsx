@@ -4,7 +4,9 @@ const STYLE = {
   processing: 'bg-terracotta-tint text-terracotta-dark',
   packed: 'bg-gold/20 text-[#7a5f1d]',
   shipped: 'bg-sky-100 text-sky-800',
+  out_for_delivery: 'bg-purple-100 text-purple-800',
   delivered: 'bg-emerald-100 text-emerald-800',
+  cancelled: 'bg-red-100 text-red-800',
 };
 
 export const StatusBadge = ({ status }) => (

@@ -1,0 +1,26 @@
+# Core Django web framework
+Django>=5.0,<6.0
+
+# Django REST Framework for building APIs
+djangorestframework>=3.15.0
+
+# JWT Authentication for DRF (Customer login sessions)
+djangorestframework-simplejwt>=5.3.1
+
+# Cross-Origin Resource Sharing to allow React frontends to talk to Django
+django-cors-headers>=4.3.1
+
+# PostgreSQL database adapter for Django ORM (Store DB)
+psycopg2-binary>=2.9.9
+
+# MongoDB driver for Python (Admin Auth & Logs)
+pymongo>=4.6.2
+
+# Password hashing library for MongoDB admin credentials
+bcrypt>=4.1.2
+
+# Loads environment variables from the .env file
+python-dotenv>=1.0.1
+
+# Image processing library required for Django ImageField (Poster uploads)
+Pillow>=10.2.0

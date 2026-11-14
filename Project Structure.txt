@@ -1,0 +1,50 @@
+bengali-poster-store/
+├── .gitignore                      # Ignores node_modules, venv, .env, build outputs
+├── README.md                       # Documentation & setup guide for the repo
+├── firebase.json                   # Firebase Hosting configuration for customer frontend
+├── docker-compose.yml              # Optional: For running Django & local services together
+│
+├── backend/                        # Django REST Framework API (Containerized for Google Cloud Run)
+│   ├── Dockerfile
+│   ├── manage.py
+│   ├── requirements.txt            # Python dependencies (django, djangorestframework, pymongo, psycopg2, etc.)
+│   ├── config/                     # Django core settings
+│   │   ├── __init__.py
+│   │   ├── asgi.py
+│   │   ├── settings.py             # Configured for Supabase Postgres + MongoDB Atlas
+│   │   ├── urls.py
+│   │   └── wsgi.py
+│   ├── apps/
+│   │   ├── products/               # Poster catalog, sizes, variants, pricing
+│   │   ├── orders/                 # Customer checkouts and order fulfillment
+│   │   ├── accounts/               # Customer authentication & profiles
+│   │   └── admin_panel/            # Admin backend handlers & MongoDB logs
+│   └── utils/
+│       └── gcs_storage.py          # Custom storage backend handler for Google Cloud Storage
+│
+├── customer-frontend/              # React Storefront (Deployed to Firebase Hosting)
+│   ├── package.json
+│   ├── tailwind.config.js          # Tailwind CSS with glassmorphism effects
+│   ├── vite.config.js
+│   ├── public/
+│   └── src/
+│       ├── assets/
+│       ├── components/             # Navbar, Footer, ProductCard, CartDrawer, FrameVisualizer
+│       ├── context/                # CartContext (localStorage) & AuthContext
+│       ├── pages/                  # Home, ProductDetail, Login, Register, Checkout, OrderTracking
+│       ├── services/               # Axios client pointing to Django Cloud Run API
+│       ├── App.jsx
+│       └── main.jsx
+│
+└── admin-panel/                    # React Admin Dashboard (Run Locally on HP OMEN, MongoDB + Django)
+    ├── package.json
+    ├── tailwind.config.js          # Tailwind config for dashboard layout
+    ├── vite.config.js
+    └── src/
+        ├── assets/
+        ├── components/             # Sidebar, Header, ProductModal (1-image upload + price/stock), OrderRow
+        ├── context/                # AdminAuthContext (MongoDB validated sessions)
+        ├── pages/                  # AdminLogin, Dashboard, ProductManager, OrderFulfillment
+        ├── services/               # Admin API services connecting to Django & MongoDB
+        ├── App.jsx
+        └── main.jsx

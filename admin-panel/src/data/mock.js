@@ -180,4 +180,4 @@ export const initialOrders = [
   },
 ];
 
-export const ORDER_STATUSES = ['processing', 'packed', 'shipped', 'delivered'];
+export const ORDER_STATUSES = ['processing', 'shipped', 'out_for_delivery', 'delivered', 'cancelled'];

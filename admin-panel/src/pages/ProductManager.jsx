@@ -23,14 +23,23 @@ export default function ProductManager() {
   );
 
   const save = async (p) => {
-    const saved = await saveProduct(p);
-    setProducts((list) => (saved.id ? list.map((x) => (x.id === saved.id ? saved : x)) : [{ ...saved, id: Date.now() }, ...list]));
-    setModal(null);
+    try {
+      await saveProduct(p);
+      const updated = await getProducts();
+      setProducts(updated);
+      setModal(null);
+    } catch (err) {
+      alert(err.response?.data?.detail || err.response?.data?.error || 'Failed to save product');
+    }
   };
   const remove = async (p) => {
     if (!window.confirm(`Delete "${p.title}"? This cannot be undone.`)) return;
-    await deleteProduct(p.id);
-    setProducts((list) => list.filter((x) => x.id !== p.id));
+    try {
+      await deleteProduct(p.id);
+      setProducts((list) => list.filter((x) => x.id !== p.id));
+    } catch (err) {
+      alert('Failed to delete product');
+    }
   };
 
   return (
