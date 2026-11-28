@@ -1,127 +1,229 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { AlertTriangle, Pencil, Plus, Search, Trash2 } from 'lucide-react';
-import { deleteProduct, getProducts, saveProduct } from '../services/adminService';
+import { adminProductsApi } from '../services/productManagementApi';
+import { getApiErrorMessage } from '../services/api';
 import ProductModal from '../components/ProductModal.jsx';
 
-const STATUS = { live: 'bg-emerald-100 text-emerald-800', draft: 'bg-sand text-muted', archived: 'bg-line/60 text-muted' };
-const LOW_STOCK_THRESHOLD = 25;
+const formatUpdatedAt = (value) => {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString('en-IN');
+};
 
 export default function ProductManager() {
   const location = useLocation();
   const [products, setProducts] = useState([]);
+  const [lowStockThreshold, setLowStockThreshold] = useState(null);
   const [q, setQ] = useState('');
-  const [modal, setModal] = useState(location.state?.add ? {} : null); // {} = new, product = edit, null = closed
+  const [listLoading, setListLoading] = useState(true);
+  const [listError, setListError] = useState('');
+  const [modalOpen, setModalOpen] = useState(Boolean(location.state?.add));
+  const [editingProduct, setEditingProduct] = useState(null);
+  const [editLoading, setEditLoading] = useState(false);
+  const [failedEditId, setFailedEditId] = useState(null);
+  const [editError, setEditError] = useState('');
+  const [notice, setNotice] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
 
-  useEffect(() => { getProducts().then(setProducts); }, []);
-
-  const filtered = products.filter(
-    (p) =>
-      p.title.toLowerCase().includes(q.toLowerCase()) ||
-      (p.bengaliTitle && p.bengaliTitle.includes(q)) ||
-      (p.sku && p.sku.toLowerCase().includes(q.toLowerCase()))
-  );
-
-  const save = async (p) => {
+  const loadProducts = useCallback(async () => {
+    setListLoading(true);
+    setListError('');
     try {
-      await saveProduct(p);
-      const updated = await getProducts();
-      setProducts(updated);
-      setModal(null);
-    } catch (err) {
-      alert(err.response?.data?.detail || err.response?.data?.error || 'Failed to save product');
+      const result = await adminProductsApi.getAllWithMetadata();
+      setProducts(result.products);
+      setLowStockThreshold(result.lowStockThreshold);
+      return true;
+    } catch (error) {
+      setListError(getApiErrorMessage(error, 'Could not load products.'));
+      return false;
+    } finally {
+      setListLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadProducts();
+  }, [loadProducts]);
+
+  const filtered = products.filter((product) => {
+    const query = q.toLowerCase();
+    return product.title.toLowerCase().includes(query)
+      || product.bengaliTitle.includes(q)
+      || product.category.toLowerCase().includes(query);
+  });
+
+  const openNew = () => {
+    setEditingProduct(null);
+    setNotice(null);
+    setModalOpen(true);
+  };
+
+  const openEdit = async (id) => {
+    setEditLoading(true);
+    setEditError('');
+    setFailedEditId(null);
+    try {
+      setEditingProduct(await adminProductsApi.getById(id));
+      setModalOpen(true);
+    } catch (error) {
+      setEditError(getApiErrorMessage(error, 'Could not load the latest product data.'));
+      setFailedEditId(id);
+    } finally {
+      setEditLoading(false);
     }
   };
-  const remove = async (p) => {
-    if (!window.confirm(`Delete "${p.title}"? This cannot be undone.`)) return;
-    try {
-      await deleteProduct(p.id);
-      setProducts((list) => list.filter((x) => x.id !== p.id));
-    } catch (err) {
-      alert('Failed to delete product');
+
+  const save = async (product) => {
+    if (editingProduct) {
+      await adminProductsApi.update(editingProduct.id, product);
+    } else {
+      await adminProductsApi.create(product);
+    }
+    setModalOpen(false);
+    setEditingProduct(null);
+    setNotice({ type: 'success', text: `Product ${editingProduct ? 'updated' : 'created'} successfully.` });
+    if (!await loadProducts()) {
+      setNotice({ type: 'error', text: 'Product saved, but the list could not be refreshed. Use Retry to reload it.' });
     }
   };
+
+  const remove = async (product) => {
+    if (!window.confirm(`Delete "${product.title}"? This cannot be undone.`)) return;
+    setNotice(null);
+    setDeletingId(product.id);
+    try {
+      await adminProductsApi.delete(product.id);
+      setNotice({ type: 'success', text: `"${product.title}" was deleted.` });
+      if (!await loadProducts()) {
+        setNotice({ type: 'error', text: 'Product deleted, but the list could not be refreshed. Use Retry to reload it.' });
+      }
+    } catch (error) {
+      setNotice({
+        type: 'error',
+        text: getApiErrorMessage(error, 'Could not delete this product.'),
+      });
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const activeCount = products.filter((product) => product.isActive).length;
+  const lowStockCount = lowStockThreshold === null
+    ? null
+    : products.filter((product) => product.isActive && product.stock > 0 && product.stock <= lowStockThreshold).length;
 
   return (
     <div className="mx-auto max-w-6xl">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-4xl md:text-5xl">Products</h1>
-          <p className="mt-1 text-muted">{products.length} curated Bengal posters in active catalogue · <span className="text-amber-700 font-medium">{products.filter(p => p.status === 'live' && p.stock <= LOW_STOCK_THRESHOLD).length} low stock</span></p>
+          <p className="mt-1 text-muted">
+            {products.length} products · {activeCount} active in storefront ·{' '}
+            <span className="font-medium text-amber-700">
+              {lowStockCount === null ? 'Low-stock threshold unavailable' : `${lowStockCount} low stock (≤ ${lowStockThreshold})`}
+            </span>
+          </p>
         </div>
-        <button className="btn btn-primary" onClick={() => setModal({})}><Plus size={17} /> Add poster</button>
+        <button className="btn btn-primary" onClick={openNew}><Plus size={17} /> Add poster</button>
       </div>
+
+      {notice && (
+        <div className={`mt-4 rounded-lg border p-3 text-sm ${notice.type === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'}`} role="status">
+          {notice.text}
+        </div>
+      )}
+
+      {editError && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700" role="alert">
+          <span>{editError}</span>
+          {failedEditId !== null && <button className="font-semibold underline" onClick={() => openEdit(failedEditId)}>Retry loading product</button>}
+        </div>
+      )}
 
       <div className="relative mt-6 max-w-sm">
         <Search size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-faint" />
         <input
           className="field pl-10"
-          placeholder="Search posters by title, Bengali name, SKU..."
+          placeholder="Search by title, Bengali name, or category..."
           aria-label="Search posters"
           value={q}
-          onChange={(e) => setQ(e.target.value)}
+          onChange={(event) => setQ(event.target.value)}
         />
       </div>
 
       <div className="card mt-4 overflow-x-auto">
         <table className="w-full text-left text-sm">
           <thead className="bg-paper text-xs text-muted">
-            <tr>{['Poster', 'Collection', 'Pricing', 'Inventory', 'Status', ''].map((h) => <th key={h} className="px-4 py-2.5 font-semibold">{h}</th>)}</tr>
+            <tr>{['Poster', 'Category', 'Base price', 'Stock', 'Status', 'Updated', ''].map((heading) => <th key={heading} className="px-4 py-2.5 font-semibold">{heading}</th>)}</tr>
           </thead>
           <tbody>
-            {filtered.map((p) => (
-              <tr key={p.id} className="border-t border-line/70">
+            {listLoading ? (
+              <tr><td colSpan={7} className="px-4 py-10 text-center text-muted">Loading products…</td></tr>
+            ) : listError ? (
+              <tr>
+                <td colSpan={7} className="px-4 py-10 text-center">
+                  <p className="text-danger">{listError}</p>
+                  <button className="mt-2 font-semibold text-terracotta underline" onClick={loadProducts}>Retry</button>
+                </td>
+              </tr>
+            ) : filtered.map((product) => (
+              <tr key={product.id} className="border-t border-line/70">
                 <td className="px-4 py-3">
                   <div className="flex items-center gap-3">
-                    <span className="grid h-14 w-10 shrink-0 place-items-center overflow-hidden rounded-md bg-terracotta-tint text-[10px] text-terracotta-dark shadow-xs border border-line">
-                      {p.image ? (
-                        <img src={p.image} alt={p.title} className="h-full w-full object-cover" />
-                      ) : (
-                        'No img'
-                      )}
+                    <span className="grid h-14 w-10 shrink-0 place-items-center overflow-hidden rounded-md border border-line bg-terracotta-tint text-[10px] text-terracotta-dark shadow-xs">
+                      {product.image ? <img src={product.image} alt={product.title} className="h-full w-full object-cover" /> : 'No img'}
                     </span>
                     <div>
-                      <p className="font-semibold text-ink leading-tight">{p.title}</p>
-                      {p.bengaliTitle && (
-                        <p className="font-bangla text-xs text-terracotta mt-0.5">{p.bengaliTitle}</p>
-                      )}
-                      <p className="text-[10px] font-mono text-muted mt-0.5">{p.sku || `/product/${p.slug}`}</p>
+                      <p className="font-semibold leading-tight text-ink">{product.title}</p>
+                      {product.bengaliTitle && <p className="mt-0.5 font-bangla text-xs text-terracotta">{product.bengaliTitle}</p>}
+                      <p className="mt-0.5 text-[10px] font-mono text-muted">ID: {product.id}</p>
                     </div>
                   </div>
                 </td>
-                <td className="px-4 py-3 text-muted text-xs font-medium">{p.collection}</td>
-                <td className="px-4 py-3">
-                  <p className="font-semibold text-ink">₹{p.price.toLocaleString('en-IN')}</p>
-                  <p className="text-[10px] text-muted">A4 base · A5: ₹59 · A3: ₹149</p>
-                </td>
-                <td className={`px-4 py-3 ${p.stock <= LOW_STOCK_THRESHOLD && p.status === 'live' ? 'font-semibold text-amber-700' : ''} ${p.stock <= 10 && p.status === 'live' ? '!text-danger' : ''}`}>
+                <td className="px-4 py-3 text-xs font-medium text-muted">{product.category}</td>
+                <td className="px-4 py-3 font-semibold text-ink">₹{Number(product.basePrice).toLocaleString('en-IN')}</td>
+                <td className={`px-4 py-3 ${product.stock > 0 && lowStockThreshold !== null && product.stock <= lowStockThreshold && product.isActive ? 'font-semibold text-amber-700' : ''} ${product.stock === 0 && product.isActive ? '!text-danger' : ''}`}>
                   <div className="flex items-center gap-1.5">
-                    {p.stock <= LOW_STOCK_THRESHOLD && p.status === 'live' && (
-                      <AlertTriangle size={13} className={p.stock <= 10 ? 'text-danger' : 'text-amber-500'} />
+                    {product.stock === 0 && product.isActive && (
+                      <AlertTriangle size={13} className="text-danger" />
                     )}
-                    <p className="font-medium">{p.stock} in stock</p>
+                    {product.stock > 0 && lowStockThreshold !== null && product.stock <= lowStockThreshold && product.isActive && (
+                      <AlertTriangle size={13} className="text-amber-500" />
+                    )}
+                    <p className="font-medium">{product.stock} in stock</p>
                   </div>
-                  {p.sold && <p className="text-[10px] text-muted">{p.sold} orders fulfilled</p>}
                 </td>
                 <td className="px-4 py-3">
-                  <span className={`rounded-full px-2.5 py-1 text-xs font-semibold capitalize ${STATUS[p.status]}`}>
-                    {p.status}
+                  <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${product.isActive ? 'bg-emerald-100 text-emerald-800' : 'bg-sand text-muted'}`}>
+                    {product.isActive ? 'Active' : 'Inactive'}
                   </span>
                 </td>
+                <td className="whitespace-nowrap px-4 py-3 text-xs text-muted">{formatUpdatedAt(product.updatedAt)}</td>
                 <td className="px-4 py-3">
                   <div className="flex justify-end gap-1">
-                    <button className="rounded p-2 hover:bg-sand" aria-label={`Edit ${p.title}`} onClick={() => setModal(p)}><Pencil size={16} /></button>
-                    <button className="rounded p-2 text-danger hover:bg-sand" aria-label={`Delete ${p.title}`} onClick={() => remove(p)}><Trash2 size={16} /></button>
+                    <button className="rounded p-2 hover:bg-sand" aria-label={`Edit ${product.title}`} onClick={() => openEdit(product.id)} disabled={editLoading || deletingId === product.id}><Pencil size={16} /></button>
+                    <button className="rounded p-2 text-danger hover:bg-sand" aria-label={`Delete ${product.title}`} onClick={() => remove(product)} disabled={deletingId === product.id}><Trash2 size={16} /></button>
                   </div>
                 </td>
               </tr>
             ))}
-            {!filtered.length && <tr><td colSpan={6} className="px-4 py-10 text-center text-muted">No posters match "{q}".</td></tr>}
+            {!listLoading && !listError && filtered.length === 0 && (
+              <tr>
+                <td colSpan={7} className="px-4 py-10 text-center text-muted">
+                  {products.length === 0 ? 'No products yet. Add a poster to get started.' : `No products match "${q}".`}
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
 
-      {modal && <ProductModal product={modal.id ? modal : null} onSave={save} onClose={() => setModal(null)} />}
+      {editLoading && <p className="mt-3 text-sm text-muted" role="status">Loading the latest product details…</p>}
+      {modalOpen && <ProductModal product={editingProduct} onSave={save} onClose={() => {
+        setModalOpen(false);
+        setEditingProduct(null);
+      }} />}
     </div>
   );
 }

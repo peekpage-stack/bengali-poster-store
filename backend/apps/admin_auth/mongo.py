@@ -19,8 +19,15 @@ def get_mongo_client():
     """
     global _mongo_client
     if _mongo_client is None:
-        # Connects to the MongoDB Atlas cluster or local URI
-        _mongo_client = pymongo.MongoClient(settings.MONGO_URI)
+        mongo_options = {}
+        if settings.MONGO_TLS:
+            mongo_options['tls'] = True
+        _mongo_client = pymongo.MongoClient(
+            settings.MONGO_URI,
+            serverSelectionTimeoutMS=settings.MONGO_CONNECT_TIMEOUT_MS,
+            connectTimeoutMS=settings.MONGO_CONNECT_TIMEOUT_MS,
+            **mongo_options,
+        )
     return _mongo_client
 
 def get_mongo_db():

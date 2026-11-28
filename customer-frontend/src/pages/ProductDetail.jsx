@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import {
   Heart,
@@ -9,7 +9,8 @@ import {
   RotateCcw,
   Share2,
   Star,
-  ChevronRight
+  ChevronRight,
+  AlertCircle
 } from 'lucide-react';
 import FrameVisualizer from '../components/FrameVisualizer';
 import ProductCard from '../components/ProductCard';
@@ -19,8 +20,7 @@ import {
   productsApi,
   PRODUCT_SIZES,
   FRAME_FINISHES,
-  MAT_OPTIONS,
-  MOCK_PRODUCTS
+  MAT_OPTIONS
 } from '../services/api';
 
 export default function ProductDetail() {
@@ -30,9 +30,11 @@ export default function ProductDetail() {
 
   const [product, setProduct] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [relatedProducts, setRelatedProducts] = useState([]);
 
   // Customization state
-  const [selectedSize, setSelectedSize] = useState(PRODUCT_SIZES[1]); // Default A2
+  const [selectedSize, setSelectedSize] = useState(PRODUCT_SIZES[1]); // Default A4
   const [selectedFrame, setSelectedFrame] = useState(FRAME_FINISHES[0]); // Default unframed
   const [selectedMat, setSelectedMat] = useState(MAT_OPTIONS[0]); // Default flush
   const [quantity, setQuantity] = useState(1);
@@ -42,13 +44,43 @@ export default function ProductDetail() {
   useEffect(() => {
     window.scrollTo(0, 0);
     setLoading(true);
-    productsApi.getById(id).then((data) => {
-      setProduct(data);
-      setLoading(false);
-    });
+    setError(null);
+    productsApi
+      .getById(id)
+      .then((data) => {
+        if (!data) {
+          setError('Artwork not found in the atelier archives.');
+          setProduct(null);
+        } else {
+          setProduct(data);
+        }
+        setLoading(false);
+      })
+      .catch((err) => {
+        const notFound = err?.response?.status === 404;
+        setError(notFound ? 'Artwork not found in the atelier archives.' : (err.message || 'Unable to consult archival folio.'));
+        setProduct(null);
+        setLoading(false);
+      });
   }, [id]);
 
-  if (loading || !product) {
+  useEffect(() => {
+    if (product) {
+      productsApi
+        .getAll()
+        .then((data) => {
+          const list = (data.results || []).filter((p) => p.id !== product.id);
+          const sameCat = list.filter((p) => p.category === product.category);
+          const otherCat = list.filter((p) => p.category !== product.category);
+          setRelatedProducts([...sameCat, ...otherCat].slice(0, 4));
+        })
+        .catch(() => {
+          setRelatedProducts([]);
+        });
+    }
+  }, [product]);
+
+  if (loading) {
     return (
       <div className="min-h-screen py-20 flex items-center justify-center">
         <div className="text-center space-y-3">
@@ -59,13 +91,32 @@ export default function ProductDetail() {
     );
   }
 
+  if (error || !product) {
+    return (
+      <div className="min-h-screen py-20 bg-surface flex items-center justify-center">
+        <div className="max-w-md w-full mx-auto p-6 sm:p-8 text-center space-y-4 bg-surface-container-low rounded-3xl border border-surface-container">
+          <div className="w-12 h-12 rounded-full bg-error/10 text-error flex items-center justify-center mx-auto">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <h2 className="font-headline text-2xl text-on-surface">Artwork Not Found</h2>
+          <p className="text-xs sm:text-sm font-body text-on-surface-variant leading-relaxed">
+            {error || 'This plate does not exist or has been retired from the active atelier catalog.'}
+          </p>
+          <div className="pt-2">
+            <Link
+              to="/shop"
+              className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-primary text-on-primary font-label text-xs font-semibold hover:bg-primary-hover transition-colors"
+            >
+              <span>Explore Complete Catalog</span>
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const isFavorited = isInWishlist(product.id);
-  const currentPrice = calculateUnitPrice
-    ? calculateUnitPrice(product.price || 69, selectedSize, selectedFrame, selectedMat)
-    : (selectedSize?.id ? getPosterBasePrice(selectedSize.id) : 69);
-  const currentOriginalPrice = Math.round(
-    (product.originalPrice || 99) * (selectedSize?.priceMultiplier || 1) + (selectedFrame?.price || 0) + (selectedMat?.price || 0)
-  );
+  const currentPrice = calculateUnitPrice(product.price, selectedSize, selectedFrame, selectedMat);
 
   const handleAddToCart = () => {
     addToCart(product, {
@@ -81,8 +132,6 @@ export default function ProductDetail() {
     setCopiedNotice(true);
     setTimeout(() => setCopiedNotice(false), 2500);
   };
-
-  const relatedProducts = MOCK_PRODUCTS.filter((p) => p.id !== product.id).slice(0, 4);
 
   return (
     <div className="min-h-screen pb-16 sm:pb-20 bg-surface w-full max-w-full overflow-x-hidden">
@@ -106,6 +155,7 @@ export default function ProductDetail() {
               product={product}
               selectedSize={selectedSize}
               setSelectedSize={setSelectedSize}
+              availableSizes={PRODUCT_SIZES.filter((size) => size.id === 'A4')}
               selectedFrame={selectedFrame}
               setSelectedFrame={setSelectedFrame}
               selectedMat={selectedMat}
@@ -135,18 +185,26 @@ export default function ProductDetail() {
                 {product.bengaliTitle}
               </p>
 
-              {/* Rating & Reviews */}
-              <div className="flex items-center gap-2 sm:gap-3 pt-1">
-                <div className="flex items-center text-amber-600">
-                  {[...Array(5)].map((_, i) => (
-                    <Star key={i} className="w-3.5 h-3.5 fill-current" />
-                  ))}
+              {/* Rating & Reviews (Displayed when provided; otherwise clean curatorial note) */}
+              {product.rating ? (
+                <div className="flex items-center gap-2 sm:gap-3 pt-1">
+                  <div className="flex items-center text-amber-600">
+                    {[...Array(5)].map((_, i) => (
+                      <Star key={i} className="w-3.5 h-3.5 fill-current" />
+                    ))}
+                  </div>
+                  <span className="text-xs font-label font-bold text-on-surface">{product.rating}</span>
+                  <span className="text-xs font-label text-on-surface-variant">
+                    ({product.reviewsCount} Patron Reviews)
+                  </span>
                 </div>
-                <span className="text-xs font-label font-bold text-on-surface">{product.rating}</span>
-                <span className="text-xs font-label text-on-surface-variant">
-                  ({product.reviewsCount} Patron Reviews)
-                </span>
-              </div>
+              ) : (
+                <div className="pt-1">
+                  <span className="text-xs font-label text-on-surface-variant italic">
+                    Original archival acquisition • Direct from atelier
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Pricing Summary */}
@@ -159,23 +217,23 @@ export default function ProductDetail() {
                   <span className="font-headline text-2xl sm:text-3xl font-semibold text-on-surface">
                     ₹{currentPrice * quantity}
                   </span>
-                  <span className="text-xs sm:text-sm font-label text-on-surface-variant/60 line-through">
-                    ₹{currentOriginalPrice * quantity}
-                  </span>
                 </div>
               </div>
 
               <div className="text-right">
                 <span className="inline-block px-2 sm:px-2.5 py-1 rounded-md bg-tertiary/10 text-tertiary font-label text-[10px] sm:text-xs font-bold uppercase tracking-wider">
-                  Heritage Offer
+                  Server Quote
                 </span>
-                <p className="text-[10px] text-on-surface-variant mt-0.5">Free Express Dispatch</p>
+                <p className="text-[10px] text-on-surface-variant mt-0.5">Final total confirmed at checkout</p>
               </div>
             </div>
 
             {/* Synopsis Brief */}
             <p className="text-xs sm:text-sm font-body text-on-surface-variant leading-relaxed">
               {product.synopsis}
+            </p>
+            <p className="text-[11px] font-label text-on-surface-variant">
+              Online checkout currently supports A4, unframed prints. Other sizes and finishes are unavailable until their pricing is configured.
             </p>
 
             {/* Quantity Stepper & Add to Bag CTA */}
@@ -342,31 +400,33 @@ export default function ProductDetail() {
         </div>
 
         {/* Related Curated Artworks */}
-        <div className="mt-16 sm:mt-24 pt-8 sm:pt-12 border-t border-surface-container">
-          <div className="flex items-center justify-between mb-6 sm:mb-8">
-            <div>
-              <span className="font-label text-xs uppercase tracking-widest text-primary font-bold">
-                From The Same Archival Vault
-              </span>
-              <h2 className="font-headline text-xl sm:text-3xl text-on-surface font-normal mt-1">
-                You May Also Appraise
-              </h2>
+        {relatedProducts.length > 0 && (
+          <div className="mt-16 sm:mt-24 pt-8 sm:pt-12 border-t border-surface-container">
+            <div className="flex items-center justify-between mb-6 sm:mb-8">
+              <div>
+                <span className="font-label text-xs uppercase tracking-widest text-primary font-bold">
+                  From The Same Archival Vault
+                </span>
+                <h2 className="font-headline text-xl sm:text-3xl text-on-surface font-normal mt-1">
+                  You May Also Appraise
+                </h2>
+              </div>
+              <Link
+                to="/shop"
+                className="text-xs font-label uppercase tracking-wider font-semibold text-primary hover:underline flex items-center gap-1"
+              >
+                <span>Catalog</span>
+                <ChevronRight className="w-4 h-4" />
+              </Link>
             </div>
-            <Link
-              to="/shop"
-              className="text-xs font-label uppercase tracking-wider font-semibold text-primary hover:underline flex items-center gap-1"
-            >
-              <span>Catalog</span>
-              <ChevronRight className="w-4 h-4" />
-            </Link>
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
-            {relatedProducts.map((p) => (
-              <ProductCard key={p.id} product={p} />
-            ))}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+              {relatedProducts.map((p) => (
+                <ProductCard key={p.id} product={p} />
+              ))}
+            </div>
           </div>
-        </div>
+        )}
 
       </div>
     </div>

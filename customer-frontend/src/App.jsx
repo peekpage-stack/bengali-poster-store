@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import { useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, useLocation } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import { CartProvider } from './context/CartContext';
@@ -7,6 +7,7 @@ import { WishlistProvider } from './context/WishlistContext';
 import Navbar from './components/Navbar';
 import Footer from './components/Footer';
 import CartDrawer from './components/CartDrawer';
+import CustomerRoute from './components/CustomerRoute';
 
 import Home from './pages/Home';
 import Shop from './pages/Shop';
@@ -14,9 +15,14 @@ import ProductDetail from './pages/ProductDetail';
 import Collections from './pages/Collections';
 import CollectionDetail from './pages/CollectionDetail';
 import Checkout from './pages/Checkout';
+import OrderConfirmation from './pages/OrderConfirmation';
 import OrderTracking from './pages/OrderTracking';
+import MyOrders from './pages/MyOrders';
+import OrderDetails from './pages/OrderDetails';
 import Login from './pages/Login';
 import Register from './pages/Register';
+import ForgotPassword from './pages/ForgotPassword';
+import ResetPassword from './pages/ResetPassword';
 import Account from './pages/Account';
 import Wishlist from './pages/Wishlist';
 import OurStory from './pages/OurStory';
@@ -51,11 +57,16 @@ export default function App() {
                   <Route path="/collections" element={<Collections />} />
                   <Route path="/collections/:id" element={<CollectionDetail />} />
                   <Route path="/checkout" element={<Checkout />} />
+                  <Route path="/order-confirmation/:id" element={<CustomerRoute><OrderConfirmation /></CustomerRoute>} />
                   <Route path="/order-tracking" element={<OrderTracking />} />
                   <Route path="/order-tracking/:id" element={<OrderTracking />} />
+                  <Route path="/my-orders" element={<CustomerRoute><MyOrders /></CustomerRoute>} />
+                  <Route path="/my-orders/:id" element={<OrderDetails />} />
                   <Route path="/login" element={<Login />} />
                   <Route path="/register" element={<Register />} />
-                  <Route path="/account" element={<Account />} />
+                  <Route path="/forgot-password" element={<ForgotPassword />} />
+                  <Route path="/reset-password/:uid/:token" element={<ResetPassword />} />
+                  <Route path="/account" element={<CustomerRoute><Account /></CustomerRoute>} />
                   <Route path="/wishlist" element={<Wishlist />} />
                   <Route path="/about" element={<OurStory />} />
                   <Route path="/faqs" element={<FAQs />} />

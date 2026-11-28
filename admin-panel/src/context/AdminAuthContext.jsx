@@ -1,74 +1,65 @@
 import { createContext, useContext, useEffect, useState } from 'react';
-import api from '../services/api';
+import { clearLegacyAdminStorage } from '../services/api';
+import { adminAuthApi } from '../services/adminAuthApi';
 
 const Ctx = createContext(null);
 
 export function AdminAuthProvider({ children }) {
-  const [admin, setAdmin] = useState(() => {
-    try {
-      const stored = localStorage.getItem('bc_admin');
-      const token = localStorage.getItem('bc_admin_token');
-      return stored && token ? JSON.parse(stored) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [admin, setAdmin] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  // Validate active session against MongoDB Atlas on initial load
   useEffect(() => {
-    const token = localStorage.getItem('bc_admin_token');
-    if (!token) {
-      setLoading(false);
-      return;
-    }
+    const handleUnauthorized = () => {
+      clearLegacyAdminStorage();
+      setAdmin(null);
+    };
+    window.addEventListener('admin:unauthorized', handleUnauthorized);
 
-    api.get('/admin-portal/verify/')
-      .then((res) => {
-        if (res.data?.valid) {
-          const verifiedUser = {
-            username: res.data.username || 'admin',
-            role: res.data.role || 'Studio Administrator',
-            name: res.data.username === 'admin' ? 'Master Curator (Admin)' : res.data.username,
-          };
-          setAdmin(verifiedUser);
-          localStorage.setItem('bc_admin', JSON.stringify(verifiedUser));
+    adminAuthApi.verifyToken()
+      .then((result) => {
+        if (!result.valid || !result.username) {
+          throw new Error('Administrator session is invalid.');
         }
+        const verifiedUser = {
+          username: result.username,
+          name: result.username,
+          role: result.role || 'Administrator',
+        };
+        setAdmin(verifiedUser);
       })
       .catch(() => {
-        // Session expired or invalid
-        localStorage.removeItem('bc_admin_token');
-        localStorage.removeItem('bc_admin');
-        setAdmin(null);
+        handleUnauthorized();
       })
-      .finally(() => {
-        setLoading(false);
-      });
+      .finally(() => setLoading(false));
+
+    return () => window.removeEventListener('admin:unauthorized', handleUnauthorized);
   }, []);
 
   const login = async ({ username, password }) => {
-    const res = await api.post('/admin-portal/login/', {
-      username: username.trim(),
-      password: password.trim(),
-    });
-
-    const { token, admin: adminData } = res.data;
+    const result = await adminAuthApi.login(username.trim(), password);
+    if (!result.admin?.username) {
+      throw new Error('The login response did not include a valid administrator account.');
+    }
     const adminUser = {
-      username: adminData?.username || username,
-      name: adminData?.username === 'admin' ? 'Master Curator (Admin)' : adminData?.username,
-      role: adminData?.role || 'Administrator',
+      username: result.admin.username,
+      name: result.admin.username,
+      role: result.admin.role || 'Administrator',
     };
 
-    localStorage.setItem('bc_admin_token', token);
-    localStorage.setItem('bc_admin', JSON.stringify(adminUser));
+    clearLegacyAdminStorage();
     setAdmin(adminUser);
     return adminUser;
   };
 
-  const logout = () => {
-    localStorage.removeItem('bc_admin_token');
-    localStorage.removeItem('bc_admin');
-    setAdmin(null);
+  const logout = async () => {
+    try {
+      await adminAuthApi.logout();
+    } catch {
+      console.error('Administrator server-side logout failed; local session was cleared.');
+    } finally {
+      clearLegacyAdminStorage();
+      setAdmin(null);
+    }
   };
 
   return (

@@ -1,131 +1,302 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
-import {
-  Lock,
-  Truck,
-  CreditCard,
-  QrCode,
-  Building,
-  Clock
-} from 'lucide-react';
-import { useCart } from '../context/CartContext';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { AlertCircle, CheckCircle2, Clock, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { ordersApi } from '../services/api';
+import { useCart } from '../context/CartContext';
+import { getApiErrorMessage, ordersApi } from '../services/api';
+import {
+  getSessionStorage,
+  readStoredValue,
+  removeStoredValue,
+  writeStoredValue,
+} from '../utils/customerStorage';
+
+const formatINR = (amount) => `₹${Number(amount).toFixed(2)}`;
+const getAttemptStorageKey = (userId) => `peekpage_checkout_attempt_user_${userId}`;
+
+function validateShipping(formData) {
+  const errors = {};
+  if (!formData.fullName.trim()) errors.fullName = 'Enter the recipient’s full name.';
+  else if (formData.fullName.trim().length > 200) errors.fullName = 'Name must be 200 characters or fewer.';
+
+  if (!/^(?:\+91[\s-]?)?[6-9]\d{9}$/.test(formData.phone.trim())) {
+    errors.phone = 'Enter a valid Indian mobile number.';
+  }
+  if (!formData.address.trim()) errors.addressLine = 'Enter the shipping address.';
+  if (formData.address.trim().length > 1000) errors.addressLine = 'Address must be 1,000 characters or fewer.';
+  if (!formData.city.trim()) errors.city = 'Enter the delivery city.';
+  else if (formData.city.trim().length > 100) errors.city = 'City must be 100 characters or fewer.';
+  if (!formData.state.trim()) errors.state = 'Enter the delivery state.';
+  else if (formData.state.trim().length > 100) errors.state = 'State must be 100 characters or fewer.';
+  if (!/^[1-9]\d{5}$/.test(formData.pincode.trim())) {
+    errors.pincode = 'Enter a valid six-digit Indian PIN code.';
+  }
+  return errors;
+}
+
+function getFieldErrors(error) {
+  const data = error?.response?.data;
+  if (!data || typeof data !== 'object') return {};
+  const mapping = {
+    full_name: 'fullName',
+    phone: 'phone',
+    address: 'addressLine',
+    city: 'city',
+    pincode: 'pincode',
+  };
+  return Object.entries(mapping).reduce((result, [serverField, formField]) => {
+    const messages = data[serverField];
+    if (messages) {
+      result[formField] = Array.isArray(messages) ? messages.join(' ') : String(messages);
+    }
+    return result;
+  }, {});
+}
+
+function getOrderedCartSnapshot(order, cartItems) {
+  const remaining = cartItems.map((item) => ({ ...item }));
+  const snapshot = [];
+  (order.items || []).forEach((line) => {
+    const frameId = line.frame_type === 'None' ? 'unframed' : line.frame_type;
+    const item = remaining.find((candidate) => (
+      Number(candidate.id) === Number(line.poster)
+      && (candidate.selectedSize?.id || 'A4') === line.size
+      && (candidate.selectedFrame?.id || 'unframed') === frameId
+    ));
+    if (item) snapshot.push({ ...item, quantity: line.quantity });
+  });
+  return snapshot;
+}
+
+function FieldError({ id, children }) {
+  if (!children) return null;
+  return <p id={id} className="mt-1 text-[11px] text-error" role="alert">{children}</p>;
+}
 
 export default function Checkout() {
   const navigate = useNavigate();
-  const { items, subtotal, discount, shipping, total, coupon, clearCart } = useCart();
-  const { user, isAuthenticated } = useAuth();
+  const {
+    items,
+    coupon,
+    removeOrderedItems,
+    removeCouponIfMatches,
+    cartReady,
+  } = useCart();
+  const { user, isAuthenticated, loading: authLoading } = useAuth();
 
-  useEffect(() => {
-    if (!isAuthenticated) {
-      navigate('/login?redirect=/checkout', { replace: true, state: { from: '/checkout' } });
-    }
-  }, [isAuthenticated, navigate]);
-
-  // Form inputs
   const [formData, setFormData] = useState({
-    fullName: user?.name || '',
-    email: user?.email || '',
-    phone: user?.phone || '',
-    addressLine: user?.shippingAddress?.addressLine || user?.shippingAddress?.street || '',
-    city: user?.shippingAddress?.city || 'Kolkata',
-    state: user?.shippingAddress?.state || 'West Bengal',
-    pincode: user?.shippingAddress?.pincode || '700029',
-    transitType: 'standard', // 'standard' or 'crate'
-    paymentMethod: 'upi', // 'upi', 'card', 'netbanking', 'cod'
-    upiId: user?.email ? `${user.email.split('@')[0]}@okhdfcbank` : 'patron@okhdfcbank',
-    cardNumber: '•••• •••• •••• 4242',
-    cardExp: '12/28',
-    cardCvc: '•••',
+    fullName: '',
+    phone: '',
+    email: '',
+    address: '',
+    city: '',
+    state: '',
+    pincode: '',
   });
-
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [preview, setPreview] = useState(null);
+  const [previewError, setPreviewError] = useState('');
+  const [isLoadingPreview, setIsLoadingPreview] = useState(false);
+  const [previewVersion, setPreviewVersion] = useState(0);
+  const [reviewedQuote, setReviewedQuote] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [timeLeft, setTimeLeft] = useState(15 * 60);
+  const [submitError, setSubmitError] = useState('');
+  const [recoveredAttemptKey, setRecoveredAttemptKey] = useState('');
+  const [recoveryError, setRecoveryError] = useState('');
+  const attemptKeysRef = useRef(new Map());
+  const removeActionsRef = useRef({ removeOrderedItems, removeCouponIfMatches });
+  removeActionsRef.current = { removeOrderedItems, removeCouponIfMatches };
+  const attemptStorageKey = user?.id ? getAttemptStorageKey(user.id) : '';
+  const attemptKey = attemptStorageKey
+    ? (readStoredValue(getSessionStorage(), attemptStorageKey) || attemptKeysRef.current.get(attemptStorageKey))
+    : '';
+  const recoveryPending = Boolean(
+    attemptKey && attemptKey !== recoveredAttemptKey && !recoveryError
+  );
+
+  const checkoutItems = useMemo(() => items.map((item) => ({
+    poster_id: Number(item.id),
+    size: item.selectedSize?.id || 'A4',
+    frame_type: item.selectedFrame?.id === 'unframed'
+      ? 'None'
+      : (item.selectedFrame?.id || 'None'),
+    mat_type: item.selectedMat?.id || 'none',
+    quantity: Number(item.quantity),
+  })), [items]);
+  const previewPayload = useMemo(() => ({
+    items: checkoutItems,
+    coupon_code: coupon || '',
+  }), [checkoutItems, coupon]);
+  const previewRequest = JSON.stringify(previewPayload);
 
   useEffect(() => {
-    const timer = setInterval(() => {
-      setTimeLeft((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
+    if (!authLoading && !isAuthenticated) {
+      navigate('/login?redirect=/checkout', { replace: true });
+    }
+  }, [authLoading, isAuthenticated, navigate]);
 
-  if (!isAuthenticated) {
-    return (
-      <div className="min-h-screen py-24 flex items-center justify-center bg-surface">
-        <div className="text-center space-y-3">
-          <div className="w-10 h-10 border-2 border-primary border-t-transparent rounded-full animate-spin mx-auto" />
-          <p className="font-headline text-lg text-on-surface">Redirecting to Patron Login...</p>
-          <p className="text-xs text-on-surface-variant font-label">Sign in required to maintain client session</p>
-        </div>
-      </div>
-    );
-  }
+  useEffect(() => {
+    setFormData((previous) => ({
+      ...previous,
+      fullName: previous.fullName || user?.fullName || user?.full_name || '',
+      phone: previous.phone || user?.phone || '',
+      email: user?.email || previous.email,
+    }));
+  }, [user]);
 
-  const formatTimer = (seconds) => {
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+  useEffect(() => {
+    if (!isAuthenticated || !cartReady || !attemptKey || attemptKey === recoveredAttemptKey) {
+      return undefined;
+    }
+
+    let active = true;
+    ordersApi.recoverOrder(attemptKey)
+      .then((order) => {
+        if (!active) return;
+        const orderedSnapshot = getOrderedCartSnapshot(order, items);
+        removeActionsRef.current.removeOrderedItems(orderedSnapshot);
+        removeActionsRef.current.removeCouponIfMatches(order.coupon_code || '');
+        removeStoredValue(getSessionStorage(), attemptStorageKey);
+        attemptKeysRef.current.delete(attemptStorageKey);
+        navigate(`/order-confirmation/${order.id}`, { replace: true });
+      })
+      .catch((error) => {
+        if (!active) return;
+        if (error?.response?.status === 404) {
+          setRecoveredAttemptKey(attemptKey);
+          return;
+        }
+        setRecoveryError(getApiErrorMessage(error));
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [attemptKey, attemptStorageKey, cartReady, isAuthenticated, items, navigate, recoveredAttemptKey]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !cartReady || checkoutItems.length === 0 || recoveryPending || recoveryError) {
+      setPreview(null);
+      setPreviewError(recoveryError);
+      return undefined;
+    }
+
+    let active = true;
+    setPreview(null);
+    setPreviewError('');
+    setReviewedQuote(false);
+    setIsLoadingPreview(true);
+
+    ordersApi.previewCheckout(JSON.parse(previewRequest))
+      .then((quote) => {
+        if (active) setPreview(quote);
+      })
+      .catch((error) => {
+        if (active) setPreviewError(getApiErrorMessage(error));
+      })
+      .finally(() => {
+        if (active) setIsLoadingPreview(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [authLoading, cartReady, checkoutItems.length, isAuthenticated, previewRequest, previewVersion, recoveryPending, recoveryError]);
+
+  const handleInputChange = (event) => {
+    const { name, value } = event.target;
+    setFormData((previous) => ({ ...previous, [name]: value }));
+    setFieldErrors((previous) => ({ ...previous, [name]: '' }));
+    setSubmitError('');
   };
 
-  const handleInputChange = (e) => {
-    const { name, value } = e.target;
-    setFormData((prev) => ({ ...prev, [name]: value }));
-  };
+  const handleSubmitOrder = async (event) => {
+    event.preventDefault();
+    if (isSubmitting) return;
+    setSubmitError('');
+    const errors = validateShipping(formData);
+    setFieldErrors(errors);
+    if (Object.keys(errors).length) return;
 
-  const handleSubmitOrder = async (e) => {
-    e.preventDefault();
-    if (items.length === 0) {
-      alert('Your cart is empty. Please select an artwork before checking out.');
-      navigate('/shop');
+    if (!items.length) {
+      setSubmitError('Your cart is empty. Add a poster before checking out.');
+      return;
+    }
+    if (!preview || !reviewedQuote) {
+      setSubmitError('Review and confirm the current server-calculated total before placing your order.');
       return;
     }
 
-    setIsSubmitting(true);
-
-    const orderPayload = {
-      collector: {
-        name: formData.fullName,
-        email: formData.email,
-        phone: formData.phone,
-        address: formData.addressLine,
-        city: formData.city,
-        state: formData.state,
-        pincode: formData.pincode,
-      },
-      items,
-      subtotal,
-      discount,
-      shipping: formData.transitType === 'crate' ? shipping + 150 : shipping,
-      total: formData.transitType === 'crate' ? total + 150 : total,
-      couponCode: coupon,
-      paymentMethod: formData.paymentMethod.toUpperCase(),
-      packaging: formData.transitType === 'crate' ? 'Museum Wooden Crate' : 'Archival Spiral Tube / Reinforced Flat Mailer',
+    const payload = {
+      full_name: formData.fullName.trim(),
+      phone: formData.phone.trim(),
+      address: `${formData.address.trim()}, ${formData.state.trim()}`,
+      city: formData.city.trim(),
+      pincode: formData.pincode.trim(),
+      coupon_code: coupon || '',
+      expected_total: preview.total_amount,
+      items: checkoutItems,
     };
+    const storage = getSessionStorage();
+    let idempotencyKey = readStoredValue(storage, attemptStorageKey)
+      || attemptKeysRef.current.get(attemptStorageKey);
+    if (!idempotencyKey) {
+      idempotencyKey = window.crypto.randomUUID();
+      writeStoredValue(storage, attemptStorageKey, idempotencyKey);
+    }
+    attemptKeysRef.current.set(attemptStorageKey, idempotencyKey);
 
+    setIsSubmitting(true);
+    const submittedItems = items.map((item) => ({ ...item }));
     try {
-      const order = await ordersApi.create(orderPayload);
-      clearCart();
-      navigate(`/order-tracking?orderId=${order.orderId}`);
-    } catch {
-      alert('Unable to process order at this moment. Please try again.');
+      const order = await ordersApi.createOrder(payload, idempotencyKey);
+      if (order?.id === undefined || order?.id === null) {
+        throw new Error('The server response did not contain an order ID. Your cart has been kept.');
+      }
+      removeOrderedItems(submittedItems);
+      removeCouponIfMatches(coupon || '');
+      removeStoredValue(storage, attemptStorageKey);
+      attemptKeysRef.current.delete(attemptStorageKey);
+      navigate(`/order-confirmation/${order.id}`, { replace: true });
+    } catch (error) {
+      const changedPreview = error?.response?.data?.preview;
+      if (changedPreview) {
+        setPreview(changedPreview);
+        setReviewedQuote(false);
+      }
+      setFieldErrors((previous) => ({ ...previous, ...getFieldErrors(error) }));
+      setSubmitError(error.message?.startsWith('The server response')
+        ? error.message
+        : getApiErrorMessage(error));
+      if (!error?.response || error.response.status >= 500) {
+        setRecoveredAttemptKey('');
+      }
+      if (['insufficient_stock', 'product_unavailable'].includes(error?.response?.data?.code)) {
+        setPreviewVersion((version) => version + 1);
+      }
     } finally {
       setIsSubmitting(false);
     }
   };
+
+  if (authLoading || !isAuthenticated || !cartReady) {
+    return (
+      <div className="min-h-screen py-24 flex items-center justify-center bg-surface">
+        <div className="text-center space-y-3">
+          <div className="w-10 h-10 border-2 border-primary border-t-transparent rounded-full animate-spin mx-auto" />
+          <p className="font-headline text-lg text-on-surface">Preparing secure checkout...</p>
+        </div>
+      </div>
+    );
+  }
 
   if (items.length === 0) {
     return (
       <div className="min-h-screen py-20 bg-surface flex items-center justify-center">
         <div className="text-center space-y-4 p-8 bg-surface-container-low rounded-2xl border border-surface-container max-w-md mx-4">
           <h2 className="font-headline text-2xl text-on-surface">Your Bag is Empty</h2>
-          <p className="text-xs text-on-surface-variant">
-            Please add a curated poster to your bag before proceeding with the acquisition protocol.
-          </p>
-          <Link
-            to="/shop"
-            className="inline-block px-6 py-2.5 rounded-xl bg-primary text-on-primary text-xs font-label font-semibold"
-          >
+          <p className="text-xs text-on-surface-variant">Add a poster before proceeding to checkout.</p>
+          <Link to="/shop" className="inline-block px-6 py-2.5 rounded-xl bg-primary text-on-primary text-xs font-label font-semibold">
             Explore Catalog
           </Link>
         </div>
@@ -133,462 +304,192 @@ export default function Checkout() {
     );
   }
 
+  const inputClass = (field) => (
+    `w-full bg-surface text-on-surface text-xs font-body px-3.5 py-2.5 rounded-xl border outline-none focus:border-primary ${fieldErrors[field] ? 'border-error' : 'border-surface-container'}`
+  );
+
   return (
     <div className="min-h-screen pb-16 sm:pb-20 bg-surface w-full max-w-full overflow-x-hidden">
       <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 w-full">
-        
-        {/* Curatorial Stage Tracker */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between py-4 sm:py-6 border-b border-surface-container gap-3">
-          <div className="flex items-center gap-2 sm:gap-3 text-[11px] sm:text-xs font-label uppercase tracking-wider sm:tracking-widest text-on-surface-variant truncate">
-            <span className="text-on-surface">01. Bag</span>
-            <span>→</span>
-            <span className="text-primary font-bold">02. Curatorial Checkout</span>
-            <span>→</span>
-            <span className="opacity-50 hidden xs:inline">03. Confirmation</span>
+        <div className="flex items-center justify-between py-4 sm:py-6 border-b border-surface-container">
+          <div className="flex items-center gap-2 text-[11px] sm:text-xs font-label uppercase tracking-wider text-on-surface-variant">
+            <span>01. Bag</span><span>→</span>
+            <span className="text-primary font-bold">02. Secure Checkout</span><span>→</span>
+            <span className="opacity-50">03. Confirmation</span>
           </div>
-
-          {/* Reservation Countdown Timer */}
-          <div className="flex items-center gap-2 bg-surface-container px-3 py-1.5 rounded-full text-xs font-label self-start sm:self-auto">
-            <Clock className="w-3.5 h-3.5 text-primary flex-shrink-0" />
-            <span className="text-on-surface-variant">Reservation:</span>
-            <span className="font-bold text-primary font-mono">{formatTimer(timeLeft)}</span>
+          <div className="flex items-center gap-2 text-xs font-label text-on-surface-variant">
+            <Clock className="w-3.5 h-3.5 text-primary" />
+            <span>Prices and stock are checked live</span>
           </div>
         </div>
 
-        {/* Header Title */}
         <div className="py-4 sm:py-6">
-          <span className="text-xs font-label uppercase tracking-widest text-primary font-bold">
-            Acquisition Protocol Ref. #BC-ACQ-2026
-          </span>
+          <span className="text-xs font-label uppercase tracking-widest text-primary font-bold">Authenticated order</span>
           <h1 className="font-headline text-2xl sm:text-4xl text-on-surface font-normal mt-1">
-            Curatorial Checkout & Provenance Registry
+            Checkout & Shipping Details
           </h1>
         </div>
 
-        <form onSubmit={handleSubmitOrder} className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
-          
-          {/* LEFT 7 COLS: Collector Info, Address, Delivery & Payment */}
+        <form onSubmit={handleSubmitOrder} noValidate className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
           <div className="lg:col-span-7 space-y-6 sm:space-y-8 w-full max-w-full">
-            
-            {/* Step 1: Collector Identity */}
-            <div className="p-4 sm:p-6 rounded-2xl bg-surface-container-low border border-surface-container space-y-4">
+            <section className="p-4 sm:p-6 rounded-2xl bg-surface-container-low border border-surface-container space-y-4">
               <div className="flex items-center gap-3 pb-3 border-b border-surface-container">
-                <span className="w-7 h-7 rounded-full bg-primary text-on-primary font-label text-xs font-bold flex items-center justify-center flex-shrink-0">
-                  1
-                </span>
+                <span className="w-7 h-7 rounded-full bg-primary text-on-primary font-label text-xs font-bold flex items-center justify-center">1</span>
                 <div>
-                  <h3 className="font-headline text-base sm:text-lg font-medium text-on-surface">Collector Information</h3>
-                  <p className="text-[10px] sm:text-[11px] text-on-surface-variant font-label">
-                    Certificate of provenance is registered under this identity.
-                  </p>
+                  <h2 className="font-headline text-base sm:text-lg font-medium text-on-surface">Recipient Information</h2>
+                  <p className="text-[10px] sm:text-[11px] text-on-surface-variant font-label">Orders are associated with your signed-in account.</p>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
                 <div className="sm:col-span-2">
-                  <label className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">
-                    Legal Collector / Patron Name
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    name="fullName"
-                    value={formData.fullName}
-                    onChange={handleInputChange}
-                    className="w-full bg-surface text-on-surface text-xs font-body px-3.5 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary"
-                  />
+                  <label htmlFor="fullName" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">Full name</label>
+                  <input id="fullName" name="fullName" type="text" autoComplete="name" required maxLength={200} value={formData.fullName} onChange={handleInputChange} aria-invalid={Boolean(fieldErrors.fullName)} className={inputClass('fullName')} />
+                  <FieldError id="fullName-error">{fieldErrors.fullName}</FieldError>
                 </div>
-
                 <div>
-                  <label className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">
-                    Email Address
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    name="email"
-                    value={formData.email}
-                    onChange={handleInputChange}
-                    className="w-full bg-surface text-on-surface text-xs font-body px-3.5 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary"
-                  />
+                  <label htmlFor="email" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">Account email</label>
+                  <input id="email" type="email" value={formData.email} readOnly className={`${inputClass('email')} opacity-70`} />
+                  <p className="mt-1 text-[10px] text-on-surface-variant">The current order record stores shipping phone only.</p>
                 </div>
-
                 <div>
-                  <label className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">
-                    Mobile Phone
-                  </label>
-                  <input
-                    type="tel"
-                    required
-                    name="phone"
-                    value={formData.phone}
-                    onChange={handleInputChange}
-                    className="w-full bg-surface text-on-surface text-xs font-body px-3.5 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary"
-                  />
+                  <label htmlFor="phone" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">Shipping phone</label>
+                  <input id="phone" name="phone" type="tel" autoComplete="tel" required maxLength={14} pattern="(?:\+91[\s-]?)?[6-9][0-9]{9}" value={formData.phone} onChange={handleInputChange} aria-invalid={Boolean(fieldErrors.phone)} className={inputClass('phone')} />
+                  <FieldError id="phone-error">{fieldErrors.phone}</FieldError>
                 </div>
               </div>
-            </div>
+            </section>
 
-            {/* Step 2: Shipping Destination */}
-            <div className="p-4 sm:p-6 rounded-2xl bg-surface-container-low border border-surface-container space-y-4">
+            <section className="p-4 sm:p-6 rounded-2xl bg-surface-container-low border border-surface-container space-y-4">
               <div className="flex items-center gap-3 pb-3 border-b border-surface-container">
-                <span className="w-7 h-7 rounded-full bg-primary text-on-primary font-label text-xs font-bold flex items-center justify-center flex-shrink-0">
-                  2
-                </span>
+                <span className="w-7 h-7 rounded-full bg-primary text-on-primary font-label text-xs font-bold flex items-center justify-center">2</span>
                 <div>
-                  <h3 className="font-headline text-base sm:text-lg font-medium text-on-surface">Gallery / Residence Address</h3>
-                  <p className="text-[10px] sm:text-[11px] text-on-surface-variant font-label">
-                    Dispatched in moisture-sealed archival containers across all Indian pin codes.
-                  </p>
+                  <h2 className="font-headline text-base sm:text-lg font-medium text-on-surface">Shipping Destination</h2>
+                  <p className="text-[10px] sm:text-[11px] text-on-surface-variant font-label">A six-digit PIN format does not confirm delivery availability.</p>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
                 <div className="sm:col-span-2">
-                  <label className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">
-                    Address Line (Street, Flat, Landmark)
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    name="addressLine"
-                    value={formData.addressLine}
-                    onChange={handleInputChange}
-                    className="w-full bg-surface text-on-surface text-xs font-body px-3.5 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary"
-                  />
+                  <label htmlFor="address" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">Address (house, apartment, street, locality, landmark)</label>
+                  <textarea id="address" name="address" autoComplete="street-address" required maxLength={1000} rows={3} value={formData.address} onChange={handleInputChange} aria-invalid={Boolean(fieldErrors.addressLine)} className={inputClass('addressLine')} />
+                  <FieldError id="address-error">{fieldErrors.addressLine}</FieldError>
                 </div>
-
                 <div>
-                  <label className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">
-                    City
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    name="city"
-                    value={formData.city}
-                    onChange={handleInputChange}
-                    className="w-full bg-surface text-on-surface text-xs font-body px-3.5 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary"
-                  />
+                  <label htmlFor="city" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">City</label>
+                  <input id="city" name="city" type="text" autoComplete="address-level2" required maxLength={100} value={formData.city} onChange={handleInputChange} aria-invalid={Boolean(fieldErrors.city)} className={inputClass('city')} />
+                  <FieldError id="city-error">{fieldErrors.city}</FieldError>
                 </div>
-
                 <div>
-                  <label className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">
-                    State
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    name="state"
-                    value={formData.state}
-                    onChange={handleInputChange}
-                    className="w-full bg-surface text-on-surface text-xs font-body px-3.5 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary"
-                  />
+                  <label htmlFor="state" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">State</label>
+                  <input id="state" name="state" type="text" autoComplete="address-level1" required maxLength={100} value={formData.state} onChange={handleInputChange} aria-invalid={Boolean(fieldErrors.state)} className={inputClass('state')} />
+                  <FieldError id="state-error">{fieldErrors.state}</FieldError>
                 </div>
-
                 <div className="sm:col-span-2">
-                  <label className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">
-                    Pincode
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    name="pincode"
-                    value={formData.pincode}
-                    onChange={handleInputChange}
-                    className="w-full sm:w-1/2 bg-surface text-on-surface text-xs font-body px-3.5 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary"
-                  />
+                  <label htmlFor="pincode" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">PIN code</label>
+                  <input id="pincode" name="pincode" type="text" inputMode="numeric" autoComplete="postal-code" required maxLength={6} pattern="[1-9][0-9]{5}" value={formData.pincode} onChange={handleInputChange} aria-invalid={Boolean(fieldErrors.pincode)} className={`${inputClass('pincode')} sm:w-1/2`} />
+                  <FieldError id="pincode-error">{fieldErrors.pincode}</FieldError>
                 </div>
               </div>
+              <p className="text-[10px] text-on-surface-variant">The state is included in the saved address because the current order model has no separate state field.</p>
+            </section>
 
-              {/* Transit Packaging Selection */}
-              <div className="pt-3 border-t border-surface-container space-y-2">
-                <label className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1.5">
-                  Archival Packaging Preference
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <label
-                    className={`p-3 rounded-xl border flex items-start gap-2.5 cursor-pointer transition-all ${
-                      formData.transitType === 'standard'
-                        ? 'bg-surface border-primary ring-1 ring-primary'
-                        : 'bg-surface-container border-surface-container'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="transitType"
-                      value="standard"
-                      checked={formData.transitType === 'standard'}
-                      onChange={handleInputChange}
-                      className="mt-0.5 text-primary"
-                    />
-                    <div>
-                      <span className="block text-xs font-label font-bold text-on-surface">Standard Insured Transit</span>
-                      <span className="block text-[10px] text-on-surface-variant mt-0.5">Free • 3-Ply Kraft Tube</span>
-                    </div>
-                  </label>
-
-                  <label
-                    className={`p-3 rounded-xl border flex items-start gap-2.5 cursor-pointer transition-all ${
-                      formData.transitType === 'crate'
-                        ? 'bg-surface border-primary ring-1 ring-primary'
-                        : 'bg-surface-container border-surface-container'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="transitType"
-                      value="crate"
-                      checked={formData.transitType === 'crate'}
-                      onChange={handleInputChange}
-                      className="mt-0.5 text-primary"
-                    />
-                    <div>
-                      <span className="block text-xs font-label font-bold text-on-surface">Museum Crate Protection</span>
-                      <span className="block text-[10px] text-on-surface-variant mt-0.5">+₹150 • Wooden crate for frames</span>
-                    </div>
-                  </label>
-                </div>
-              </div>
-            </div>
-
-            {/* Step 3: Payment Protocol */}
-            <div className="p-4 sm:p-6 rounded-2xl bg-surface-container-low border border-surface-container space-y-4">
-              <div className="flex items-center gap-3 pb-3 border-b border-surface-container">
-                <span className="w-7 h-7 rounded-full bg-primary text-on-primary font-label text-xs font-bold flex items-center justify-center flex-shrink-0">
-                  3
-                </span>
+            <section className="p-4 sm:p-6 rounded-2xl bg-surface-container-low border border-surface-container space-y-3">
+              <div className="flex items-center gap-3">
+                <span className="w-7 h-7 rounded-full bg-primary text-on-primary font-label text-xs font-bold flex items-center justify-center">3</span>
                 <div>
-                  <h3 className="font-headline text-base sm:text-lg font-medium text-on-surface">Payment Protocol</h3>
-                  <p className="text-[10px] sm:text-[11px] text-on-surface-variant font-label">
-                    256-bit bank encrypted transaction.
-                  </p>
+                  <h2 className="font-headline text-base sm:text-lg font-medium text-on-surface">Payment</h2>
+                  <p className="text-[10px] sm:text-[11px] text-on-surface-variant font-label">No payment method is connected in this stage.</p>
                 </div>
               </div>
-
-              {/* Payment Tabs */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {[
-                  { id: 'upi', label: 'Instant UPI', icon: QrCode },
-                  { id: 'card', label: 'Cards', icon: CreditCard },
-                  { id: 'netbanking', label: 'NetBanking', icon: Building },
-                  { id: 'cod', label: 'Cash On Delivery', icon: Truck },
-                ].map((m) => {
-                  const Icon = m.icon;
-                  const isSelected = formData.paymentMethod === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => setFormData((p) => ({ ...p, paymentMethod: m.id }))}
-                      className={`p-2.5 rounded-xl border text-center flex flex-col items-center gap-1 transition-all ${
-                        isSelected
-                          ? 'bg-surface border-primary text-primary font-bold shadow-xs'
-                          : 'bg-surface-container border-surface-container text-on-surface-variant hover:text-on-surface'
-                      }`}
-                    >
-                      <Icon className="w-4 h-4" />
-                      <span className="text-[11px] font-label truncate">{m.label}</span>
-                    </button>
-                  );
-                })}
+              <div className="p-3.5 rounded-xl bg-surface border border-surface-container text-xs text-on-surface-variant flex items-start gap-2">
+                <ShieldCheck className="w-4 h-4 text-primary shrink-0" />
+                <p>This creates an unpaid order request only. No card, UPI or banking credentials are requested or collected, and no payment is confirmed.</p>
               </div>
-
-              {/* Payment Details Form */}
-              <div className="p-3.5 sm:p-4 rounded-xl bg-surface border border-surface-container">
-                {formData.paymentMethod === 'upi' && (
-                  <div className="space-y-2.5">
-                    <p className="text-xs font-label text-on-surface">
-                      Enter UPI ID or scan QR upon confirmation:
-                    </p>
-                    <input
-                      type="text"
-                      name="upiId"
-                      value={formData.upiId}
-                      onChange={handleInputChange}
-                      placeholder="e.g. yourname@okhdfcbank"
-                      className="w-full bg-surface-container-low text-on-surface text-xs font-body px-3.5 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary"
-                    />
-                    <div className="flex flex-wrap gap-1.5">
-                      {['GPay', 'PhonePe', 'Paytm', 'BHIM'].map((app) => (
-                        <span key={app} className="px-2 py-0.5 rounded bg-surface-container text-[10px] font-label font-bold text-on-surface-variant">
-                          {app}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {formData.paymentMethod === 'card' && (
-                  <div className="space-y-3">
-                    <div>
-                      <label className="block text-[10px] uppercase font-label font-bold text-on-surface mb-1">
-                        Card Number
-                      </label>
-                      <input
-                        type="text"
-                        name="cardNumber"
-                        value={formData.cardNumber}
-                        onChange={handleInputChange}
-                        className="w-full bg-surface-container-low text-on-surface text-xs font-body px-3.5 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary"
-                      />
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 sm:gap-3">
-                      <div>
-                        <label className="block text-[10px] uppercase font-label font-bold text-on-surface mb-1">
-                          Expiry MM/YY
-                        </label>
-                        <input
-                          type="text"
-                          name="cardExp"
-                          value={formData.cardExp}
-                          onChange={handleInputChange}
-                          className="w-full bg-surface-container-low text-on-surface text-xs font-body px-3.5 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] uppercase font-label font-bold text-on-surface mb-1">
-                          CVV / CVC
-                        </label>
-                        <input
-                          type="password"
-                          name="cardCvc"
-                          value={formData.cardCvc}
-                          onChange={handleInputChange}
-                          className="w-full bg-surface-container-low text-on-surface text-xs font-body px-3.5 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {formData.paymentMethod === 'netbanking' && (
-                  <div className="space-y-2">
-                    <p className="text-xs font-label text-on-surface mb-2">Select Primary Bank:</p>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {['HDFC Bank', 'State Bank of India', 'ICICI Bank', 'Axis Bank'].map((bank) => (
-                        <button
-                          key={bank}
-                          type="button"
-                          className="p-2 rounded-lg bg-surface-container hover:bg-surface-container-high text-xs font-label text-on-surface truncate"
-                        >
-                          {bank}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {formData.paymentMethod === 'cod' && (
-                  <div className="space-y-1">
-                    <p className="text-xs font-label text-on-surface font-semibold">
-                      Cash on Delivery Available Pan-India
-                    </p>
-                    <p className="text-[11px] text-on-surface-variant font-body leading-relaxed">
-                      Please have the cash ready upon arrival. The courier will hand over the sealed certificate envelope.
-                    </p>
-                  </div>
-                )}
-              </div>
-            </div>
-
+              <p className="text-[10px] text-on-surface-variant">Only A4 unframed prints are currently supported. Additional sizes, frames, mats and packaging options are disabled until server pricing and fulfilment rules are configured.</p>
+            </section>
           </div>
 
-          {/* RIGHT 5 COLS: Order Dossier & Final Total */}
-          <div className="lg:col-span-5 lg:sticky lg:top-28 space-y-4 sm:space-y-6 w-full max-w-full">
-            <div className="p-4 sm:p-6 rounded-2xl bg-surface-container-low border border-surface-container space-y-4">
+          <aside className="lg:col-span-5 lg:sticky lg:top-28 space-y-4 sm:space-y-6 w-full max-w-full">
+            <section className="p-4 sm:p-6 rounded-2xl bg-surface-container-low border border-surface-container space-y-4">
               <div className="flex items-center justify-between pb-3 border-b border-surface-container">
-                <h3 className="font-headline text-lg sm:text-xl text-on-surface font-medium">Acquisition Dossier</h3>
-                <span className="text-xs font-label font-bold text-primary">
-                  {items.length} {items.length === 1 ? 'Plate' : 'Plates'}
-                </span>
+                <h2 className="font-headline text-lg sm:text-xl text-on-surface font-medium">Order Summary</h2>
+                <span className="text-xs font-label font-bold text-primary">{items.length} {items.length === 1 ? 'line' : 'lines'}</span>
               </div>
 
-              {/* Items List */}
               <div className="space-y-3 max-h-60 overflow-y-auto pr-1">
                 {items.map((item) => (
                   <div key={item.cartItemId} className="flex gap-3 py-2 border-b border-surface-container/60 last:border-none">
-                    <img
-                      src={item.image}
-                      alt={item.title}
-                      className="w-12 h-16 object-cover rounded-md shadow-xs bg-surface-container flex-shrink-0"
-                    />
+                    <img src={item.image} alt={item.title} className="w-12 h-16 object-cover rounded-md bg-surface-container shrink-0" />
                     <div className="flex-1 min-w-0">
-                      <h4 className="font-headline text-xs sm:text-sm font-medium text-on-surface truncate">
-                        {item.title}
-                      </h4>
-                      <p className="text-[10px] font-label text-on-surface-variant truncate">
-                        {item.selectedSize?.dimensions} • {item.selectedFrame?.name}
-                      </p>
-                      <div className="flex items-center justify-between mt-1 text-xs">
-                        <span className="text-on-surface-variant font-label text-[11px]">Qty: {item.quantity}</span>
-                        <span className="font-headline font-semibold text-on-surface">
-                          ₹{item.unitPrice * item.quantity}
-                        </span>
-                      </div>
+                      <h3 className="font-headline text-xs sm:text-sm font-medium text-on-surface truncate">{item.title}</h3>
+                      <p className="text-[10px] font-label text-on-surface-variant">A4 · Unframed · Qty {item.quantity}</p>
                     </div>
                   </div>
                 ))}
               </div>
 
-              {/* Financial Calculation */}
-              <div className="space-y-1.5 pt-3 border-t border-surface-container text-xs font-label text-on-surface-variant">
-                <div className="flex justify-between">
-                  <span>Subtotal</span>
-                  <span className="text-on-surface font-medium">₹{subtotal}</span>
-                </div>
-                {discount > 0 && (
-                  <div className="flex justify-between text-tertiary">
-                    <span>Voucher ({coupon})</span>
-                    <span>-₹{discount}</span>
+              <div className="pt-3 border-t border-surface-container min-h-24">
+                {isLoadingPreview && (
+                  <p className="text-xs text-on-surface-variant flex items-center gap-2"><RefreshCw className="w-3.5 h-3.5 animate-spin" />Checking current prices and stock…</p>
+                )}
+                {!isLoadingPreview && previewError && (
+                  <div className="p-3 rounded-xl bg-error/10 border border-error/20 text-xs text-error flex items-start gap-2" role="alert">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{previewError}</span>
+                    {recoveryError && (
+                      <button
+                        type="button"
+                        onClick={() => { setRecoveryError(''); setRecoveredAttemptKey(''); }}
+                        className="ml-auto underline"
+                      >
+                        Retry
+                      </button>
+                    )}
                   </div>
                 )}
-                <div className="flex justify-between">
-                  <span>Insured Pan-India Express</span>
-                  <span className="text-on-surface font-medium">
-                    {shipping === 0 ? <strong className="text-secondary">FREE</strong> : `₹${shipping}`}
-                  </span>
-                </div>
-                {formData.transitType === 'crate' && (
-                  <div className="flex justify-between">
-                    <span>Museum Wooden Crate</span>
-                    <span className="text-on-surface font-medium">₹150</span>
-                  </div>
-                )}
-                <div className="pt-2.5 border-t border-surface-container flex justify-between items-baseline">
-                  <span className="font-headline text-lg sm:text-xl font-medium text-on-surface">Final Acquisition</span>
-                  <span className="font-headline text-2xl sm:text-3xl font-bold text-primary">
-                    ₹{formData.transitType === 'crate' ? total + 150 : total}
-                  </span>
-                </div>
-              </div>
-
-              {/* Confirm Acquisition Button */}
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="w-full py-3.5 sm:py-4 rounded-xl bg-primary hover:bg-primary-hover text-on-primary font-label text-xs sm:text-sm font-bold tracking-wider flex items-center justify-center gap-2 shadow-subtle transition-all active:scale-[0.98] disabled:opacity-50"
-              >
-                {isSubmitting ? (
-                  <span>Registering Archival Provenance...</span>
-                ) : (
+                {!isLoadingPreview && preview && (
                   <>
-                    <Lock className="w-4 h-4" />
-                    <span>Confirm Acquisition • ₹{formData.transitType === 'crate' ? total + 150 : total}</span>
+                    <div className="space-y-1.5 text-xs font-label text-on-surface-variant">
+                      <div className="flex justify-between"><span>Subtotal</span><span>{formatINR(preview.subtotal)}</span></div>
+                      {Number(preview.discount) > 0 && <div className="flex justify-between"><span>Coupon ({preview.coupon_code})</span><span>-{formatINR(preview.discount)}</span></div>}
+                      <div className="flex justify-between"><span>Shipping</span><span>{formatINR(preview.shipping_charge)}</span></div>
+                      <div className="pt-2 border-t border-surface-container flex justify-between items-baseline text-on-surface">
+                        <span className="font-headline text-base font-semibold">Total due later</span>
+                        <span className="font-headline text-xl sm:text-2xl font-bold text-primary">{formatINR(preview.total_amount)}</span>
+                      </div>
+                    </div>
+                    <label className="mt-3 flex items-start gap-2 text-[11px] text-on-surface-variant cursor-pointer">
+                      <input type="checkbox" checked={reviewedQuote} onChange={(event) => setReviewedQuote(event.target.checked)} className="mt-0.5 accent-primary" />
+                      <span>I have reviewed the current server-calculated prices, discount and shipping charge.</span>
+                    </label>
                   </>
                 )}
-              </button>
-
-              <div className="text-[10px] font-label text-on-surface-variant text-center space-y-0.5">
-                <p>300 GSM Archival Certification Included with Order</p>
-                <p>Estimated dispatch: 24 to 48 hours from Kolkata Studio</p>
+                {!isLoadingPreview && !preview && !previewError && (
+                  <p className="text-xs text-on-surface-variant">A live server quote is required before an order can be placed.</p>
+                )}
               </div>
 
-            </div>
-          </div>
+              {submitError && (
+                <div className="p-3 rounded-xl bg-error/10 border border-error/20 text-xs text-error flex items-start gap-2" role="alert">
+                  <AlertCircle className="w-4 h-4 shrink-0" />{submitError}
+                </div>
+              )}
 
+              <button
+                type="submit"
+                disabled={isSubmitting || isLoadingPreview || !preview || !reviewedQuote}
+                className="w-full py-3.5 sm:py-4 rounded-xl bg-primary hover:bg-primary-hover text-on-primary font-label text-xs sm:text-sm font-bold tracking-wider flex items-center justify-center gap-2 shadow-subtle transition-all active:scale-[0.98] disabled:opacity-50"
+              >
+                {isSubmitting ? <><RefreshCw className="w-4 h-4 animate-spin" /><span>Saving Order Securely…</span></> : <><Lock className="w-4 h-4" /><span>Place Unpaid Order</span></>}
+              </button>
+              <p className="text-[10px] text-on-surface-variant text-center">
+                Stock is rechecked and deducted only if the transaction commits successfully.
+              </p>
+              {preview && <p className="text-[10px] text-secondary flex items-center justify-center gap-1"><CheckCircle2 className="w-3 h-3" />Current quote verified by the store API</p>}
+            </section>
+          </aside>
         </form>
-
       </div>
     </div>
   );

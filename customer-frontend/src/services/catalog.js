@@ -1,6 +1,6 @@
 // Every function returns a Promise so the pages need no changes when the Django API goes live.
 // To switch: replace each body with e.g. `api.get('/products/', { params }).then((r) => r.data)`.
-import { products, collections, faqs, testimonials, demoOrder } from '../data/catalog';
+import { products, collections, faqs, testimonials } from '../data/catalog';
 
 const resolve = (value) => new Promise((r) => setTimeout(() => r(value), 120));
 
@@ -28,7 +28,5 @@ export const getCollections = () => resolve(collections);
 export const getCollection = (slug) => resolve(collections.find((c) => c.slug === slug) || null);
 export const getFaqs = () => resolve(faqs);
 export const getTestimonials = () => resolve(testimonials);
-export const trackOrder = (id) => resolve(id?.trim().toUpperCase() === demoOrder.id ? demoOrder : null);
-export const placeOrder = (payload) => resolve({ id: demoOrder.id, ...payload });
 export const subscribe = (email) => resolve({ ok: true, email });
 export const sendMessage = (payload) => resolve({ ok: true, ...payload });

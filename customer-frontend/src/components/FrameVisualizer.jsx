@@ -1,7 +1,6 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import {
   ZoomIn,
-  Check,
   Sparkles,
   Layers,
   BookOpen,
@@ -38,9 +37,26 @@ export default function FrameVisualizer({
   product,
   selectedSize,
   setSelectedSize,
+  availableSizes = PRODUCT_SIZES,
 }) {
   const [activeRoom, setActiveRoom] = useState(ROOM_PREVIEWS[0]);
   const [zoomModalOpen, setZoomModalOpen] = useState(false);
+  const [imageFailed, setImageFailed] = useState(false);
+
+  const renderPosterImage = (className, alt) => (
+    product.image && !imageFailed ? (
+      <img
+        src={product.image}
+        alt={alt}
+        className={className}
+        onError={() => setImageFailed(true)}
+      />
+    ) : (
+      <div className={`${className} flex items-center justify-center bg-surface-container px-4 text-center text-xs text-on-surface-variant`}>
+        Artwork unavailable
+      </div>
+    )
+  );
 
   // Scale simulation based on poster size
   const getSizeScaleStyle = () => {
@@ -88,11 +104,10 @@ export default function FrameVisualizer({
         >
           <div className="transition-all duration-300 rounded-sm overflow-hidden shadow-xl border-2 border-stone-800/20">
             <div className="relative aspect-[3/4] w-full overflow-hidden bg-surface-container group">
-              <img
-                src={product.image}
-                alt={product.title}
-                className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
-              />
+              {renderPosterImage(
+                'w-full h-full object-cover transition-transform duration-700 group-hover:scale-105',
+                product.title,
+              )}
 
               {/* Size Tag */}
               <div className="absolute top-2 right-2 bg-primary/90 text-white text-[7px] sm:text-[8px] font-label font-bold uppercase tracking-wider px-1.5 sm:px-2 py-0.5 rounded shadow-sm backdrop-blur-xs">
@@ -147,7 +162,7 @@ export default function FrameVisualizer({
           Choose Poster Size
         </label>
         <div className="grid grid-cols-3 gap-2 sm:gap-3">
-          {PRODUCT_SIZES.map((size) => {
+          {availableSizes.map((size) => {
             const isSelected = selectedSize.id === size.id;
             return (
               <button
@@ -202,11 +217,10 @@ export default function FrameVisualizer({
             </div>
 
             <div className="relative aspect-[3/4] w-full rounded-xl overflow-hidden shadow-inner border border-surface-container">
-              <img
-                src={product.image}
-                alt="Poster Close-Up"
-                className="w-full h-full object-cover scale-125 transform origin-center transition-transform hover:scale-150 cursor-crosshair"
-              />
+              {renderPosterImage(
+                'w-full h-full object-cover scale-125 transform origin-center transition-transform hover:scale-150 cursor-crosshair',
+                'Poster Close-Up',
+              )}
               <div className="absolute bottom-2 right-2 bg-black/80 text-white text-[8px] sm:text-[9px] font-label px-2 py-1 rounded">
                 Hover to magnify
               </div>

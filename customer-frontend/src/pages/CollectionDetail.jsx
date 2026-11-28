@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { ArrowLeft, BookOpen } from 'lucide-react';
 import ProductCard from '../components/ProductCard';
@@ -6,24 +6,54 @@ import { productsApi } from '../services/api';
 
 export default function CollectionDetail() {
   const { id } = useParams();
-  const [collection, setCollection] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [requestState, setRequestState] = useState({
+    id: null,
+    collection: null,
+    error: '',
+  });
 
   useEffect(() => {
+    let active = true;
     window.scrollTo(0, 0);
-    setLoading(true);
-    productsApi.getCollectionById(id).then((data) => {
-      setCollection(data);
-      setLoading(false);
-    });
+    productsApi.getCollectionById(id)
+      .then((data) => {
+        if (active) setRequestState({ id, collection: data, error: '' });
+      })
+      .catch(() => {
+        if (active) setRequestState({
+          id,
+          collection: null,
+          error: 'Unable to load this collection.',
+        });
+      });
+    return () => {
+      active = false;
+    };
   }, [id]);
 
-  if (loading || !collection) {
+  const loading = requestState.id !== id;
+  const collection = requestState.collection;
+  const error = requestState.error;
+
+  if (loading) {
     return (
       <div className="min-h-screen py-20 bg-surface flex items-center justify-center">
         <div className="text-center space-y-3">
           <div className="w-10 h-10 border-2 border-primary border-t-transparent rounded-full animate-spin mx-auto" />
           <p className="font-headline text-lg text-on-surface">Curating Exhibition Folio...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !collection) {
+    return (
+      <div className="min-h-screen py-20 bg-surface flex items-center justify-center">
+        <div className="text-center space-y-3">
+          <p className="font-headline text-lg text-on-surface" role="alert">
+            {error || 'Collection not found.'}
+          </p>
+          <Link to="/collections" className="text-sm text-primary hover:underline">Browse collections</Link>
         </div>
       </div>
     );
@@ -88,11 +118,28 @@ export default function CollectionDetail() {
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
-            {(collection.items || []).map((product) => (
-              <ProductCard key={product.id} product={product} />
-            ))}
-          </div>
+          {collection.items && collection.items.length > 0 ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+              {collection.items.map((product) => (
+                <ProductCard key={product.id} product={product} />
+              ))}
+            </div>
+          ) : (
+            <div className="py-12 text-center space-y-2 bg-surface-container-low rounded-2xl border border-surface-container p-6">
+              <h3 className="font-headline text-lg text-on-surface">No Plates Currently in This Exhibition</h3>
+              <p className="text-xs font-body text-on-surface-variant max-w-md mx-auto">
+                Posters for this curatorial theme are being catalogued. Browse our full gallery for available artwork.
+              </p>
+              <div className="pt-2">
+                <Link
+                  to="/shop"
+                  className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-primary text-on-primary font-label text-xs font-semibold hover:bg-primary-hover transition-colors"
+                >
+                  Browse Full Catalog
+                </Link>
+              </div>
+            </div>
+          )}
         </div>
 
       </div>

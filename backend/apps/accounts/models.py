@@ -88,6 +88,9 @@ class User(AbstractBaseUser, PermissionsMixin):
         verbose_name = 'Customer'
         verbose_name_plural = 'Customers'
         ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['created_at'], name='customer_created_idx'),
+        ]
 
     def __str__(self):
         return self.email or self.phone or f"Customer #{self.id}"

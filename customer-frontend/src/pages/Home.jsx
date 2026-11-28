@@ -1,22 +1,19 @@
-import React, { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
-  ShieldCheck,
   Award,
-  Truck,
   Sparkles,
   Layers,
   ChevronRight,
   Palette,
-  CheckCircle2,
-  Star
+  CheckCircle2
 } from 'lucide-react';
 import ProductCard from '../components/ProductCard';
 import FrameVisualizer from '../components/FrameVisualizer';
 import {
-  MOCK_PRODUCTS,
-  MOCK_COLLECTIONS,
+  buildCollections,
+  productsApi,
   PRODUCT_SIZES,
   FRAME_FINISHES,
   MAT_OPTIONS
@@ -24,17 +21,43 @@ import {
 
 export default function Home() {
   const [selectedFilter, setSelectedFilter] = useState('All');
+  const [products, setProducts] = useState([]);
+  const [collections, setCollections] = useState([]);
+  const [loading, setLoading] = useState(true);
 
   // Interactive Frame Visualizer preview on homepage
   const [demoSize, setDemoSize] = useState(PRODUCT_SIZES[1]);
   const [demoFrame, setDemoFrame] = useState(FRAME_FINISHES[1]);
   const [demoMat, setDemoMat] = useState(MAT_OPTIONS[1]);
 
-  const categories = ['All', 'Cinema', 'Heritage', 'Literature', 'Folk Art'];
+  useEffect(() => {
+    productsApi
+      .getAll()
+      .then((data) => {
+        setProducts(data.results || []);
+        setCollections(buildCollections(data.results || []));
+        setLoading(false);
+      })
+      .catch(() => {
+        setProducts([]);
+        setLoading(false);
+      });
+  }, []);
+
+  const categories = ['All', ...new Set(products.map((item) => item.category).filter(Boolean))];
 
   const filteredArtworks = selectedFilter === 'All'
-    ? MOCK_PRODUCTS
-    : MOCK_PRODUCTS.filter((item) => item.category === selectedFilter);
+    ? products
+    : products.filter((item) => {
+        return item.category === selectedFilter;
+      });
+
+  const visualizerProduct = products[0] || null;
+  const heroCardStyles = [
+    'absolute left-0 sm:left-4 top-2 sm:top-8 w-36 sm:w-48 lg:w-56 -rotate-6 hover:rotate-0',
+    'absolute right-0 sm:right-4 bottom-2 sm:bottom-8 w-36 sm:w-48 lg:w-56 rotate-6 hover:rotate-0',
+    'relative z-20 w-44 sm:w-56 lg:w-64',
+  ];
 
   return (
     <div className="flex flex-col min-h-screen w-full max-w-full overflow-x-hidden">
@@ -102,70 +125,32 @@ export default function Home() {
             {/* Right Asymmetrical Layered Triptych (Responsive without horizontal overflow) */}
             <div className="lg:col-span-6 flex items-center justify-center relative min-h-[360px] sm:min-h-[460px] lg:min-h-[500px] w-full max-w-[440px] sm:max-w-none mx-auto overflow-hidden sm:overflow-visible py-4">
               
-              {/* Left Angle: Satyer Sandhane */}
-              <Link
-                to="/product/satyer-sandhane"
-                className="group absolute left-0 sm:left-4 top-2 sm:top-8 w-36 sm:w-48 lg:w-56 bg-surface-container-lowest p-2 sm:p-3 rounded-xl shadow-xl -rotate-6 transition-all duration-500 hover:rotate-0 hover:z-30 hover:scale-105 border border-surface-container block"
-              >
-                <div className="relative aspect-[3/4] overflow-hidden rounded-lg bg-surface-container">
-                  <img
-                    src="/posters/satyer-sandhane.jpg"
-                    alt="সত্যের সন্ধানে (Satyer Sandhane)"
-                    className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                  />
-                  <div className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 bg-primary/90 text-white rounded font-label text-[8px] uppercase font-bold">
-                    Byomkesh
+              {products.slice(0, 3).map((product, index) => (
+                <Link
+                  key={product.id}
+                  to={`/product/${product.id}`}
+                  className={`group ${heroCardStyles[index]} bg-surface-container-lowest p-2.5 sm:p-3 rounded-xl shadow-xl transition-all duration-500 hover:z-30 hover:scale-105 border border-surface-container block`}
+                >
+                  <div className="relative aspect-[3/4] overflow-hidden rounded-lg bg-surface-container">
+                    <img
+                      src={product.image}
+                      alt={product.bengaliTitle || product.title}
+                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                    />
+                    <span className="absolute bottom-1.5 left-1.5 max-w-[85%] truncate px-1.5 py-0.5 bg-primary/90 text-white rounded font-label text-[8px] uppercase font-bold">
+                      {product.categoryDisplay}
+                    </span>
                   </div>
-                </div>
-                <div className="pt-1.5 text-center">
-                  <p className="font-headline text-xs sm:text-sm font-medium text-on-surface line-clamp-1">সত্যের সন্ধানে</p>
-                  <p className="font-label text-[9px] sm:text-[10px] text-on-surface-variant uppercase line-clamp-1">Satyer Sandhane</p>
-                </div>
-              </Link>
-
-              {/* Right Angle: Ek Minute - Jatayu */}
-              <Link
-                to="/product/ek-minute"
-                className="group absolute right-0 sm:right-4 bottom-2 sm:bottom-8 w-36 sm:w-48 lg:w-56 bg-surface-container-lowest p-2 sm:p-3 rounded-xl shadow-xl rotate-6 transition-all duration-500 hover:rotate-0 hover:z-30 hover:scale-105 border border-surface-container block"
-              >
-                <div className="relative aspect-[3/4] overflow-hidden rounded-lg bg-surface-container">
-                  <img
-                    src="/posters/ek-minute.jpg"
-                    alt="এক মিনিট (Ek Minute - Jatayu)"
-                    className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                  />
-                  <div className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 bg-primary/90 text-white rounded font-label text-[8px] uppercase font-bold">
-                    Jatayu
+                  <div className="pt-1.5 text-center">
+                    <p className="font-headline text-xs sm:text-sm font-medium text-on-surface line-clamp-1">
+                      {product.bengaliTitle || product.title}
+                    </p>
+                    <p className="font-label text-[9px] sm:text-[10px] text-on-surface-variant uppercase line-clamp-1">
+                      {product.title}
+                    </p>
                   </div>
-                </div>
-                <div className="pt-1.5 text-center">
-                  <p className="font-headline text-xs sm:text-sm font-medium text-on-surface line-clamp-1">এক মিনিট (জটায়ু)</p>
-                  <p className="font-label text-[9px] sm:text-[10px] text-on-surface-variant uppercase line-clamp-1">Ek Minute • Ray Series</p>
-                </div>
-              </Link>
-
-              {/* Centerpiece: Feluda Masterpiece */}
-              <Link
-                to="/product/feluda"
-                className="group relative z-20 w-44 sm:w-56 lg:w-64 bg-surface-container-lowest p-2.5 sm:p-3.5 rounded-xl shadow-2xl transition-all duration-500 hover:scale-105 border border-surface-container block"
-              >
-                <div className="relative aspect-[3/4] overflow-hidden rounded-lg bg-surface-container">
-                  <img
-                    src="/posters/feluda.jpg"
-                    alt="ফেলুদা (Feluda) Masterpiece"
-                    className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                  />
-                  <div className="absolute top-2 right-2 flex items-center gap-1 bg-surface-container-lowest/90 px-2 py-0.5 rounded text-tertiary font-label text-[9px] font-bold uppercase shadow-sm">
-                    <span className="w-1.5 h-1.5 rounded-full bg-tertiary" /> Masterpiece
-                  </div>
-                </div>
-                <div className="pt-2 sm:pt-3 text-center">
-                  <h3 className="font-headline text-sm sm:text-base font-semibold text-on-surface line-clamp-1">ফেলুদা (Feluda)</h3>
-                  <p className="font-label text-[9px] sm:text-[10px] text-on-surface-variant uppercase tracking-wider line-clamp-1">
-                    Satyajit Ray Canon • 300 GSM
-                  </p>
-                </div>
-              </Link>
+                </Link>
+              ))}
 
             </div>
           </div>
@@ -188,13 +173,13 @@ export default function Home() {
               to="/collections"
               className="text-xs font-label uppercase tracking-wider font-semibold text-primary hover:underline flex items-center gap-1"
             >
-              <span>Explore All 4 Archives</span>
+              <span>Explore All {collections.length} Categories</span>
               <ChevronRight className="w-4 h-4" />
             </Link>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 sm:gap-6">
-            {MOCK_COLLECTIONS.map((col) => (
+            {collections.map((col) => (
               <Link
                 key={col.id}
                 to={`/collections/${col.id}`}
@@ -268,11 +253,25 @@ export default function Home() {
           </div>
 
           {/* Artwork Cards Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 sm:gap-6">
-            {filteredArtworks.slice(0, 8).map((product) => (
-              <ProductCard key={product.id} product={product} />
-            ))}
-          </div>
+          {loading ? (
+            <div className="py-16 text-center space-y-3">
+              <div className="w-10 h-10 border-2 border-primary border-t-transparent rounded-full animate-spin mx-auto" />
+              <p className="font-headline text-lg text-on-surface">Curating Featured Plates...</p>
+            </div>
+          ) : filteredArtworks.length > 0 ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 sm:gap-6">
+              {filteredArtworks.slice(0, 8).map((product) => (
+                <ProductCard key={product.id} product={product} />
+              ))}
+            </div>
+          ) : (
+            <div className="py-12 text-center space-y-2 bg-surface-container-low rounded-2xl border border-surface-container p-6">
+              <h3 className="font-headline text-xl text-on-surface">Atelier Catalog Opening Soon</h3>
+              <p className="text-xs font-body text-on-surface-variant max-w-md mx-auto">
+                New limited-edition serigraphs are currently being curated and proofed. Check back shortly.
+              </p>
+            </div>
+          )}
 
           <div className="mt-10 sm:mt-12 text-center">
             <Link
@@ -326,25 +325,31 @@ export default function Home() {
 
               <div className="pt-2">
                 <Link
-                  to={`/product/${MOCK_PRODUCTS[0].id}`}
+                  to={products.length > 0 ? `/product/${products[0].id}` : '/shop'}
                   className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-primary text-on-primary font-label text-xs font-semibold hover:bg-primary-hover transition-colors"
                 >
-                  <span>Customize This Byomkesh Print</span>
+                  <span>{products.length > 0 ? `Customize This ${products[0].title} Print` : 'Explore Atelier Customizer'}</span>
                   <ArrowRight className="w-4 h-4" />
                 </Link>
               </div>
             </div>
 
             <div className="lg:col-span-7 w-full max-w-full">
-              <FrameVisualizer
-                product={MOCK_PRODUCTS[0]}
-                selectedSize={demoSize}
-                setSelectedSize={setDemoSize}
-                selectedFrame={demoFrame}
-                setSelectedFrame={setDemoFrame}
-                selectedMat={demoMat}
-                setSelectedMat={setDemoMat}
-              />
+              {visualizerProduct ? (
+                <FrameVisualizer
+                  product={visualizerProduct}
+                  selectedSize={demoSize}
+                  setSelectedSize={setDemoSize}
+                  selectedFrame={demoFrame}
+                  setSelectedFrame={setDemoFrame}
+                  selectedMat={demoMat}
+                  setSelectedMat={setDemoMat}
+                />
+              ) : (
+                <div className="rounded-2xl bg-surface-container-low p-8 text-center text-sm text-on-surface-variant">
+                  The visualizer will be available when active posters are listed.
+                </div>
+              )}
             </div>
 
           </div>

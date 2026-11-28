@@ -3,6 +3,7 @@ from django.urls import path, include
 from django.conf import settings
 from django.conf.urls.static import static
 from django.http import JsonResponse
+from . import health
 
 
 def api_root(request):
@@ -24,6 +25,8 @@ def api_root(request):
 urlpatterns = [
     # API root / health-check
     path('', api_root, name='api-root'),
+    path('health/live/', health.liveness, name='health-live'),
+    path('health/ready/', health.readiness, name='health-ready'),
 
     # Default Django admin panel (mostly for debugging postgres data)
     path('django-admin/', admin.site.urls),

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
@@ -13,7 +13,7 @@ import {
   ShieldCheck,
   ArrowRight
 } from 'lucide-react';
-import { MOCK_PRODUCTS } from '../services/api';
+import { productsApi } from '../services/api';
 
 export default function Navbar() {
   const location = useLocation();
@@ -25,6 +25,14 @@ export default function Navbar() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [catalogItems, setCatalogItems] = useState([]);
+
+  useEffect(() => {
+    productsApi
+      .getAll()
+      .then((data) => setCatalogItems(data.results || []))
+      .catch(() => setCatalogItems([]));
+  }, []);
 
   const navLinks = [
     { name: 'Home', path: '/' },
@@ -50,11 +58,11 @@ export default function Navbar() {
   };
 
   const filteredPreview = searchQuery.trim()
-    ? MOCK_PRODUCTS.filter(
+    ? catalogItems.filter(
         (p) =>
-          p.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          p.bengaliTitle.includes(searchQuery) ||
-          p.collection.toLowerCase().includes(searchQuery.toLowerCase())
+          p.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+          p.bengaliTitle?.includes(searchQuery) ||
+          p.collection?.toLowerCase().includes(searchQuery.toLowerCase())
       ).slice(0, 4)
     : [];
 

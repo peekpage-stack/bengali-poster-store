@@ -6,13 +6,44 @@ and JSON transformation for customer registration, login, and profile endpoints[
 """
 
 from rest_framework import serializers
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from .models import User
+
+
+class PasswordResetRequestSerializer(serializers.Serializer):
+    email = serializers.EmailField(max_length=254)
+
+    def validate_email(self, value):
+        return value.strip().lower()
+
+
+class PasswordResetConfirmSerializer(serializers.Serializer):
+    uid = serializers.CharField(max_length=128)
+    token = serializers.CharField(max_length=256)
+    new_password = serializers.CharField(write_only=True, trim_whitespace=False)
+    confirm_password = serializers.CharField(write_only=True, trim_whitespace=False)
+
+    def validate(self, attrs):
+        if attrs['new_password'] != attrs['confirm_password']:
+            raise serializers.ValidationError({
+                'confirm_password': 'The passwords do not match.',
+            })
+        return attrs
+
+
+class CustomerLogoutSerializer(serializers.Serializer):
+    refresh = serializers.CharField(
+        write_only=True,
+        max_length=8192,
+        trim_whitespace=False,
+    )
 
 
 class CustomerRegisterSerializer(serializers.ModelSerializer):
     """
     Validates new customer registration payloads from the React storefront[cite: 1].
-    Expects: full_name, email (and/or phone), password, and captcha_token.
+    Expects: full_name, email (and/or phone), and password.
     """
     password = serializers.CharField(
         write_only=True,
@@ -20,25 +51,22 @@ class CustomerRegisterSerializer(serializers.ModelSerializer):
         style={'input_type': 'password'},
         help_text="Password must be at least 6 characters long."
     )
-    captcha_token = serializers.CharField(
-        write_only=True,
-        required=True,
-        help_text="Client-side CAPTCHA verification token or challenge response."
-    )
 
     class Meta:
         model = User
-        fields = ['id', 'full_name', 'email', 'phone', 'password', 'captcha_token']
+        fields = ['id', 'full_name', 'email', 'phone', 'password']
+
+    def validate_password(self, value):
+        try:
+            validate_password(value)
+        except DjangoValidationError as error:
+            raise serializers.ValidationError(error.messages) from error
+        return value
 
     def validate(self, data):
         """
-        Cross-field validation for CAPTCHA and dual email/phone requirements.
+        Cross-field validation for dual email/phone requirements.
         """
-        # 1. Verify CAPTCHA token is present
-        captcha = data.pop('captcha_token', None)
-        if not captcha:
-            raise serializers.ValidationError({'captcha_token': 'CAPTCHA verification is required.'})
-
         # Clean empty strings into None so unique constraints in Postgres don't collide on ''
         email = data.get('email')
         phone = data.get('phone')
@@ -46,17 +74,20 @@ class CustomerRegisterSerializer(serializers.ModelSerializer):
         if email == '':
             data['email'] = None
             email = None
+        elif email:
+            data['email'] = email.strip().lower()
+            email = data['email']
         if phone == '':
             data['phone'] = None
             phone = None
 
-        # 2. Ensure at least one contact identifier is provided
+        # 1. Ensure at least one contact identifier is provided
         if not email and not phone:
             raise serializers.ValidationError(
                 'You must provide either an Email ID or a Phone Number to register.'
             )
 
-        # 3. Check uniqueness manually for clean error messages
+        # 2. Check uniqueness manually for clean error messages
         if email and User.objects.filter(email__iexact=email).exists():
             raise serializers.ValidationError({'email': 'A customer with this email already exists.'})
 
@@ -74,7 +105,7 @@ class CustomerRegisterSerializer(serializers.ModelSerializer):
 
 class CustomerLoginSerializer(serializers.Serializer):
     """
-    Validates customer login requests using Email OR Phone + Password + CAPTCHA[cite: 1].
+    Validates customer login requests using Email OR Phone + Password[cite: 1].
     """
     identifier = serializers.CharField(
         required=True,
@@ -83,12 +114,8 @@ class CustomerLoginSerializer(serializers.Serializer):
     password = serializers.CharField(
         write_only=True,
         required=True,
+        trim_whitespace=False,
         style={'input_type': 'password'}
-    )
-    captcha_token = serializers.CharField(
-        write_only=True,
-        required=True,
-        help_text="CAPTCHA verification string."
     )
 
 

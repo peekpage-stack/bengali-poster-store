@@ -6,7 +6,27 @@ Includes fields for English and Bengali titles, category classification,
 single artwork image upload, manual base pricing, and real-time inventory count[cite: 1].
 """
 
+import uuid
+
 from django.db import models
+from PIL import Image
+
+
+def poster_image_upload_to(instance, _filename):
+    uploaded_file = instance.image.file
+    position = uploaded_file.tell()
+    try:
+        uploaded_file.seek(0)
+        with Image.open(uploaded_file) as image:
+            image_format = image.format
+    finally:
+        uploaded_file.seek(position)
+    extension = {
+        'JPEG': 'jpg',
+        'PNG': 'png',
+        'WEBP': 'webp',
+    }.get(image_format, 'img')
+    return f'posters/{uuid.uuid4().hex}.{extension}'
 
 
 class Poster(models.Model):
@@ -46,7 +66,7 @@ class Poster(models.Model):
 
     # Single primary artwork image uploaded manually by the admin[cite: 1]
     image = models.ImageField(
-        upload_to='posters/',
+        upload_to=poster_image_upload_to,
         help_text="High-resolution poster image file stored in media/posters/[cite: 1]."
     )
 
@@ -74,6 +94,13 @@ class Poster(models.Model):
         verbose_name = 'Poster'
         verbose_name_plural = 'Posters'
         ordering = ['-created_at']
+        indexes = [
+            models.Index(
+                fields=['stock'],
+                condition=models.Q(is_active=True),
+                name='active_poster_stock_idx',
+            ),
+        ]
 
     def __str__(self):
         if self.bengali_title:

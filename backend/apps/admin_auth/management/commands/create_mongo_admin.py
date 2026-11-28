@@ -1,66 +1,85 @@
-"""
-Django Management Command: create_mongo_admin
----------------------------------------------
-Directly provisions an administrator account in MongoDB Atlas (or local MongoDB)
-using bcrypt password hashing[cite: 1].
-
-Usage:
-    python manage.py create_mongo_admin --username <username> --password <password>
-"""
-
 from datetime import datetime, timezone
+import getpass
+import re
+
 import bcrypt
-from django.core.management.base import BaseCommand
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
+from django.core.management.base import BaseCommand, CommandError
+from pymongo.errors import DuplicateKeyError
+
 from apps.admin_auth.mongo import get_admin_collection
 
 
 class Command(BaseCommand):
-    help = 'Provisions a new administrator account directly into MongoDB'
+    help = 'Interactively provisions an administrator account in MongoDB'
 
     def add_arguments(self, parser):
         parser.add_argument(
             '--username',
             type=str,
-            required=True,
-            help='Username for the administrative account'
-        )
-        parser.add_argument(
-            '--password',
-            type=str,
-            required=True,
-            help='Plain-text password to hash and store'
+            help='Administrator username; prompted if omitted',
         )
 
     def handle(self, *args, **options):
-        username = options['username'].strip()
-        password = options['password'].strip()
-
-        if not username or not password:
-            self.stderr.write(self.style.ERROR('Error: Both username and password must be non-empty.'))
-            return
-
-        admin_col = get_admin_collection()
-
-        # Check if the administrative account already exists
-        if admin_col.find_one({'username': username}):
-            self.stdout.write(
-                self.style.WARNING(f'Admin user "{username}" already exists in MongoDB.')
+        username = (options.get('username') or input('Administrator username: ')).strip()
+        if not re.fullmatch(r'[A-Za-z0-9._-]{3,64}', username):
+            raise CommandError(
+                'Username must be 3-64 characters using letters, numbers, dot, underscore, or hyphen.'
             )
-            return
 
-        # Hash password securely using bcrypt with auto-generated salt
-        salt = bcrypt.gensalt(rounds=12)
-        hashed_password = bcrypt.hashpw(password.encode('utf-8'), salt).decode('utf-8')
+        password = getpass.getpass('Administrator password: ')
+        confirmation = getpass.getpass('Confirm administrator password: ')
+        if password != confirmation:
+            raise CommandError('Passwords do not match.')
+        if len(password.encode('utf-8')) < 12:
+            raise CommandError('Administrator passwords must be at least 12 bytes.')
+        if len(password.encode('utf-8')) > 72:
+            raise CommandError('Administrator passwords must not exceed 72 UTF-8 bytes.')
+        try:
+            validate_password(password)
+        except ValidationError as error:
+            raise CommandError('; '.join(error.messages)) from error
 
-        # Insert new administrative document
-        admin_doc = {
-            'username': username,
-            'password': hashed_password,
-            'role': 'admin',
-            'created_at': datetime.now(timezone.utc)
-        }
-        admin_col.insert_one(admin_doc)
+        collection = get_admin_collection()
+        duplicates = list(collection.aggregate([
+            {
+                '$group': {
+                    '_id': '$username',
+                    'count': {'$sum': 1},
+                },
+            },
+            {'$match': {'count': {'$gt': 1}}},
+            {'$limit': 10},
+        ]))
+        if duplicates:
+            duplicate_names = ', '.join(str(item['_id']) for item in duplicates)
+            raise CommandError(
+                'Duplicate administrator usernames prevent creating the unique index: '
+                f'{duplicate_names}. Resolve them manually; no accounts were changed.'
+            )
 
-        self.stdout.write(
-            self.style.SUCCESS(f'Successfully created admin account "{username}" in MongoDB.')
+        collection.create_index(
+            'username',
+            unique=True,
+            name='admin_username_unique',
         )
+        if collection.find_one({'username': username}):
+            raise CommandError(f'Administrator "{username}" already exists.')
+
+        password_hash = bcrypt.hashpw(
+            password.encode('utf-8'),
+            bcrypt.gensalt(rounds=12),
+        ).decode('utf-8')
+        try:
+            collection.insert_one({
+                'username': username,
+                'password': password_hash,
+                'role': 'admin',
+                'token_version': 0,
+                'created_at': datetime.now(timezone.utc),
+            })
+        except DuplicateKeyError as error:
+            raise CommandError(f'Administrator "{username}" already exists.') from error
+
+        self.stdout.write(self.style.SUCCESS(f'Administrator "{username}" created.'))

@@ -7,23 +7,101 @@ Handles:
 3. Administrative order views and fulfillment patch updates[cite: 1].
 """
 
-from datetime import datetime, timezone
-from django.db import transaction
+import hashlib
+import json
+import re
+
+from django.conf import settings
+from django.db import IntegrityError, transaction
+from django.db.models import Q
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from rest_framework.views import APIView
 from rest_framework import generics, status
+from rest_framework.exceptions import ValidationError
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 
-from .models import Order, OrderItem
+from .models import Order, OrderItem, OrderStatusHistory
 from .serializers import (
-    OrderSerializer,
+    AdminOrderDeliveryUpdateSerializer,
+    AdminOrderDetailSerializer,
+    AdminOrderListSerializer,
+    CustomerOrderSerializer,
     CreateOrderSerializer,
+    CheckoutPreviewSerializer,
 )
+from .services.pricing import CheckoutPricingError, calculate_checkout, quote_response
+from .services.fulfillment import FulfillmentError, update_order_fulfillment
+from .services.audit import write_order_audit
 from apps.products.models import Poster
 from apps.admin_auth.permissions import IsMongoDBAdminAuthenticated
-from apps.admin_auth.mongo import get_admin_logs_collection
+from apps.accounts.throttles import CheckoutUserThrottle
 
 
+class CheckoutPreviewView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [CheckoutUserThrottle]
+
+    def post(self, request):
+        if not request.user.is_active:
+            return Response(
+                {'error': 'This customer account is inactive.', 'code': 'inactive_account'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        serializer = CheckoutPreviewSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            quote = calculate_checkout(
+                serializer.validated_data['items'],
+                serializer.validated_data['coupon_code'],
+            )
+        except CheckoutPricingError as error:
+            return Response(
+                {'error': error.detail, 'code': error.code},
+                status=error.status_code,
+            )
+
+        return Response(quote_response(quote), status=status.HTTP_200_OK)
+
+
+@method_decorator(never_cache, name='dispatch')
+class CheckoutRecoveryView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not request.user.is_active:
+            return Response(
+                {'error': 'This customer account is inactive.', 'code': 'inactive_account'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        idempotency_key = request.headers.get('Idempotency-Key', '').strip()
+        if not re.fullmatch(r'[A-Za-z0-9._:-]{8,128}', idempotency_key):
+            return Response(
+                {'error': 'A valid Idempotency-Key header is required.', 'code': 'invalid_idempotency_key'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        order = Order.objects.filter(
+            user=request.user,
+            idempotency_key=idempotency_key,
+        ).first()
+        if not order:
+            return Response(
+                {'error': 'No completed order exists for this checkout attempt.', 'code': 'checkout_not_found'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        response_data = CustomerOrderSerializer(order, context={'request': request}).data
+        response_data['idempotent_replay'] = True
+        return Response(response_data, status=status.HTTP_200_OK)
+
+
+@method_decorator(never_cache, name='dispatch')
 class CustomerOrderCreateView(APIView):
     """
     POST /api/orders/checkout/[cite: 1]
@@ -31,95 +109,227 @@ class CustomerOrderCreateView(APIView):
     verifies stock availability, decrements inventory, and creates the order record[cite: 1].
     """
     permission_classes = [IsAuthenticated]
+    throttle_classes = [CheckoutUserThrottle]
 
-    @transaction.atomic
     def post(self, request):
+        if settings.APP_ENV == 'production':
+            return Response(
+                {
+                    'error': 'Order placement is disabled until an approved payment flow is configured.',
+                    'code': 'production_checkout_disabled',
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        if not request.user.is_active:
+            return Response(
+                {'error': 'This customer account is inactive.', 'code': 'inactive_account'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         serializer = CreateOrderSerializer(data=request.data)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
         data = serializer.validated_data
-        items_data = data['items']
-
-        calculated_total = 0
-        poster_instances = []
-
-        # Step 1: Concurrency-safe inventory lock and verification[cite: 1]
-        for item in items_data:
-            # select_for_update locks the matching product row until the transaction commits[cite: 1]
-            poster = Poster.objects.select_for_update().filter(
-                id=item['poster_id'],
-                is_active=True
-            ).first()
-
-            if not poster:
-                return Response(
-                    {'error': f"Product ID {item['poster_id']} is no longer available."},
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-
-            if poster.stock < item['quantity']:
-                return Response(
-                    {
-                        'error': (
-                            f"Insufficient stock for '{poster.title}'. "
-                            f"Requested: {item['quantity']}, Available: {poster.stock}."
-                        )
-                    },
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-
-            # Accumulate total and stage stock deduction
-            line_subtotal = item['price'] * item['quantity']
-            calculated_total += line_subtotal
-            poster.stock -= item['quantity']
-            poster_instances.append((poster, item))
-
-        # Step 2: Persist decremented stock levels to PostgreSQL[cite: 1]
-        for poster, _ in poster_instances:
-            poster.save()
-
-        # Step 3: Create parent Order[cite: 1]
-        order = Order.objects.create(
-            user=request.user,
-            full_name=data['full_name'],
-            phone=data['phone'],
-            address=data['address'],
-            city=data['city'],
-            pincode=data['pincode'],
-            total_amount=calculated_total,
-            status='PROCESSING'
-        )
-
-        # Step 4: Create OrderItem records[cite: 1]
-        for poster, item_details in poster_instances:
-            OrderItem.objects.create(
-                order=order,
-                poster=poster,
-                size=item_details['size'],
-                frame_type=item_details['frame_type'],
-                price=item_details['price'],
-                quantity=item_details['quantity']
+        idempotency_key = request.headers.get('Idempotency-Key', '').strip()
+        if not re.fullmatch(r'[A-Za-z0-9._:-]{8,128}', idempotency_key):
+            return Response(
+                {
+                    'error': 'A valid Idempotency-Key header is required.',
+                    'code': 'invalid_idempotency_key',
+                },
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
-        return Response(
-            OrderSerializer(order).data,
-            status=status.HTTP_201_CREATED
-        )
+        fingerprint_data = {
+            'submitted_payload': request.data,
+            'full_name': data['full_name'],
+            'phone': data['phone'],
+            'address': data['address'],
+            'city': data['city'],
+            'pincode': data['pincode'],
+            'coupon_code': data['coupon_code'].strip().upper(),
+            'expected_total': f"{data['expected_total']:.2f}",
+            'items': [
+                {
+                    'poster_id': item['poster_id'],
+                    'size': item['size'],
+                    'frame_type': item['frame_type'],
+                    'mat_type': item['mat_type'],
+                    'quantity': item['quantity'],
+                }
+                for item in data['items']
+            ],
+        }
+        fingerprint = hashlib.sha256(
+            json.dumps(
+                fingerprint_data,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(',', ':'),
+            ).encode('utf-8')
+        ).hexdigest()
+
+        def replay_or_conflict(existing):
+            if existing.checkout_fingerprint != fingerprint:
+                return Response(
+                    {
+                        'error': 'This idempotency key was already used with different checkout details.',
+                        'code': 'idempotency_key_reused',
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            response_data = CustomerOrderSerializer(existing, context={'request': request}).data
+            response_data['idempotent_replay'] = True
+            return Response(response_data, status=status.HTTP_200_OK)
+
+        existing = Order.objects.filter(
+            user=request.user,
+            idempotency_key=idempotency_key,
+        ).first()
+        if existing:
+            return replay_or_conflict(existing)
+
+        try:
+            with transaction.atomic():
+                poster_ids = sorted({item['poster_id'] for item in data['items']})
+                locked_posters = list(
+                    Poster.objects.select_for_update()
+                    .filter(pk__in=poster_ids)
+                    .order_by('pk')
+                )
+                poster_map = {poster.pk: poster for poster in locked_posters}
+
+                existing = Order.objects.filter(
+                    user=request.user,
+                    idempotency_key=idempotency_key,
+                ).first()
+                if existing:
+                    return replay_or_conflict(existing)
+
+                quote = calculate_checkout(
+                    data['items'],
+                    data['coupon_code'],
+                    posters=poster_map,
+                )
+                if data['expected_total'] != quote['total_amount']:
+                    raise CheckoutPricingError(
+                        'The checkout total changed. Review the updated quote before placing the order.',
+                        code='price_changed',
+                        status_code=409,
+                    )
+
+                order = Order.objects.create(
+                    user=request.user,
+                    full_name=data['full_name'],
+                    phone=data['phone'],
+                    address=data['address'],
+                    city=data['city'],
+                    pincode=data['pincode'],
+                    total_amount=quote['total_amount'],
+                    shipping_charge=quote['shipping_charge'],
+                    discount_amount=quote['discount'],
+                    coupon_code=quote['coupon_code'],
+                    idempotency_key=idempotency_key,
+                    checkout_fingerprint=fingerprint,
+                    status='PENDING',
+                    inventory_deducted=True,
+                )
+
+                OrderStatusHistory.objects.create(
+                    order=order,
+                    previous_status='',
+                    new_status='PENDING',
+                    actor_type='CUSTOMER',
+                    changed_by=str(request.user.pk),
+                )
+
+                for item in quote['items']:
+                    poster = poster_map[item['poster_id']]
+                    OrderItem.objects.create(
+                        order=order,
+                        poster=poster,
+                        poster_title=poster.title,
+                        size=item['size'],
+                        frame_type=item['frame_type'],
+                        price=item['unit_price'],
+                        quantity=item['quantity'],
+                    )
+
+                for poster_id, quantity in quote['aggregate_quantities'].items():
+                    poster = poster_map[poster_id]
+                    poster.stock -= quantity
+                    poster.save(update_fields=['stock', 'updated_at'])
+
+                response_data = CustomerOrderSerializer(order, context={'request': request}).data
+        except CheckoutPricingError as error:
+            body = {'error': error.detail, 'code': error.code}
+            if error.code == 'price_changed':
+                try:
+                    updated_quote = calculate_checkout(
+                        data['items'],
+                        data['coupon_code'],
+                    )
+                    body['preview'] = quote_response(updated_quote)
+                except CheckoutPricingError as quote_error:
+                    body['error'] = quote_error.detail
+                    body['code'] = quote_error.code
+                    error.status_code = quote_error.status_code
+            return Response(body, status=error.status_code)
+        except IntegrityError:
+            existing = Order.objects.filter(
+                user=request.user,
+                idempotency_key=idempotency_key,
+            ).first()
+            if existing:
+                return replay_or_conflict(existing)
+            return Response(
+                {
+                    'error': 'Checkout could not be completed. Please retry with the same attempt key.',
+                    'code': 'checkout_conflict',
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        return Response(response_data, status=status.HTTP_201_CREATED)
 
 
+@method_decorator(never_cache, name='dispatch')
 class CustomerOrderListView(generics.ListAPIView):
     """
     GET /api/orders/my-orders/[cite: 1]
     Returns all previous and active orders belonging to the authenticated customer[cite: 1].
     """
     permission_classes = [IsAuthenticated]
-    serializer_class = OrderSerializer
+    serializer_class = CustomerOrderSerializer
 
     def get_queryset(self):
-        return Order.objects.filter(user=self.request.user).order_by('-created_at')
+        return (
+            Order.objects.filter(user=self.request.user)
+            .prefetch_related('items__poster', 'status_history')
+            .order_by('-created_at', '-pk')
+        )
 
 
+@method_decorator(never_cache, name='dispatch')
+class CustomerOrderDetailView(generics.RetrieveAPIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = CustomerOrderSerializer
+
+    def get_queryset(self):
+        return (
+            Order.objects.filter(user=self.request.user)
+            .prefetch_related('items__poster', 'status_history')
+        )
+
+
+class AdminOrderPagination(PageNumberPagination):
+    page_size = 20
+    page_size_query_param = 'page_size'
+    max_page_size = 100
+
+
+@method_decorator(never_cache, name='dispatch')
 class AdminOrderListView(generics.ListAPIView):
     """
     GET /api/orders/admin/orders/[cite: 1]
@@ -127,57 +337,116 @@ class AdminOrderListView(generics.ListAPIView):
     """
     authentication_classes = []
     permission_classes = [IsMongoDBAdminAuthenticated]
-    serializer_class = OrderSerializer
+    serializer_class = AdminOrderListSerializer
+    pagination_class = AdminOrderPagination
 
     def get_queryset(self):
-        queryset = Order.objects.all().order_by('-created_at')
+        queryset = (
+            Order.objects.select_related('user')
+            .prefetch_related('items__poster')
+            .order_by('-created_at', '-pk')
+        )
         status_filter = self.request.query_params.get('status')
         if status_filter:
+            allowed_statuses = {choice[0] for choice in Order.STATUS_CHOICES}
+            if status_filter not in allowed_statuses:
+                raise ValidationError({'status': 'Unsupported order status filter.'})
             queryset = queryset.filter(status=status_filter)
+
+        search = self.request.query_params.get('search', '').strip()
+        if search.startswith('#'):
+            search = search[1:]
+        if len(search) > 100:
+            raise ValidationError({'search': 'Search terms must be 100 characters or fewer.'})
+        if search:
+            search_filter = (
+                Q(full_name__icontains=search)
+                | Q(user__full_name__icontains=search)
+                | Q(user__email__icontains=search)
+                | Q(phone__icontains=search)
+                | Q(tracking_number__icontains=search)
+            )
+            if search.isdecimal():
+                search_filter |= Q(pk=int(search))
+            queryset = queryset.filter(search_filter).distinct()
         return queryset
 
 
+@method_decorator(never_cache, name='dispatch')
+class AdminOrderDetailView(generics.RetrieveAPIView):
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+    serializer_class = AdminOrderDetailSerializer
+
+    def get_queryset(self):
+        return (
+            Order.objects.select_related('user')
+            .prefetch_related('items__poster', 'status_history')
+        )
+
+
+@method_decorator(never_cache, name='dispatch')
 class AdminOrderUpdateDeliveryView(APIView):
-    """
-    PATCH /api/orders/admin/orders/<id>/delivery/[cite: 1]
-    Allows administrators to update courier names, tracking IDs, and fulfillment status[cite: 1].
-    Records updates to MongoDB audit logs[cite: 1].
-    """
     authentication_classes = []
     permission_classes = [IsMongoDBAdminAuthenticated]
 
     def patch(self, request, pk):
-        order = Order.objects.filter(pk=pk).first()
-        if not order:
+        serializer = AdminOrderDeliveryUpdateSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            result = update_order_fulfillment(
+                pk,
+                request.admin_user['username'],
+                serializer.validated_data,
+            )
+        except Order.DoesNotExist:
             return Response(
-                {'error': f"Order #{pk} not found."},
-                status=status.HTTP_404_NOT_FOUND
+                {'error': 'Order not found.', 'code': 'order_not_found'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        except FulfillmentError as error:
+            response_data = {'error': error.detail, 'code': error.code}
+            if error.field_errors:
+                response_data['field_errors'] = error.field_errors
+            if error.current_order is not None:
+                response_data['current_order'] = AdminOrderDetailSerializer(
+                    error.current_order,
+                    context={'request': request},
+                ).data
+            return Response(response_data, status=error.status_code)
+
+        order = result['order']
+        audit_recorded = None
+        if result['changed_fields']:
+            action = (
+                'ORDER_CANCELLED'
+                if result['cancelled']
+                else 'ORDER_STATUS_UPDATED'
+                if result['status_changed']
+                else 'ORDER_DELIVERY_DETAILS_UPDATED'
+            )
+            audit_recorded = write_order_audit(
+                admin_username=request.admin_user['username'],
+                order_id=order.pk,
+                action=action,
+                previous_status=result['previous_status'],
+                new_status=order.status,
+                changed_fields=result['changed_fields'],
+                client_ip=request.META.get('REMOTE_ADDR'),
             )
 
-        # Update editable delivery parameters[cite: 1]
-        order.status = request.data.get('status', order.status)
-        order.courier_name = request.data.get('courier_name', order.courier_name)
-        order.tracking_number = request.data.get('tracking_number', order.tracking_number)
-        order.delivery_notes = request.data.get('delivery_notes', order.delivery_notes)
-        order.save()
-
-        # Audit log the modification in MongoDB[cite: 1]
-        try:
-            logs_col = get_admin_logs_collection()
-            admin_user = getattr(request, 'admin_user', {})
-            admin_username = admin_user.get('username', 'admin')
-
-            logs_col.insert_one({
-                'admin': admin_username,
-                'action': 'UPDATE_DELIVERY_TRACKING',
-                'order_id': order.id,
-                'new_status': order.status,
-                'courier_name': order.courier_name,
-                'tracking_number': order.tracking_number,
-                'timestamp': datetime.now(timezone.utc),
-                'ip': request.META.get('REMOTE_ADDR')
-            })
-        except Exception:
-            pass
-
-        return Response(OrderSerializer(order).data, status=status.HTTP_200_OK)
+        response_data = {
+            'order': AdminOrderDetailSerializer(order, context={'request': request}).data,
+            'audit': {
+                'recorded': audit_recorded,
+                'not_required': not result['changed_fields'],
+            },
+        }
+        if not audit_recorded:
+            response_data['audit']['warning'] = (
+                'The order update was committed, but its audit record could not be saved. '
+                'The administrator audit log requires reconciliation.'
+            )
+        return Response(response_data, status=status.HTTP_200_OK)

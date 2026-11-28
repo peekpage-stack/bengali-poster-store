@@ -1,361 +1,319 @@
-import React, { useState, useEffect } from 'react';
-import { useSearchParams, Link } from 'react-router-dom';
-import {
-  Award,
-  Truck,
-  MapPin,
-  Download,
-  ArrowRight,
-  Search,
-  Sparkles
-} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { ArrowLeft, Copy, Package, RefreshCw, Truck } from 'lucide-react';
+import CustomerRoute from '../components/CustomerRoute';
+import OrderStatusTimeline from '../components/OrderStatusTimeline';
+import { useAuth } from '../context/AuthContext';
 import { ordersApi } from '../services/api';
+import { formatOrderAmount, formatOrderDate, getOrderStatusInfo } from '../utils/orderStatus';
 
-export default function OrderTracking() {
-  const [searchParams] = useSearchParams();
-  const orderIdParam = searchParams.get('orderId') || 'BC-2026-8412';
+function getOrderError(error) {
+  const status = error?.response?.status;
+  if (status === 404) return 'Order not found.';
+  if (status === 401 || status === 403) return 'Please sign in again to view this order.';
+  if (!error?.response) return 'Unable to reach the order service. Check your connection and retry.';
+  return 'This order could not be loaded. Please try again.';
+}
 
-  const [searchQuery, setSearchQuery] = useState(orderIdParam);
-  const [order, setOrder] = useState(null);
-  const [loading, setLoading] = useState(true);
+function TrackingIndex() {
+  return (
+    <section className="min-h-[55vh] page-x mx-auto flex max-w-3xl items-center justify-center py-12">
+      <div className="w-full rounded-3xl border border-surface-container bg-surface-container-low p-7 text-center sm:p-10">
+        <Package className="mx-auto h-11 w-11 text-primary" />
+        <p className="mt-4 font-label text-xs font-bold uppercase tracking-widest text-primary">Order tracking</p>
+        <h1 className="mt-2 font-headline text-3xl text-on-surface">Choose an order to track</h1>
+        <p className="mx-auto mt-3 max-w-lg text-sm text-on-surface-variant">
+          Tracking is available only for orders in your signed-in account. Select one from your order history.
+        </p>
+        <Link
+          to="/my-orders"
+          className="mt-6 inline-flex items-center gap-2 rounded-xl bg-primary px-5 py-3 text-sm font-semibold text-on-primary hover:bg-primary-hover"
+        >
+          View My Orders
+        </Link>
+      </div>
+    </section>
+  );
+}
+
+function TrackingDetails({ id }) {
+  const { user } = useAuth();
+  const customerId = String(user?.id ?? '');
+  const orderId = String(id ?? '');
+  const validOrderId = /^[1-9]\d*$/.test(orderId);
+  const [reloadVersion, setReloadVersion] = useState(0);
+  const [copyMessage, setCopyMessage] = useState('');
+  const [request, setRequest] = useState({
+    customerId: '',
+    orderId: '',
+    loading: true,
+    order: null,
+    error: '',
+    refreshError: '',
+  });
 
   useEffect(() => {
-    loadOrder(orderIdParam);
-  }, [orderIdParam]);
+    if (!validOrderId) return undefined;
+    let active = true;
+    ordersApi.getMyOrder(orderId)
+      .then((order) => {
+        if (!active) return;
+        setRequest({
+          customerId,
+          orderId,
+          loading: false,
+          order,
+          error: '',
+          refreshError: '',
+        });
+      })
+      .catch((error) => {
+        if (!active) return;
+        setRequest((previous) => {
+          if (
+            previous.customerId === customerId
+            && previous.orderId === orderId
+            && previous.order
+          ) {
+            return {
+              ...previous,
+              loading: false,
+              refreshError: 'The latest tracking update could not be retrieved. The information shown may be out of date.',
+            };
+          }
+          return {
+            customerId,
+            orderId,
+            loading: false,
+            order: null,
+            error: getOrderError(error),
+            refreshError: '',
+          };
+        });
+      });
 
-  const loadOrder = async (ref) => {
-    setLoading(true);
+    return () => {
+      active = false;
+    };
+  }, [customerId, orderId, reloadVersion, validOrderId]);
+
+  const currentRequest = request.customerId === customerId && request.orderId === orderId;
+  const order = currentRequest ? request.order : null;
+  const loading = validOrderId && (!currentRequest || (!order && request.loading));
+  const error = !validOrderId
+    ? 'Order not found.'
+    : (!loading && !order && currentRequest ? request.error : '');
+  const status = order ? getOrderStatusInfo(order.status) : null;
+
+  const refresh = () => {
+    setCopyMessage('');
+    setRequest((previous) => ({ ...previous, loading: true, refreshError: '' }));
+    setReloadVersion((version) => version + 1);
+  };
+
+  const copyTrackingNumber = async () => {
+    if (!order?.tracking_number) return;
     try {
-      const data = await ordersApi.getById(ref);
-      setOrder(data);
+      await navigator.clipboard.writeText(order.tracking_number);
+      setCopyMessage('Tracking number copied.');
     } catch {
-      // fallback
-    } finally {
-      setLoading(false);
+      setCopyMessage('Could not copy the tracking number on this device.');
     }
   };
-
-  const handleSearchSubmit = (e) => {
-    e.preventDefault();
-    if (searchQuery.trim()) {
-      loadOrder(searchQuery.trim());
-    }
-  };
-
-  const handlePrintCertificate = () => {
-    window.print();
-  };
-
-  if (loading || !order) {
-    return (
-      <div className="min-h-screen py-20 bg-surface flex items-center justify-center">
-        <div className="text-center space-y-3">
-          <div className="w-10 h-10 border-2 border-primary border-t-transparent rounded-full animate-spin mx-auto" />
-          <p className="font-headline text-lg text-on-surface">Retrieving Archival Docket...</p>
-        </div>
-      </div>
-    );
-  }
 
   return (
-    <div className="min-h-screen pb-16 sm:pb-20 bg-surface w-full max-w-full overflow-x-hidden">
-      <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 w-full">
-        
-        {/* Top Search / Lookup Bar for any Order */}
-        <div className="mb-6 sm:mb-10 flex flex-col sm:flex-row sm:items-center justify-between pb-4 sm:pb-6 border-b border-surface-container gap-4 pt-2">
-          <div>
-            <span className="font-label text-xs uppercase tracking-widest text-primary font-bold">
-              Archival Registry Docket
-            </span>
-            <h1 className="font-headline text-xl sm:text-3xl text-on-surface font-normal mt-0.5">
-              Acquisition Status & Transit Protocol
-            </h1>
-          </div>
+    <section className="min-h-[60vh] page-x mx-auto max-w-6xl py-10 sm:py-14">
+      <Link to={`/my-orders/${orderId}`} className="inline-flex items-center gap-2 text-xs font-semibold text-primary hover:underline">
+        <ArrowLeft className="h-4 w-4" /> Back to order details
+      </Link>
 
-          <form onSubmit={handleSearchSubmit} className="flex gap-2">
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Track Order #BC-..."
-              className="bg-surface-container-low text-on-surface text-xs font-label px-3.5 py-2 rounded-xl border border-surface-container outline-none focus:border-primary uppercase placeholder:text-outline flex-1 sm:flex-initial"
-            />
-            <button
-              type="submit"
-              className="p-2.5 rounded-xl bg-primary text-on-primary hover:bg-primary-hover transition-colors flex-shrink-0"
-              title="Track Order Reference"
-            >
-              <Search className="w-4 h-4" />
-            </button>
-          </form>
+      {loading && (
+        <div className="mt-6 rounded-2xl border border-surface-container bg-surface-container-low p-8 text-center" role="status">
+          <div className="mx-auto h-9 w-9 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+          <p className="mt-3 font-headline text-lg text-on-surface">Loading current order status...</p>
         </div>
+      )}
 
-        {/* Success Confirmation Banner */}
-        <div className="p-5 sm:p-8 rounded-3xl bg-surface-container-low border border-surface-container shadow-subtle mb-8 sm:mb-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-          <div className="flex items-start sm:items-center gap-4">
-            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-secondary-container text-primary flex items-center justify-center flex-shrink-0">
-              <Award className="w-7 h-7 sm:w-8 sm:h-8 text-primary" />
-            </div>
-            <div>
-              <span className="inline-block px-2.5 py-0.5 rounded-full bg-primary/10 text-primary font-label text-[10px] font-bold uppercase tracking-wider mb-1">
-                Archival Folio Allocated
-              </span>
-              <h2 className="font-headline text-xl sm:text-3xl text-on-surface font-medium">
-                Acquisition Confirmed: {order.orderId}
-              </h2>
-              <p className="text-xs sm:text-sm font-body text-on-surface-variant mt-1">
-                Your archival print run has been scheduled at our Kolkata studio. Official provenance certificate registered to <strong>{order.collector?.name}</strong>.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-3 w-full md:w-auto">
-            <button
-              onClick={handlePrintCertificate}
-              className="flex-1 md:flex-initial px-4 sm:px-5 py-2.5 rounded-xl bg-surface hover:bg-surface-container text-on-surface font-label text-xs font-semibold flex items-center justify-center gap-2 border border-surface-container transition-colors shadow-xs"
-            >
-              <Download className="w-4 h-4 text-primary" />
-              <span>Print Certificate</span>
-            </button>
-            <Link
-              to="/shop"
-              className="flex-1 md:flex-initial px-4 sm:px-5 py-2.5 rounded-xl bg-primary hover:bg-primary-hover text-on-primary font-label text-xs font-semibold flex items-center justify-center gap-2 transition-colors shadow-subtle"
-            >
-              <span>Explore More Art</span>
-              <ArrowRight className="w-4 h-4" />
+      {!loading && error && (
+        <div className="mt-6 rounded-2xl border border-error/20 bg-error/5 p-6 text-center" role="alert">
+          <h1 className="font-headline text-2xl text-on-surface">Order Not Found</h1>
+          <p className="mt-2 text-sm text-on-surface-variant">{error}</p>
+          <div className="mt-5 flex flex-wrap justify-center gap-2">
+            {validOrderId && (
+              <button
+                type="button"
+                onClick={refresh}
+                className="inline-flex items-center gap-2 rounded-lg border border-surface-container px-4 py-2 text-xs font-semibold text-on-surface"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Retry
+              </button>
+            )}
+            <Link to="/my-orders" className="rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-on-primary">
+              My Orders
             </Link>
           </div>
         </div>
+      )}
 
-        {/* 2-Column Grid */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
-          
-          {/* Left Column: Transit Timeline */}
-          <div className="lg:col-span-7 space-y-6 sm:space-y-8 w-full max-w-full">
-            
-            <div className="p-5 sm:p-8 rounded-3xl bg-surface-container-lowest border border-surface-container shadow-subtle space-y-5 sm:space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 sm:pb-4 border-b border-surface-container gap-1">
-                <div className="flex items-center gap-2">
-                  <Truck className="w-5 h-5 text-primary" />
-                  <h3 className="font-headline text-lg sm:text-xl text-on-surface font-semibold">
-                    Curatorial Production & Transit
-                  </h3>
-                </div>
-                <span className="font-label text-[11px] sm:text-xs text-primary font-bold uppercase tracking-wider">
-                  AWB: {order.trackingNumber || 'ECOM-84029144'}
-                </span>
-              </div>
+      {!loading && order && (
+        <>
+          <header className="mt-6 flex flex-col gap-4 border-b border-surface-container pb-6 sm:flex-row sm:items-end sm:justify-between">
+            <div className="min-w-0">
+              <p className="font-label text-xs font-bold uppercase tracking-widest text-primary">Order tracking</p>
+              <h1 className="mt-1 break-words font-headline text-3xl text-on-surface sm:text-4xl">Order #{order.id}</h1>
+              <p className="mt-2 text-sm text-on-surface-variant">Placed {formatOrderDate(order.created_at)}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className={`rounded-full px-3 py-1.5 text-xs font-semibold ${status.className}`}>
+                {status.label}
+              </span>
+              <button
+                type="button"
+                onClick={refresh}
+                disabled={request.loading}
+                className="inline-flex items-center gap-2 rounded-lg border border-surface-container px-3 py-2 text-xs font-semibold text-on-surface hover:bg-surface-container disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${request.loading ? 'animate-spin' : ''}`} />
+                Refresh status
+              </button>
+            </div>
+          </header>
 
-              {/* Estimated Delivery Banner */}
-              <div className="p-3.5 sm:p-4 rounded-2xl bg-surface-container-low flex items-center justify-between">
-                <div>
-                  <span className="text-[9px] sm:text-[10px] uppercase font-label tracking-widest text-on-surface-variant block">
-                    Estimated Patron Handover
-                  </span>
-                  <span className="font-headline text-base sm:text-xl font-medium text-on-surface">
-                    {order.estimatedDelivery || 'Wednesday, Nov 12, 2026'}
-                  </span>
-                </div>
-                <div className="text-right">
-                  <span className="text-[9px] sm:text-[10px] uppercase font-label tracking-widest text-secondary block">
-                    Status
-                  </span>
-                  <span className="text-[11px] sm:text-xs font-label font-bold text-primary">
-                    {order.status || 'Archival Preparation'}
-                  </span>
-                </div>
-              </div>
+          {request.refreshError && currentRequest && (
+            <p className="mt-4 rounded-xl border border-error/20 bg-error/5 p-3 text-xs text-error" role="alert">
+              {request.refreshError}
+            </p>
+          )}
 
-              {/* Step Sequence */}
-              <div className="relative pl-5 sm:pl-6 space-y-6 sm:space-y-8 border-l-2 border-primary/20 ml-2 sm:ml-3">
-                {[
-                  {
-                    title: 'Patron Acquisition Recorded & Verified',
-                    desc: 'Order received and slotted into museum pigment printing queue.',
-                    time: 'Nov 05, 10:30 AM',
-                    completed: true,
-                  },
-                  {
-                    title: '12-Color Lucia Pro Giclée Inking (300 GSM Cotton)',
-                    desc: 'Calibrated color management applied on German deckled cotton rag.',
-                    time: 'Nov 05, 03:15 PM',
-                    completed: true,
-                  },
-                  {
-                    title: 'Bengal Teak Wood Custom Mitered Mount & Matting',
-                    desc: 'Hand-waxed solid timber assembly with acid-free barrier board.',
-                    time: 'Nov 06, 11:45 AM',
-                    completed: true,
-                  },
-                  {
-                    title: 'Archival Provenance Wax Seal Attached',
-                    desc: 'Numbered and stamped with the PeekPage studio seal.',
-                    time: 'Nov 06, 05:20 PM',
-                    completed: true,
-                  },
-                  {
-                    title: 'Dispatched via Temperature-Controlled Insured Express',
-                    desc: 'In transit to distribution hub with BlueDart Archival Special.',
-                    time: 'Nov 07, 09:00 AM',
-                    completed: true,
-                    current: true,
-                  },
-                  {
-                    title: 'Handover to Collector Residence',
-                    desc: 'White-glove delivery in protective waterproof wooden-edge casing.',
-                    time: 'Est. Nov 10, by 5:00 PM',
-                    completed: false,
-                  },
-                ].map((step, idx) => (
-                  <div key={idx} className="relative group">
-                    <div
-                      className={`absolute -left-[27px] sm:-left-[31px] top-0 w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full border-2 ${
-                        step.completed
-                          ? 'bg-primary border-primary'
-                          : 'bg-surface border-surface-container'
-                      } ${step.current ? 'ring-4 ring-primary/20' : ''}`}
-                    />
-                    <div className="space-y-0.5">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-0.5">
-                        <h4 className="font-headline text-sm sm:text-base text-on-surface font-medium">
-                          {step.title}
-                        </h4>
-                        <span className="text-[10px] font-label text-on-surface-variant font-mono">
-                          {step.time}
-                        </span>
+          <div className="mt-6 grid items-start gap-6 lg:grid-cols-12">
+            <div className="space-y-6 lg:col-span-7">
+              <section className="rounded-3xl border border-surface-container bg-surface-container-lowest p-5 shadow-subtle sm:p-7">
+                <div className="flex items-center gap-2 border-b border-surface-container pb-4">
+                  <Truck className="h-5 w-5 text-primary" />
+                  <h2 className="font-headline text-xl font-semibold text-on-surface">Fulfilment status</h2>
+                </div>
+                <div className="mt-4">
+                  <OrderStatusTimeline status={order.status} statusHistory={order.status_history} />
+                </div>
+                <p className="mt-4 text-xs text-on-surface-variant">
+                  Status was last retrieved from your order record. No live courier location or delivery estimate is available.
+                </p>
+              </section>
+
+              <section className="rounded-3xl border border-surface-container bg-surface-container-lowest p-5 shadow-subtle sm:p-7">
+                <h2 className="font-headline text-xl font-semibold text-on-surface">Courier details</h2>
+                <div className="mt-4 space-y-4 text-sm">
+                  <div>
+                    <p className="text-xs text-on-surface-variant">Courier partner</p>
+                    <p className="mt-1 font-medium text-on-surface">
+                      {order.courier_name || 'Courier partner not assigned yet.'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-on-surface-variant">Tracking number</p>
+                    {order.tracking_number ? (
+                      <div className="mt-1 flex flex-wrap items-center gap-2">
+                        <span className="break-all font-mono font-semibold text-on-surface">{order.tracking_number}</span>
+                        <button
+                          type="button"
+                          onClick={copyTrackingNumber}
+                          className="inline-flex items-center gap-1 rounded-md border border-surface-container px-2 py-1 text-[11px] text-primary hover:bg-surface-container"
+                        >
+                          <Copy className="h-3 w-3" /> Copy
+                        </button>
                       </div>
-                      <p className="text-[11px] sm:text-xs text-on-surface-variant font-body">
-                        {step.desc}
+                    ) : (
+                      <p className="mt-1 text-on-surface-variant">
+                        Tracking details will be available once your order has been dispatched.
                       </p>
-                    </div>
+                    )}
+                    {copyMessage && <p className="mt-1 text-xs text-on-surface-variant" role="status">{copyMessage}</p>}
                   </div>
-                ))}
-              </div>
+                  {order.delivery_notes && (
+                    <div>
+                      <p className="text-xs text-on-surface-variant">Delivery information</p>
+                      <p className="mt-1 break-words text-on-surface">{order.delivery_notes}</p>
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              <section className="rounded-3xl border border-surface-container bg-surface-container-lowest p-5 shadow-subtle sm:p-7">
+                <h2 className="font-headline text-xl font-semibold text-on-surface">Delivery destination</h2>
+                <div className="mt-3 space-y-1 break-words text-sm text-on-surface-variant">
+                  <p className="font-semibold text-on-surface">{order.full_name}</p>
+                  <p>{order.phone}</p>
+                  <p>{order.address}</p>
+                  <p>{order.city} · {order.pincode}</p>
+                </div>
+              </section>
             </div>
 
-            {/* Destination Address Card */}
-            <div className="p-5 sm:p-6 rounded-3xl bg-surface-container-lowest border border-surface-container shadow-subtle space-y-2.5">
-              <div className="flex items-center gap-2 text-on-surface font-medium font-headline text-base sm:text-lg">
-                <MapPin className="w-4 h-4 text-primary" />
-                <span>Delivery Destination</span>
-              </div>
-              <div className="text-xs font-body text-on-surface-variant space-y-1">
-                <p className="font-semibold text-on-surface">{order.collector?.name}</p>
-                <p>{order.collector?.address}</p>
-                <p>
-                  {order.collector?.city}, {order.collector?.state} — {order.collector?.pincode}
+            <aside className="lg:col-span-5">
+              <section className="rounded-3xl border border-surface-container bg-surface-container-low p-5 sm:p-6">
+                <h2 className="font-headline text-xl font-semibold text-on-surface">Order summary</h2>
+                <p className="mt-1 text-xs text-on-surface-variant">
+                  Current status: {status.label}
                 </p>
-                <p>Phone: {order.collector?.phone}</p>
-              </div>
-            </div>
-
-          </div>
-
-          {/* Right Column: Certificate & Order Items */}
-          <div className="lg:col-span-5 space-y-6 w-full max-w-full">
-            
-            {/* Authenticity Certificate Card */}
-            <div className="p-5 sm:p-6 rounded-3xl bg-surface-container-low border-2 border-gold/40 shadow-atelier space-y-3.5 relative overflow-hidden">
-              <div className="absolute top-0 right-0 w-24 h-24 bg-gold/10 rounded-bl-full pointer-events-none" />
-              
-              <div className="flex items-center justify-between pb-3 border-b border-surface-container">
-                <div className="flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4 text-gold-dark" />
-                  <span className="font-label text-xs uppercase tracking-widest text-gold-dark font-bold">
-                    Official Certificate
-                  </span>
-                </div>
-                <span className="text-[9px] font-mono uppercase text-on-surface-variant">
-                  ID: BC-CERT-{order.orderId}
-                </span>
-              </div>
-
-              <div className="space-y-1.5 text-center py-2">
-                <p className="font-bengali text-xs sm:text-sm text-primary">
-                  কলকাতা আর্ট অ্যাটেলিয়ার প্রমাণীকরণ পত্র
-                </p>
-                <h4 className="font-headline text-xl sm:text-2xl font-normal text-on-surface">
-                  Certificate of Archival Provenance
-                </h4>
-                <p className="text-[10px] sm:text-[11px] font-body text-on-surface-variant max-w-xs mx-auto leading-relaxed">
-                  This document certifies that the acquired plates conform strictly to 300 GSM cotton rag printing standards with 12-color archival Lucia Pro pigment formulation.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 text-[10px] font-label text-on-surface-variant pt-2 border-t border-surface-container">
-                <div>
-                  <span className="block font-bold text-on-surface">Registered Patron</span>
-                  <span className="truncate block">{order.collector?.name}</span>
-                </div>
-                <div>
-                  <span className="block font-bold text-on-surface">Curatorial Seal</span>
-                  <span>Red Wax & Foil</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Ordered Artwork Plates Recap */}
-            <div className="p-5 sm:p-6 rounded-3xl bg-surface-container-lowest border border-surface-container shadow-subtle space-y-4">
-              <h3 className="font-headline text-base sm:text-lg font-medium text-on-surface pb-2 border-b border-surface-container">
-                Acquired Plates ({order.items?.length || 0})
-              </h3>
-
-              <div className="space-y-3.5">
-                {(order.items || []).map((item, idx) => (
-                  <div key={idx} className="flex gap-3 items-center">
-                    <img
-                      src={item.image}
-                      alt={item.title}
-                      className="w-12 h-16 object-cover rounded-md shadow-xs bg-surface-container flex-shrink-0"
-                    />
-                    <div className="flex-1 min-w-0">
-                      <h5 className="font-headline text-xs sm:text-sm font-medium text-on-surface truncate">
-                        {item.title}
-                      </h5>
-                      <p className="text-[10px] font-label text-on-surface-variant truncate">
-                        {item.selectedSize?.dimensions || 'A2 Standard'} • {item.selectedFrame?.name || 'Unframed'}
-                      </p>
-                      <div className="flex items-center justify-between text-xs mt-1">
-                        <span className="text-on-surface-variant text-[11px]">Qty: {item.quantity || 1}</span>
-                        <span className="font-headline font-semibold text-primary">
-                          ₹{(item.unitPrice || 699) * (item.quantity || 1)}
-                        </span>
+                <div className="mt-4 divide-y divide-surface-container">
+                  {(order.items || []).map((item) => {
+                    const title = item.poster_title || item.poster_details?.title || 'Poster';
+                    const image = item.poster_details?.image_url;
+                    return (
+                      <div key={item.id} className="flex min-w-0 gap-3 py-3 first:pt-0">
+                        {image ? (
+                          <img
+                            src={image}
+                            alt={title}
+                            className="h-16 w-12 flex-shrink-0 rounded-md bg-surface-container object-cover"
+                            onError={(event) => {
+                              event.currentTarget.onerror = null;
+                              event.currentTarget.src = '/logo-badge.png';
+                            }}
+                          />
+                        ) : (
+                          <div className="flex h-16 w-12 flex-shrink-0 items-center justify-center rounded-md bg-surface-container text-primary" aria-label="Poster image unavailable">
+                            <Package className="h-5 w-5" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="break-words text-sm font-medium text-on-surface">{title}</p>
+                          {item.poster_details?.bengali_title && (
+                            <p className="break-words font-bengali text-xs text-on-surface-variant">
+                              {item.poster_details.bengali_title}
+                            </p>
+                          )}
+                          <p className="mt-1 text-xs text-on-surface-variant">
+                            {item.size} · {item.frame_type} · Qty {item.quantity}
+                          </p>
+                          <p className="mt-1 text-right text-xs font-semibold text-primary">
+                            {formatOrderAmount(item.line_subtotal ?? Number(item.price) * Number(item.quantity))}
+                          </p>
+                        </div>
                       </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              {/* Total Breakdown */}
-              <div className="pt-3 border-t border-surface-container text-xs font-label text-on-surface-variant space-y-1">
-                <div className="flex justify-between">
-                  <span>Subtotal</span>
-                  <span className="text-on-surface font-medium">₹{order.subtotal || 2298}</span>
+                    );
+                  })}
                 </div>
-                {order.discount > 0 && (
-                  <div className="flex justify-between text-tertiary">
-                    <span>Discount</span>
-                    <span>-₹{order.discount}</span>
-                  </div>
-                )}
-                <div className="flex justify-between">
-                  <span>Insured Pan-India Express</span>
-                  <span className="text-secondary font-bold">FREE</span>
-                </div>
-                <div className="pt-2 border-t border-surface-container flex justify-between items-baseline">
-                  <span className="font-headline text-base font-bold text-on-surface">Total Paid</span>
-                  <span className="font-headline text-xl sm:text-2xl font-bold text-primary">
-                    ₹{order.total || 2069}
-                  </span>
-                </div>
-              </div>
-            </div>
-
+                <p className="mt-3 border-t border-surface-container pt-3 text-right font-headline text-xl font-bold text-primary">
+                  {formatOrderAmount(order.total_amount)}
+                </p>
+                <p className="mt-2 text-xs text-on-surface-variant">
+                  Order placement is not payment confirmation.
+                </p>
+              </section>
+            </aside>
           </div>
+        </>
+      )}
+    </section>
+  );
+}
 
-        </div>
-
-      </div>
-    </div>
+export default function OrderTracking() {
+  const { id } = useParams();
+  return (
+    <CustomerRoute>
+      {id ? <TrackingDetails id={id} /> : <TrackingIndex />}
+    </CustomerRoute>
   );
 }

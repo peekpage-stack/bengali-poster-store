@@ -1,32 +1,137 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { MailCheck } from 'lucide-react';
+import { AlertCircle, MailCheck } from 'lucide-react';
+import { authApi } from '../services/api';
+import { isValidEmail } from '../utils/customerValidation';
+
+const validateEmail = (value) => {
+  const email = value.trim();
+  if (!email) return 'Please enter your email address.';
+  if (!isValidEmail(email)) return 'Please enter a valid email address.';
+  return '';
+};
 
 export default function ForgotPassword() {
   const [email, setEmail] = useState('');
+  const [touched, setTouched] = useState(false);
+  const [attempted, setAttempted] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [sent, setSent] = useState(false);
+  const [error, setError] = useState('');
+
+  const fieldError = (attempted || touched) ? validateEmail(email) : '';
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    if (isSubmitting) return;
+    setAttempted(true);
+    setError('');
+
+    const normalizedEmail = email.trim();
+    const validationError = validateEmail(normalizedEmail);
+    if (validationError) return;
+
+    setEmail(normalizedEmail);
+    setIsSubmitting(true);
+    try {
+      await authApi.requestPasswordReset(normalizedEmail);
+      setSent(true);
+    } catch (requestError) {
+      if (requestError.response?.status === 429) {
+        setError('Too many requests. Please wait a while before trying again.');
+      } else if (requestError.response?.status === 400) {
+        setError('Please enter a valid email address.');
+      } else {
+        setError('We could not process your request right now. Please try again later.');
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   if (sent) {
     return (
-      <div className="text-center">
-        <MailCheck size={44} className="mx-auto text-terracotta" />
-        <h1 className="mt-4 text-4xl">Check your inbox</h1>
-        <p className="mt-2 text-muted">If an account exists for <b className="text-ink">{email}</b>, we have sent a link to reset your password. It expires in 30 minutes.</p>
-        <Link to="/reset-password" className="btn btn-primary mt-6 w-full">I have the link</Link>
-        <button onClick={() => setSent(false)} className="mt-3 text-sm text-muted underline">Use a different email</button>
+      <div className="min-h-[calc(100vh-140px)] py-8 sm:py-16 bg-surface flex items-center justify-center w-full max-w-full overflow-x-hidden">
+        <div className="max-w-md w-full mx-auto px-4">
+          <div className="p-6 sm:p-10 rounded-3xl bg-surface-container-lowest border border-surface-container shadow-atelier space-y-5 text-center">
+            <MailCheck size={44} className="mx-auto text-primary" aria-hidden="true" />
+            <h1 className="font-headline text-2xl sm:text-3xl font-normal text-on-surface">Check your inbox</h1>
+            <p className="text-sm text-on-surface-variant" role="status">
+              If an account exists with that email address, a password reset link will be sent. Use it within its validity period.
+            </p>
+            <Link to="/login" className="w-full py-3.5 rounded-xl bg-primary hover:bg-primary-hover text-on-primary font-label text-sm font-semibold tracking-wider inline-flex items-center justify-center">
+              Back to sign in
+            </Link>
+            <button type="button" onClick={() => setSent(false)} className="text-xs text-on-surface-variant underline">
+              Use a different email address
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
 
   return (
-    <>
-      <h1 className="text-center text-4xl md:text-5xl">Forgot your password?</h1>
-      <p className="mt-2 text-center text-muted">Enter your email and we will send a reset link.</p>
-      <form onSubmit={(e) => { e.preventDefault(); setSent(true); }} className="mt-8 space-y-4">
-        <div><label className="label" htmlFor="email">Email address</label><input id="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="field h-12" /></div>
-        <button className="btn btn-primary w-full">Send reset link</button>
-      </form>
-      <p className="mt-6 text-center text-sm"><Link to="/login" className="font-semibold text-terracotta hover:underline">Back to sign in</Link></p>
-    </>
+    <div className="min-h-[calc(100vh-140px)] py-8 sm:py-16 bg-surface flex items-center justify-center w-full max-w-full overflow-x-hidden">
+      <div className="max-w-md w-full mx-auto px-4">
+        <div className="p-6 sm:p-10 rounded-3xl bg-surface-container-lowest border border-surface-container shadow-atelier space-y-5 sm:space-y-6">
+          <div className="text-center space-y-2">
+            <h1 className="font-headline text-2xl sm:text-3xl font-normal text-on-surface">Forgot your password?</h1>
+            <p className="text-xs font-body text-on-surface-variant">
+              Enter the email address registered to your PeekPage account and we will send a reset link.
+            </p>
+          </div>
+
+          {error && (
+            <div className="p-3 rounded-xl bg-error/10 border border-error/20 flex items-start gap-2 text-xs text-error" role="alert">
+              <AlertCircle size={16} className="shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+            <div>
+              <label htmlFor="forgot-email" className="block text-[11px] uppercase font-label font-bold text-on-surface mb-1">
+                Email address
+              </label>
+              <input
+                id="forgot-email"
+                name="email"
+                type="email"
+                autoComplete="email"
+                maxLength={254}
+                required
+                value={email}
+                onChange={(event) => {
+                  setEmail(event.target.value);
+                  setError('');
+                }}
+                onBlur={() => {
+                  setTouched(true);
+                  setEmail((value) => value.trim());
+                }}
+                aria-invalid={Boolean(fieldError)}
+                aria-describedby={fieldError ? 'forgot-email-error' : undefined}
+                className={`w-full bg-surface-container-low text-on-surface text-xs font-body px-3.5 py-3 rounded-xl border outline-none focus:border-primary focus:bg-surface transition-colors ${fieldError ? 'border-error' : 'border-surface-container'}`}
+              />
+              {fieldError && (
+                <p id="forgot-email-error" className="mt-1 text-[11px] text-error" role="alert">{fieldError}</p>
+              )}
+            </div>
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="w-full py-3.5 rounded-xl bg-primary hover:bg-primary-hover text-on-primary font-label text-xs sm:text-sm font-semibold tracking-wider transition-all disabled:opacity-50"
+            >
+              {isSubmitting ? 'Sending reset link…' : 'Send reset link'}
+            </button>
+          </form>
+
+          <p className="text-center text-xs font-label text-on-surface-variant">
+            <Link to="/login" className="text-primary font-bold hover:underline">Back to sign in</Link>
+          </p>
+        </div>
+      </div>
+    </div>
   );
 }

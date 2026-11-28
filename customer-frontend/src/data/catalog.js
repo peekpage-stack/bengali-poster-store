@@ -40,18 +40,3 @@ export const testimonials = [
   { name: 'Aniket D.', place: 'Mumbai', text: 'Arrived in three days, perfectly rolled. We framed the tram print in our hallway and every guest asks about it.' },
   { name: 'Priyanka G.', place: 'Kolkata', text: 'It felt like bringing a piece of College Street home. The colours are exactly as rich as the photos.' },
 ];
-
-export const demoOrder = {
-  id: 'BC-2025-0841',
-  placed: '24 Oct 2025',
-  eta: '29 Oct 2025',
-  courier: 'Bluedart',
-  awb: 'BD 7742 1096 55',
-  steps: [
-    { label: 'Order confirmed', detail: 'Payment received and archival edition reserved.', done: true },
-    { label: 'Printing & curing', detail: 'Pigment ink is curing on cotton rag for 24 hours.', done: true },
-    { label: 'Packed in armored tube', detail: 'Quality checked and sealed with humidity capsule.', done: true },
-    { label: 'In transit', detail: 'Handed to Bluedart at Calcutta atelier.', done: false, current: true },
-    { label: 'Out for delivery', detail: 'Expected 29 Oct 2025.', done: false },
-  ],
-};

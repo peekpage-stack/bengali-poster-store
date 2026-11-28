@@ -1,33 +1,26 @@
-# Base image with Python 3.11 optimized for size
 FROM python:3.11-slim
 
-# Set the working directory inside the container
 WORKDIR /app
 
-# Prevent Python from writing .pyc files and enable unbuffered logging
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
-# Install system-level dependencies for psycopg2 (Postgres) and Pillow (Images)
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    libpq-dev \
-    libjpeg-dev \
-    zlib1g-dev \
-    && rm -rf /var/lib/apt/lists/*
+COPY requirements.lock .
+RUN pip install --no-cache-dir --requirement requirements.lock
 
-# Copy the requirements file and install Python packages
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt gunicorn
+RUN groupadd --system --gid 10001 app \
+    && useradd --system --uid 10001 --gid app --home-dir /app app \
+    && mkdir -p /app/media /app/staticfiles \
+    && chown -R app:app /app
 
-# Copy the rest of the application code into the container
-COPY . .
+COPY --chown=10001:10001 . .
 
-# Collect static files for Django admin interface (ignores if none exist)
-RUN python manage.py collectstatic --noinput || true
+USER 10001:10001
 
-# Expose port 8000 for the Gunicorn server
+RUN python manage.py collectstatic --noinput
+
 EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD python -c "from urllib.request import Request, urlopen; urlopen(Request('http://127.0.0.1:8000/health/live/', headers={'X-Forwarded-Proto': 'https'}), timeout=3).read()"
 
-# Start the Gunicorn WSGI server, binding to all interfaces (0.0.0.0)
-CMD exec gunicorn --bind 0.0.0.0:${PORT:-8000} --workers 2 --threads 4 --timeout 0 config.wsgi:application
+CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "4", "--timeout", "30", "--access-logfile", "-", "--error-logfile", "-", "config.wsgi:application"]

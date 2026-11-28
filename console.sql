@@ -1,6 +1,6 @@
-CREATE DATABASE bengali_posters_db;
+CREATE DATABASE bengali_poster_db;
 
--- drop database bengali_posters_db
+-- drop database bengali_poster_db
 
 -- Step 2: Ensure UUID and standard extensions (optional utility)
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";

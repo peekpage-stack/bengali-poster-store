@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -12,10 +12,8 @@ import {
   ShieldCheck,
   Tag,
   AlertCircle,
-  BarChart3,
   Lock
 } from 'lucide-react';
-import { POSTER_PRICE_TIERS } from '../services/api';
 
 export default function CartDrawer() {
   const navigate = useNavigate();
@@ -39,7 +37,6 @@ export default function CartDrawer() {
   } = useCart();
 
   const [inputCoupon, setInputCoupon] = useState('');
-  const [showMiniChart, setShowMiniChart] = useState(false);
 
   if (!isCartOpen) return null;
 
@@ -59,15 +56,6 @@ export default function CartDrawer() {
       navigate('/checkout');
     }
   };
-
-  // Calculate how many more posters needed for next tier discount
-  const getNextTierInfo = () => {
-    if (itemsCount >= 7) return null;
-    if (itemsCount >= 4) return { needed: 7 - itemsCount, tier: '7+', label: 'best prices' };
-    return { needed: 4 - itemsCount, tier: '4+', label: 'bulk discount' };
-  };
-
-  const nextTier = getNextTierInfo();
 
   return (
     <div className="fixed inset-0 z-50 overflow-hidden">
@@ -106,31 +94,6 @@ export default function CartDrawer() {
               </button>
             </div>
 
-            {/* Bulk Discount Progress */}
-            <div className="mt-3 sm:mt-4 pt-2.5 sm:pt-3 border-t border-surface-container/60">
-              {nextTier ? (
-                <div className="flex items-center justify-between text-xs font-label">
-                  <span className="flex items-center gap-1.5 text-amber-700 font-semibold text-[11px] sm:text-xs">
-                    <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 flex-shrink-0" />
-                    Add {nextTier.needed} more poster{nextTier.needed > 1 ? 's' : ''} for {nextTier.tier} {nextTier.label}!
-                  </span>
-                  <span className="text-on-surface-variant text-[10px] sm:text-[11px]">
-                    {itemsCount >= 4 ? '4+ active' : `${itemsCount}/4`}
-                  </span>
-                </div>
-              ) : (
-                <div className="flex items-center gap-1.5 text-emerald-700 font-semibold text-[11px] sm:text-xs font-label">
-                  <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 flex-shrink-0" />
-                  🎉 Best bulk pricing unlocked (7+ posters)!
-                </div>
-              )}
-              <div className="mt-1.5 w-full bg-surface-container rounded-full h-1.5 overflow-hidden">
-                <div
-                  className="bg-amber-500 h-full rounded-full transition-all duration-500"
-                  style={{ width: `${Math.min(100, (itemsCount / 7) * 100)}%` }}
-                />
-              </div>
-            </div>
           </div>
 
           {/* Cart Item List */}
@@ -156,33 +119,6 @@ export default function CartDrawer() {
               </div>
             ) : (
               <>
-                {/* Mini Price Chart Toggle */}
-                <button
-                  onClick={() => setShowMiniChart(!showMiniChart)}
-                  className="w-full flex items-center justify-between p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-label text-amber-900 hover:bg-amber-100 transition-colors"
-                >
-                  <span className="flex items-center gap-2 font-semibold">
-                    <BarChart3 className="w-3.5 h-3.5" />
-                    View Bulk Pricing Tiers
-                  </span>
-                  <span className="text-[10px] text-amber-700">{showMiniChart ? 'Hide' : 'Show'}</span>
-                </button>
-
-                {showMiniChart && (
-                  <div className="p-3 rounded-xl bg-stone-50 border border-stone-200 space-y-2 text-[11px] font-label">
-                    {Object.entries(POSTER_PRICE_TIERS).map(([key, tier]) => (
-                      <div key={key} className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-stone-900">{tier.name}</span>
-                        <div className="flex gap-3 text-stone-600">
-                          <span>1: ₹{tier.tiers[0].price}</span>
-                          <span className="text-amber-800 font-semibold">4+: ₹{tier.tiers[1].price}</span>
-                          <span className="text-emerald-800 font-semibold">7+: ₹{tier.tiers[2].price}</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
                 {items.map((item) => (
                   <div
                     key={item.cartItemId}
@@ -222,7 +158,7 @@ export default function CartDrawer() {
                             Size: <span className="text-on-surface font-medium">{item.selectedSize?.name} ({item.selectedSize?.dimensions})</span>
                           </p>
                           <p className="truncate text-amber-700 font-medium">
-                            ₹{item.unitPrice}/poster {itemsCount >= 4 ? (itemsCount >= 7 ? '(7+ bulk rate)' : '(4+ bulk rate)') : ''}
+                            ₹{item.unitPrice}/poster
                           </p>
                         </div>
                       </div>
@@ -328,6 +264,9 @@ export default function CartDrawer() {
                   <span className="font-headline text-xl sm:text-2xl font-bold text-primary">₹{total}</span>
                 </div>
               </div>
+              <p className="text-[10px] text-on-surface-variant text-center">
+                Cart totals are estimates. Review the live server quote at checkout.
+              </p>
 
               {/* Checkout Button */}
               <button
@@ -341,7 +280,7 @@ export default function CartDrawer() {
 
               <p className="text-[9px] sm:text-[10px] text-center font-label text-on-surface-variant flex items-center justify-center gap-1">
                 <ShieldCheck className="w-3 h-3 text-primary flex-shrink-0" />
-                <span>Safe & Secure Payment • Carefully Packed Delivery</span>
+                <span>Authenticated Order • No Online Payment Collected</span>
               </p>
             </div>
           )}

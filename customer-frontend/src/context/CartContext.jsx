@@ -1,172 +1,321 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { getPosterUnitPrice, getPosterBasePrice } from '../services/api';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useAuth } from './AuthContext';
+import {
+  GUEST_CART_KEY,
+  GUEST_COUPON_KEY,
+  getAccountStorageKey,
+  getLocalStorage,
+  getSessionStorage,
+  readStoredJson,
+  readStoredValue,
+  removeStoredValue,
+  writeStoredJson,
+  writeStoredValue,
+} from '../utils/customerStorage';
 
 const CartContext = createContext(null);
+const PROMO_CODES = new Set(['PEEL10', 'BENGAL10']);
 
-const STORAGE_KEY = 'banglacanvas_cart';
-const COUPON_KEY = 'banglacanvas_coupon';
+const getIdentity = (user, isAuthenticated) => {
+  if (!isAuthenticated) return 'guest';
+  return user?.id !== undefined && user?.id !== null ? `user:${user.id}` : 'unresolved';
+};
+
+const getCartStorageKey = (identity) => (
+  identity === 'guest' ? GUEST_CART_KEY : getAccountStorageKey('cart', identity.slice(5))
+);
+
+const getCouponStorageKey = (identity) => (
+  identity === 'guest' ? GUEST_COUPON_KEY : getAccountStorageKey('coupon', identity.slice(5))
+);
+
+const stableOptionKey = (option) => {
+  if (!option || typeof option !== 'object') return option ?? null;
+  if (option.id !== undefined && option.id !== null) {
+    return [String(option.id), option.price ?? null];
+  }
+  return Object.fromEntries(
+    Object.entries(option).sort(([left], [right]) => left.localeCompare(right))
+  );
+};
+
+const getVariantKey = (item) => {
+  const productId = item?.id ?? item?.productId;
+  if (productId === undefined || productId === null) return null;
+  return JSON.stringify([
+    String(productId),
+    stableOptionKey(item.selectedSize),
+    stableOptionKey(item.selectedFrame),
+    stableOptionKey(item.selectedMat),
+  ]);
+};
+
+const mergeCartItems = (savedItems, guestItems) => {
+  const merged = Array.isArray(savedItems) ? savedItems.map((item) => ({ ...item })) : [];
+  (Array.isArray(guestItems) ? guestItems : []).forEach((guestItem) => {
+    const key = getVariantKey(guestItem);
+    const index = key === null ? -1 : merged.findIndex((item) => getVariantKey(item) === key);
+    if (index < 0) {
+      merged.push({ ...guestItem });
+      return;
+    }
+
+    const existing = merged[index];
+    const requestedQuantity = (Number(existing.quantity) || 0) + (Number(guestItem.quantity) || 0);
+    const stockLimits = [existing.stock, guestItem.stock]
+      .filter((stock) => stock !== undefined && stock !== null)
+      .map(Number)
+      .filter((stock) => Number.isFinite(stock) && stock >= 0);
+    const quantity = stockLimits.length
+      ? Math.min(requestedQuantity, ...stockLimits)
+      : requestedQuantity;
+
+    if (quantity > 0) {
+      merged[index] = { ...existing, quantity };
+    } else {
+      merged.splice(index, 1);
+    }
+  });
+  return merged;
+};
+
+const normalizeCoupon = (value) => {
+  const code = typeof value === 'string' ? value.trim().toUpperCase() : '';
+  return PROMO_CODES.has(code) ? code : '';
+};
 
 export const CartProvider = ({ children }) => {
-  const [items, setItems] = useState(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (!saved) return [];
-      const parsed = JSON.parse(saved);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  });
-
+  const { user, isAuthenticated, loading: authLoading } = useAuth();
+  const identity = getIdentity(user, isAuthenticated);
+  const [activeIdentity, setActiveIdentity] = useState(null);
+  const [items, setItems] = useState([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
-  const [coupon, setCoupon] = useState(() => {
-    try {
-      return localStorage.getItem(COUPON_KEY) || '';
-    } catch {
-      return '';
-    }
-  });
-  const [couponDiscountPercent, setCouponDiscountPercent] = useState(0);
+  const [coupon, setCoupon] = useState('');
   const [couponError, setCouponError] = useState('');
   const [couponSuccess, setCouponSuccess] = useState('');
+  const identityRef = useRef(null);
+  const memoryCarts = useRef(new Map());
+  const memoryCoupons = useRef(new Map());
+  const cartReady = !authLoading && identity !== 'unresolved' && activeIdentity === identity;
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
-    } catch {
-      // storage unavailable
+    if (authLoading || identity === 'unresolved' || identityRef.current === identity) return;
+
+    const previousIdentity = identityRef.current;
+    if (previousIdentity) {
+      memoryCarts.current.set(previousIdentity, items);
+      memoryCoupons.current.set(previousIdentity, coupon);
     }
-  }, [items]);
+
+    let nextItems = [];
+    let nextCoupon = '';
+    const sessionStorage = getSessionStorage();
+    const localStorage = getLocalStorage();
+
+    if (previousIdentity?.startsWith('user:') && identity === 'guest') {
+      removeStoredValue(sessionStorage, GUEST_CART_KEY);
+      removeStoredValue(sessionStorage, GUEST_COUPON_KEY);
+    } else if (identity === 'guest') {
+      const saved = readStoredJson(sessionStorage, GUEST_CART_KEY);
+      nextItems = Array.isArray(saved) ? saved : (memoryCarts.current.get('guest') || []);
+      nextCoupon = normalizeCoupon(
+        readStoredValue(sessionStorage, GUEST_COUPON_KEY) || memoryCoupons.current.get('guest')
+      );
+    } else {
+      const cartKey = getCartStorageKey(identity);
+      const couponKey = getCouponStorageKey(identity);
+      const savedCart = readStoredJson(localStorage, cartKey);
+      const accountItems = Array.isArray(savedCart)
+        ? savedCart
+        : (memoryCarts.current.get(identity) || []);
+      const savedCoupon = normalizeCoupon(
+        readStoredValue(localStorage, couponKey) || memoryCoupons.current.get(identity)
+      );
+      const savedGuestCart = readStoredJson(sessionStorage, GUEST_CART_KEY);
+      const guestItems = Array.isArray(savedGuestCart)
+        ? savedGuestCart
+        : (memoryCarts.current.get('guest') || []);
+      const guestCoupon = normalizeCoupon(
+        readStoredValue(sessionStorage, GUEST_COUPON_KEY) || memoryCoupons.current.get('guest')
+      );
+
+      nextItems = mergeCartItems(accountItems, guestItems);
+      nextCoupon = savedCoupon || guestCoupon;
+      writeStoredJson(localStorage, cartKey, nextItems);
+      writeStoredValue(localStorage, couponKey, nextCoupon);
+      removeStoredValue(sessionStorage, GUEST_CART_KEY);
+      removeStoredValue(sessionStorage, GUEST_COUPON_KEY);
+      memoryCarts.current.delete('guest');
+      memoryCoupons.current.delete('guest');
+    }
+
+    memoryCarts.current.set(identity, nextItems);
+    memoryCoupons.current.set(identity, nextCoupon);
+    identityRef.current = identity;
+    setItems(nextItems);
+    setCoupon(nextCoupon);
+    setCouponError('');
+    setCouponSuccess('');
+    setIsCartOpen(false);
+    setActiveIdentity(identity);
+  }, [authLoading, identity, items, coupon]);
 
   useEffect(() => {
-    try {
-      if (coupon) {
-        localStorage.setItem(COUPON_KEY, coupon);
-      } else {
-        localStorage.removeItem(COUPON_KEY);
-      }
-    } catch {
-      // ignore
-    }
-  }, [coupon]);
+    if (!cartReady) return;
+    memoryCarts.current.set(identity, items);
+    const storage = identity === 'guest' ? getSessionStorage() : getLocalStorage();
+    writeStoredJson(storage, getCartStorageKey(identity), items);
+  }, [cartReady, identity, items]);
 
-  const openCart = () => setIsCartOpen(true);
+  useEffect(() => {
+    if (!cartReady) return;
+    memoryCoupons.current.set(identity, coupon);
+    const storage = identity === 'guest' ? getSessionStorage() : getLocalStorage();
+    writeStoredValue(storage, getCouponStorageKey(identity), coupon);
+  }, [cartReady, identity, coupon]);
+
+  const openCart = () => cartReady && setIsCartOpen(true);
   const closeCart = () => setIsCartOpen(false);
-  const toggleCart = () => setIsCartOpen((prev) => !prev);
+  const toggleCart = () => cartReady && setIsCartOpen((previous) => !previous);
 
-  // Calculate total poster count across ALL cart items (for bulk tier discount)
-  const getTotalPosterCount = (cartItems = []) => {
-    if (!Array.isArray(cartItems)) return 0;
-    return cartItems.reduce((sum, item) => sum + (Number(item?.quantity) || 0), 0);
-  };
+  const dynamicItems = useMemo(() => {
+    if (!cartReady || !Array.isArray(items)) return [];
+    return items.map((item) => ({
+      ...item,
+      unitPrice: Number(item.price ?? item.unitPrice) || 0,
+    }));
+  }, [cartReady, items]);
 
-  // Recalculate dynamic unit prices for all items based on total cart quantity
-  const getItemsWithDynamicPricing = () => {
-    if (!Array.isArray(items)) return [];
-    const totalQty = getTotalPosterCount(items);
-    return items.map((item) => {
-      const sizeId = item.selectedSize?.id || 'A4';
-      const framePrice = item.selectedFrame?.price || 0;
-      const matPrice = item.selectedMat?.price || 0;
-      const dynamicUnitPrice = getPosterUnitPrice(sizeId, totalQty) + framePrice + matPrice;
-      return { ...item, unitPrice: dynamicUnitPrice };
-    });
-  };
-
-  const calculateUnitPrice = (basePrice = 69, selectedSize, selectedFrame, selectedMat) => {
-    const sizePrice = selectedSize?.id ? getPosterBasePrice(selectedSize.id) : basePrice;
-    const framePrice = selectedFrame?.price || 0;
-    const matPrice = selectedMat?.price || 0;
-    return sizePrice + framePrice + matPrice;
-  };
+  const calculateUnitPrice = (basePrice = 0) => Number(basePrice) || 0;
 
   const addToCart = (product, options = {}) => {
-    if (!product) return;
+    if (!cartReady || !product) return;
     const selectedSize = options.size || { id: 'A4', name: 'A4', dimensions: '21 × 29.7 cm (8.3 × 11.7 in)' };
     const selectedFrame = options.frame || { id: 'unframed', name: 'Unframed Print', price: 0 };
     const selectedMat = options.mat || { id: 'none', name: 'Full Bleed', price: 0 };
     const qty = Math.max(1, Number(options.quantity) || 1);
+    const newItem = {
+      cartItemId: `${product.id}-${selectedSize.id}-${selectedFrame.id}-${selectedMat.id}`,
+      id: product.id,
+      title: product.title,
+      bengaliTitle: product.bengaliTitle,
+      collection: product.collection,
+      image: product.image,
+      stock: product.stock,
+      price: Number(product.price) || 0,
+      selectedSize,
+      selectedFrame,
+      selectedMat,
+      unitPrice: Number(product.price) || 0,
+      quantity: qty,
+    };
 
-    const cartItemId = `${product.id}-${selectedSize.id}-${selectedFrame.id}-${selectedMat.id}`;
-
-    setItems((prevItems) => {
-      const safeItems = Array.isArray(prevItems) ? prevItems : [];
-      const existingIndex = safeItems.findIndex((item) => item.cartItemId === cartItemId);
-      if (existingIndex > -1) {
-        const updated = [...safeItems];
-        updated[existingIndex].quantity += qty;
-        return updated;
-      } else {
-        const currentTotalPosters = getTotalPosterCount(safeItems) + qty;
-        const dynamicBase = getPosterUnitPrice(selectedSize.id, currentTotalPosters);
-        const unitPrice = dynamicBase + (selectedFrame.price || 0) + (selectedMat.price || 0);
-
-        const newItem = {
-          cartItemId,
-          id: product.id,
-          title: product.title,
-          bengaliTitle: product.bengaliTitle,
-          collection: product.collection,
-          image: product.image,
-          selectedSize,
-          selectedFrame,
-          selectedMat,
-          unitPrice,
-          quantity: qty,
-        };
-        return [newItem, ...safeItems];
-      }
+    setItems((previousItems) => {
+      const safeItems = Array.isArray(previousItems) ? previousItems : [];
+      const key = getVariantKey(newItem);
+      const index = safeItems.findIndex((item) => getVariantKey(item) === key);
+      if (index < 0) return [newItem, ...safeItems];
+      return safeItems.map((item, itemIndex) => (
+        itemIndex === index
+          ? { ...item, quantity: (Number(item.quantity) || 0) + qty }
+          : item
+      ));
     });
-
-    openCart();
+    setIsCartOpen(true);
   };
 
   const removeFromCart = (cartItemId) => {
-    setItems((prev) => (Array.isArray(prev) ? prev.filter((item) => item.cartItemId !== cartItemId) : []));
+    if (!cartReady) return;
+    setItems((previous) => (Array.isArray(previous)
+      ? previous.filter((item) => item.cartItemId !== cartItemId)
+      : []));
   };
 
   const updateQuantity = (cartItemId, newQuantity) => {
+    if (!cartReady) return;
     if (newQuantity <= 0) {
       removeFromCart(cartItemId);
       return;
     }
-    setItems((prev) =>
-      Array.isArray(prev)
-        ? prev.map((item) => (item.cartItemId === cartItemId ? { ...item, quantity: newQuantity } : item))
+    setItems((previous) => (
+      Array.isArray(previous)
+        ? previous.map((item) => (
+          item.cartItemId === cartItemId ? { ...item, quantity: newQuantity } : item
+        ))
         : []
-    );
+    ));
   };
 
   const clearCart = () => {
-    setItems([]);
+    if (cartReady) setItems([]);
+  };
+
+  const removeOrderedItems = (orderedItems) => {
+    if (!cartReady || !Array.isArray(orderedItems)) return;
+    const storage = identity === 'guest' ? getSessionStorage() : getLocalStorage();
+    const storedItems = readStoredJson(storage, getCartStorageKey(identity));
+    const currentItems = Array.isArray(storedItems) ? storedItems : items;
+    const remaining = currentItems.map((item) => ({ ...item }));
+
+    orderedItems.forEach((orderedItem) => {
+      const variantKey = getVariantKey(orderedItem);
+      const index = remaining.findIndex((item) => getVariantKey(item) === variantKey);
+      if (index < 0) return;
+      const item = remaining[index];
+      const nextQuantity = (Number(item.quantity) || 0) - (Number(orderedItem.quantity) || 0);
+      if (nextQuantity > 0) {
+        remaining[index] = { ...item, quantity: nextQuantity };
+      } else {
+        remaining.splice(index, 1);
+      }
+    });
+
+    memoryCarts.current.set(identity, remaining);
+    writeStoredJson(storage, getCartStorageKey(identity), remaining);
+    setItems(remaining);
   };
 
   const applyCoupon = (code = '') => {
-    const clean = code.trim().toUpperCase();
-    if (clean === 'PEEL10' || clean === 'BENGAL10') {
+    if (!cartReady) return false;
+    const clean = normalizeCoupon(code);
+    if (clean) {
       setCoupon(clean);
-      setCouponDiscountPercent(10);
       setCouponError('');
       setCouponSuccess('10% Archival Discount Applied!');
       return true;
-    } else {
-      setCouponError('Invalid promo code. Try BENGAL10');
-      setCouponSuccess('');
-      return false;
     }
+    setCouponError('Invalid promo code. Try BENGAL10');
+    setCouponSuccess('');
+    return false;
   };
 
   const removeCoupon = () => {
+    if (!cartReady) return;
     setCoupon('');
-    setCouponDiscountPercent(0);
     setCouponError('');
     setCouponSuccess('');
   };
 
-  // Calculations with dynamic pricing
-  const dynamicItems = getItemsWithDynamicPricing();
+  const removeCouponIfMatches = (expectedCoupon) => {
+    if (!cartReady) return;
+    const storage = identity === 'guest' ? getSessionStorage() : getLocalStorage();
+    const key = getCouponStorageKey(identity);
+    const storedCoupon = readStoredValue(storage, key);
+    const currentCoupon = normalizeCoupon(storedCoupon === null ? coupon : storedCoupon);
+    if (currentCoupon !== normalizeCoupon(expectedCoupon)) return;
+    setCoupon('');
+    setCouponError('');
+    setCouponSuccess('');
+    memoryCoupons.current.set(identity, '');
+    writeStoredValue(storage, key, '');
+  };
+
+  const couponDiscountPercent = coupon ? 10 : 0;
   const itemsCount = dynamicItems.reduce((sum, item) => sum + (Number(item?.quantity) || 0), 0);
-  const subtotal = dynamicItems.reduce((sum, item) => sum + (Number(item?.unitPrice) || 0) * (Number(item?.quantity) || 0), 0);
+  const subtotal = dynamicItems.reduce(
+    (sum, item) => sum + (Number(item?.unitPrice) || 0) * (Number(item?.quantity) || 0),
+    0
+  );
   const discount = Math.round((subtotal * couponDiscountPercent) / 100);
   const shipping = subtotal >= 299 || dynamicItems.length === 0 ? 0 : 49;
   const total = Math.max(0, subtotal - discount + shipping);
@@ -175,7 +324,7 @@ export const CartProvider = ({ children }) => {
     <CartContext.Provider
       value={{
         items: dynamicItems,
-        isCartOpen,
+        isCartOpen: cartReady && isCartOpen,
         openCart,
         closeCart,
         toggleCart,
@@ -183,18 +332,21 @@ export const CartProvider = ({ children }) => {
         removeFromCart,
         updateQuantity,
         clearCart,
-        coupon,
-        couponDiscountPercent,
-        couponError,
-        couponSuccess,
+        removeOrderedItems,
+        coupon: cartReady ? coupon : '',
+        couponDiscountPercent: cartReady ? couponDiscountPercent : 0,
+        couponError: cartReady ? couponError : '',
+        couponSuccess: cartReady ? couponSuccess : '',
         applyCoupon,
         removeCoupon,
+        removeCouponIfMatches,
         calculateUnitPrice,
         itemsCount,
         subtotal,
         discount,
         shipping,
         total,
+        cartReady,
       }}
     >
       {children}

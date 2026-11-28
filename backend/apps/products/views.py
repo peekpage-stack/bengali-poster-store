@@ -6,17 +6,46 @@ Provides:
 2. Admin management views (IsMongoDBAdminAuthenticated): Full CRUD with MultiPartParser[cite: 1].
 """
 
+import logging
 from rest_framework import generics, filters
 from rest_framework.permissions import AllowAny
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.response import Response
 from rest_framework import status
+from django.conf import settings
+from django.db.models.deletion import ProtectedError
 
 from .models import Poster
 from .serializers import PosterSerializer
 from apps.admin_auth.permissions import IsMongoDBAdminAuthenticated
 from apps.admin_auth.mongo import get_admin_logs_collection
 from datetime import datetime, timezone
+from pymongo.errors import PyMongoError
+
+
+logger = logging.getLogger(__name__)
+
+
+def _write_product_audit(*, admin_username, action, poster_id, poster_title):
+    try:
+        get_admin_logs_collection().insert_one({
+            'admin': admin_username,
+            'action': action,
+            'poster_id': poster_id,
+            'poster_title': poster_title,
+            'timestamp': datetime.now(timezone.utc),
+        })
+    except PyMongoError as error:
+        logger.error(
+            'MongoDB product audit write failed.',
+            extra={
+                'poster_id': poster_id,
+                'action': action,
+                'exception_type': type(error).__name__,
+            },
+        )
+        return False
+    return True
 
 
 # -----------------------------------------------------------------------------
@@ -71,23 +100,29 @@ class AdminPosterListCreateView(generics.ListCreateAPIView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
     queryset = Poster.objects.all().order_by('-created_at')
 
+    def list(self, request, *args, **kwargs):
+        response = super().list(request, *args, **kwargs)
+        response['X-Low-Stock-Threshold'] = str(settings.LOW_STOCK_THRESHOLD)
+        return response
+
     def perform_create(self, serializer):
         poster = serializer.save()
+        self.audit_recorded = _write_product_audit(
+            admin_username=self.request.admin_user['username'],
+            action='CREATE_POSTER',
+            poster_id=poster.id,
+            poster_title=poster.title,
+        )
 
-        # Audit log the creation in MongoDB
-        try:
-            logs_col = get_admin_logs_collection()
-            admin_username = self.request.admin_user.get('username', 'admin')
-            logs_col.insert_one({
-                'admin': admin_username,
-                'action': 'CREATE_POSTER',
-                'poster_id': poster.id,
-                'poster_title': poster.title,
-                'timestamp': datetime.now(timezone.utc),
-                'ip': self.request.META.get('REMOTE_ADDR')
-            })
-        except Exception:
-            pass  # Avoid failing the product creation if the audit logging encounters an issue
+    def create(self, request, *args, **kwargs):
+        response = super().create(request, *args, **kwargs)
+        response.data['audit'] = {
+            'recorded': self.audit_recorded,
+            **({} if self.audit_recorded else {
+                'warning': 'The product was saved, but its audit record requires reconciliation.',
+            }),
+        }
+        return response
 
 
 class AdminPosterDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -105,38 +140,46 @@ class AdminPosterDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     def perform_update(self, serializer):
         poster = serializer.save()
+        self.audit_recorded = _write_product_audit(
+            admin_username=self.request.admin_user['username'],
+            action='UPDATE_POSTER',
+            poster_id=poster.id,
+            poster_title=poster.title,
+        )
 
-        # Audit log update in MongoDB
-        try:
-            logs_col = get_admin_logs_collection()
-            admin_username = self.request.admin_user.get('username', 'admin')
-            logs_col.insert_one({
-                'admin': admin_username,
-                'action': 'UPDATE_POSTER',
-                'poster_id': poster.id,
-                'poster_title': poster.title,
-                'timestamp': datetime.now(timezone.utc),
-                'ip': self.request.META.get('REMOTE_ADDR')
-            })
-        except Exception:
-            pass
+    def update(self, request, *args, **kwargs):
+        response = super().update(request, *args, **kwargs)
+        response.data['audit'] = {
+            'recorded': self.audit_recorded,
+            **({} if self.audit_recorded else {
+                'warning': 'The product was saved, but its audit record requires reconciliation.',
+            }),
+        }
+        return response
 
     def perform_destroy(self, instance):
         poster_id = instance.id
         poster_title = instance.title
         instance.delete()
+        self.audit_recorded = _write_product_audit(
+            admin_username=self.request.admin_user['username'],
+            action='DELETE_POSTER',
+            poster_id=poster_id,
+            poster_title=poster_title,
+        )
 
-        # Audit log deletion in MongoDB
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
         try:
-            logs_col = get_admin_logs_collection()
-            admin_username = self.request.admin_user.get('username', 'admin')
-            logs_col.insert_one({
-                'admin': admin_username,
-                'action': 'DELETE_POSTER',
-                'poster_id': poster_id,
-                'poster_title': poster_title,
-                'timestamp': datetime.now(timezone.utc),
-                'ip': self.request.META.get('REMOTE_ADDR')
-            })
-        except Exception:
-            pass
+            self.perform_destroy(instance)
+        except ProtectedError:
+            return Response(
+                {'detail': 'This product cannot be deleted because it is associated with an order.'},
+                status=status.HTTP_409_CONFLICT,
+            )
+        response_data = {'audit': {'recorded': self.audit_recorded}}
+        if not self.audit_recorded:
+            response_data['audit']['warning'] = (
+                'The product was deleted, but its audit record requires reconciliation.'
+            )
+        return Response(response_data, status=status.HTTP_200_OK)

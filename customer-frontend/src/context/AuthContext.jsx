@@ -1,64 +1,135 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import { authApi } from '../services/api';
+import {
+  clearCustomerSession,
+  clearLegacyCustomerStorage,
+  CUSTOMER_REFRESH_KEY,
+  CUSTOMER_TOKEN_KEY,
+  CUSTOMER_USER_KEY,
+  getAccessToken,
+  getSessionStorage,
+  readStoredValue,
+  setMemoryAccessToken,
+  writeStoredJson,
+  writeStoredValue,
+} from '../utils/customerStorage';
 
 const AuthContext = createContext(null);
 
-const USER_KEY = 'banglacanvas_auth_user';
-const TOKEN_KEY = 'banglacanvas_auth_token';
+function getAuthFailure(error) {
+  const status = error?.response?.status;
+  const data = error?.response?.data;
+
+  if (!error.response) {
+    return {
+      error: 'Unable to reach the server. Check your connection and try again.',
+      fieldErrors: {},
+    };
+  }
+  if (status === 401) {
+    return { error: 'Invalid login credentials. Please try again.', fieldErrors: {} };
+  }
+  if (status >= 500) {
+    return {
+      error: 'The service is temporarily unavailable. Please try again later.',
+      fieldErrors: {},
+    };
+  }
+
+  const fieldErrors = {};
+  if (data && typeof data === 'object' && !Array.isArray(data)) {
+    Object.entries(data).forEach(([field, messages]) => {
+      if (['error', 'detail', 'non_field_errors'].includes(field)) return;
+      const key = field === 'full_name' ? 'fullName' : field;
+      fieldErrors[key] = (Array.isArray(messages) ? messages : [messages])
+        .filter((message) => typeof message === 'string')
+        .join(' ');
+    });
+  }
+
+  const general = data?.error
+    || data?.detail
+    || (Array.isArray(data?.non_field_errors) ? data.non_field_errors.join(' ') : '')
+    || '';
+  return {
+    error: general || (Object.keys(fieldErrors).length
+      ? 'Please review the highlighted fields.'
+      : 'The request could not be completed. Please try again.'),
+    fieldErrors,
+  };
+}
+
+function saveAuthSession(user, token, refreshToken) {
+  const storage = getSessionStorage();
+  writeStoredJson(storage, CUSTOMER_USER_KEY, user);
+  writeStoredValue(storage, CUSTOMER_TOKEN_KEY, token);
+  if (refreshToken) {
+    writeStoredValue(storage, CUSTOMER_REFRESH_KEY, refreshToken);
+  } else {
+    try {
+      storage?.removeItem(CUSTOMER_REFRESH_KEY);
+    } catch {
+      // Session continues in memory when browser storage is unavailable.
+    }
+  }
+  setMemoryAccessToken(token);
+}
 
 export const AuthProvider = ({ children }) => {
-  const [user, setUser] = useState(() => {
-    try {
-      const savedUser = localStorage.getItem(USER_KEY);
-      return savedUser ? JSON.parse(savedUser) : null;
-    } catch {
-      return null;
-    }
-  });
-
-  const [token, setToken] = useState(() => {
-    try {
-      return localStorage.getItem(TOKEN_KEY) || null;
-    } catch {
-      return null;
-    }
-  });
-
-  const [loading, setLoading] = useState(false);
+  const [user, setUser] = useState(null);
+  const [token, setToken] = useState(null);
+  const [loading, setLoading] = useState(() => Boolean(getAccessToken()));
 
   useEffect(() => {
-    try {
-      if (user) {
-        localStorage.setItem(USER_KEY, JSON.stringify(user));
-      } else {
-        localStorage.removeItem(USER_KEY);
-      }
-    } catch {
-      // ignore
-    }
-  }, [user]);
+    clearLegacyCustomerStorage();
 
-  useEffect(() => {
-    try {
-      if (token) {
-        localStorage.setItem(TOKEN_KEY, token);
-      } else {
-        localStorage.removeItem(TOKEN_KEY);
-      }
-    } catch {
-      // ignore
+    const handleUnauthorized = () => {
+      clearCustomerSession();
+      setUser(null);
+      setToken(null);
+    };
+    window.addEventListener('customer:unauthorized', handleUnauthorized);
+
+    const storedToken = getAccessToken();
+    if (!storedToken) {
+      return () => window.removeEventListener('customer:unauthorized', handleUnauthorized);
     }
-  }, [token]);
+
+    setMemoryAccessToken(storedToken);
+    let active = true;
+    authApi.getProfile()
+      .then((profile) => {
+        if (!active) return;
+        setUser(profile);
+        writeStoredJson(getSessionStorage(), CUSTOMER_USER_KEY, profile);
+        setToken(getAccessToken());
+      })
+      .catch(() => {
+        if (!active) return;
+        clearCustomerSession();
+        setUser(null);
+        setToken(null);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+      window.removeEventListener('customer:unauthorized', handleUnauthorized);
+    };
+  }, []);
 
   const login = async (credentials) => {
     setLoading(true);
     try {
-      const res = await authApi.login(credentials);
-      setUser(res.user);
-      setToken(res.token);
-      return { success: true, user: res.user };
-    } catch (err) {
-      return { success: false, error: err.message || 'Authentication failed' };
+      const result = await authApi.login(credentials);
+      saveAuthSession(result.user, result.token, result.refreshToken);
+      setUser(result.user);
+      setToken(result.token);
+      return { success: true, user: result.user };
+    } catch (error) {
+      return { success: false, ...getAuthFailure(error) };
     } finally {
       setLoading(false);
     }
@@ -67,30 +138,40 @@ export const AuthProvider = ({ children }) => {
   const register = async (userData) => {
     setLoading(true);
     try {
-      const res = await authApi.register(userData);
-      setUser(res.user);
-      setToken(res.token);
-      return { success: true, user: res.user };
-    } catch (err) {
-      return { success: false, error: err.message || 'Registration failed' };
+      const result = await authApi.register(userData);
+      saveAuthSession(result.user, result.token, result.refreshToken);
+      setUser(result.user);
+      setToken(result.token);
+      return { success: true, user: result.user };
+    } catch (error) {
+      return { success: false, ...getAuthFailure(error) };
     } finally {
       setLoading(false);
     }
   };
 
   const logout = () => {
+    const refreshToken = readStoredValue(
+      getSessionStorage(),
+      CUSTOMER_REFRESH_KEY,
+    );
+    clearCustomerSession();
     setUser(null);
     setToken(null);
-    try {
-      localStorage.removeItem(USER_KEY);
-      localStorage.removeItem(TOKEN_KEY);
-    } catch {
-      // ignore
+    if (refreshToken) {
+      authApi.logout(refreshToken).catch(() => {
+        console.warn('Customer server-side logout failed; local session was cleared.');
+      });
     }
   };
 
   const updateProfile = (data) => {
-    setUser((prev) => (prev ? { ...prev, ...data } : null));
+    setUser((previous) => {
+      if (!previous) return null;
+      const updated = { ...previous, ...data };
+      writeStoredJson(getSessionStorage(), CUSTOMER_USER_KEY, updated);
+      return updated;
+    });
   };
 
   return (

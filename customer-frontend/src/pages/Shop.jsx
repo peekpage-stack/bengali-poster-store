@@ -1,14 +1,15 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Search,
   X,
   ChevronDown,
   Sparkles,
-  ArrowUpDown
+  ArrowUpDown,
+  AlertCircle
 } from 'lucide-react';
 import ProductCard from '../components/ProductCard';
-import { MOCK_PRODUCTS, MOCK_COLLECTIONS } from '../services/api';
+import { buildCollections, productsApi } from '../services/api';
 
 export default function Shop() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -17,10 +18,33 @@ export default function Shop() {
   const initialCategory = searchParams.get('category') || 'All';
   const initialCollection = searchParams.get('collection') || 'All';
 
+  const [products, setProducts] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
   const [searchQuery, setSearchQuery] = useState(initialSearch);
   const [selectedCategory, setSelectedCategory] = useState(initialCategory);
   const [selectedCollection, setSelectedCollection] = useState(initialCollection);
   const [selectedSort, setSelectedSort] = useState('featured');
+
+  const fetchProducts = () => {
+    setLoading(true);
+    setError(null);
+    productsApi
+      .getAll()
+      .then((data) => {
+        setProducts(data.results || []);
+        setLoading(false);
+      })
+      .catch((err) => {
+        setError(err.message || 'Unable to connect to the backend API. Please verify server status.');
+        setLoading(false);
+      });
+  };
+
+  useEffect(() => {
+    fetchProducts();
+  }, []);
 
   useEffect(() => {
     if (searchParams.get('search')) {
@@ -28,26 +52,43 @@ export default function Shop() {
     }
   }, [searchParams]);
 
-  const categories = ['All', 'Cinema', 'Heritage', 'Literature', 'Folk Art'];
+  const categoryOptions = [
+    { label: 'All', value: 'All' },
+    { label: 'Cinema', value: 'Classic Cinema' },
+    { label: 'Literature', value: 'Literature & Poetry' },
+    { label: 'Heritage', value: 'Vintage Kolkata' },
+    { label: 'Theatre', value: 'Theatre & Culture' },
+    { label: 'Modern Art', value: 'Modern Bangla' },
+  ];
+
+  // Derive collection options from active products.
+  const collectionsList = useMemo(() => {
+    return buildCollections(products);
+  }, [products]);
 
   // Filter and sort products
   const filteredProducts = useMemo(() => {
-    let result = [...MOCK_PRODUCTS];
+    let result = [...products];
 
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
       result = result.filter(
         (p) =>
-          p.title.toLowerCase().includes(q) ||
-          p.bengaliTitle.includes(q) ||
-          p.collection.toLowerCase().includes(q) ||
-          p.tags.some((t) => t.toLowerCase().includes(q))
+          p.title?.toLowerCase().includes(q) ||
+          p.bengaliTitle?.includes(q) ||
+          p.collection?.toLowerCase().includes(q) ||
+          p.synopsis?.toLowerCase().includes(q) ||
+          (Array.isArray(p.tags) && p.tags.some((t) => t.toLowerCase().includes(q)))
       );
     }
 
     if (selectedCategory !== 'All') {
+      const target = selectedCategory.toLowerCase();
       result = result.filter(
-        (p) => p.category.toLowerCase() === selectedCategory.toLowerCase()
+        (p) =>
+          p.category?.toLowerCase() === target ||
+          p.category?.toLowerCase().includes(target) ||
+          p.categoryDisplay?.toLowerCase().includes(target)
       );
     }
 
@@ -60,11 +101,11 @@ export default function Shop() {
     } else if (selectedSort === 'price-high') {
       result.sort((a, b) => b.price - a.price);
     } else if (selectedSort === 'rating') {
-      result.sort((a, b) => b.rating - a.rating);
+      result.sort((a, b) => (b.rating || 0) - (a.rating || 0));
     }
 
     return result;
-  }, [searchQuery, selectedCategory, selectedCollection, selectedSort]);
+  }, [products, searchQuery, selectedCategory, selectedCollection, selectedSort]);
 
   const resetFilters = () => {
     setSearchQuery('');
@@ -129,17 +170,17 @@ export default function Shop() {
 
             {/* Category Filter Chips */}
             <div className="w-full lg:w-auto flex items-center gap-1.5 sm:gap-2 overflow-x-auto pb-1 lg:pb-0 scrollbar-none">
-              {categories.map((cat) => (
+              {categoryOptions.map((cat) => (
                 <button
-                  key={cat}
-                  onClick={() => setSelectedCategory(cat)}
+                  key={cat.label}
+                  onClick={() => setSelectedCategory(cat.value)}
                   className={`px-3 py-1.5 rounded-full text-xs font-label whitespace-nowrap transition-all ${
-                    selectedCategory === cat
+                    selectedCategory === cat.value
                       ? 'bg-primary text-on-primary font-semibold shadow-xs'
                       : 'bg-surface-container text-on-surface hover:bg-surface-container-high'
                   }`}
                 >
-                  {cat}
+                  {cat.label}
                 </button>
               ))}
             </div>
@@ -154,8 +195,8 @@ export default function Shop() {
                   className="w-full sm:w-auto appearance-none bg-surface-container-low text-on-surface text-xs font-label pl-3 pr-8 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary cursor-pointer truncate"
                 >
                   <option value="All">All Collections</option>
-                  {MOCK_COLLECTIONS.map((c) => (
-                    <option key={c.id} value={c.name}>
+                  {collectionsList.map((c) => (
+                    <option key={c.id || c.name} value={c.name}>
                       {c.name}
                     </option>
                   ))}
@@ -182,25 +223,53 @@ export default function Shop() {
           </div>
         </div>
 
-        {/* Artwork Grid */}
-        {filteredProducts.length > 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+        {/* Loading State */}
+        {loading ? (
+          <div className="py-20 text-center space-y-3">
+            <div className="w-10 h-10 border-2 border-primary border-t-transparent rounded-full animate-spin mx-auto" />
+            <p className="font-headline text-lg text-on-surface">Consulting Atelier Vault...</p>
+          </div>
+        ) : error ? (
+          /* Error State */
+          <div className="py-16 sm:py-20 text-center space-y-4 bg-surface-container-low rounded-2xl border border-error/20 p-6 sm:p-8">
+            <div className="w-10 h-10 rounded-full bg-error/10 text-error flex items-center justify-center mx-auto">
+              <AlertCircle className="w-5 h-5" />
+            </div>
+            <h3 className="font-headline text-xl sm:text-2xl text-on-surface">Unable to Retrieve Artworks</h3>
+            <p className="text-xs font-body text-on-surface-variant max-w-md mx-auto">
+              {error}
+            </p>
+            <button
+              onClick={fetchProducts}
+              className="px-6 py-2.5 rounded-xl bg-primary text-on-primary font-label text-xs font-semibold hover:bg-primary-hover transition-colors"
+            >
+              Retry Connection
+            </button>
+          </div>
+        ) : filteredProducts.length > 0 ? (
+          /* Artwork Grid */
+          <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-4">
             {filteredProducts.map((product) => (
               <ProductCard key={product.id} product={product} />
             ))}
           </div>
         ) : (
+          /* Empty State */
           <div className="py-16 sm:py-20 text-center space-y-4 bg-surface-container-low rounded-2xl border border-surface-container p-6 sm:p-8">
             <h3 className="font-headline text-xl sm:text-2xl text-on-surface">No Artworks Found</h3>
             <p className="text-xs font-body text-on-surface-variant max-w-md mx-auto">
-              We couldn't find any artwork matching your query "{searchQuery}". Try exploring our classic collections or clearing active filters.
+              {products.length === 0
+                ? 'The atelier vault currently contains no active poster listings. Check back soon as new curatorial plates are added.'
+                : `We couldn't find any artwork matching your query "${searchQuery}". Try exploring other categories or clearing active filters.`}
             </p>
-            <button
-              onClick={resetFilters}
-              className="px-6 py-2.5 rounded-xl bg-primary text-on-primary font-label text-xs font-semibold hover:bg-primary-hover transition-colors"
-            >
-              Reset All Filters
-            </button>
+            {products.length > 0 && (
+              <button
+                onClick={resetFilters}
+                className="px-6 py-2.5 rounded-xl bg-primary text-on-primary font-label text-xs font-semibold hover:bg-primary-hover transition-colors"
+              >
+                Reset All Filters
+              </button>
+            )}
           </div>
         )}
 

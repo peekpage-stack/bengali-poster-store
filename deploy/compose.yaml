@@ -1,0 +1,41 @@
+services:
+  api:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    env_file:
+      - ./.env.production
+    environment:
+      APP_ENV: production
+      DJANGO_DEBUG: "False"
+      DJANGO_TRUST_PROXY_SSL_HEADER: "True"
+      DJANGO_TRUST_PROXY_CLIENT_IP: "True"
+      POSTGRES_SSLROOTCERT: /run/secrets/postgres-ca.pem
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - peekpage_media:/app/media
+      - /etc/peekpage/postgres-ca.pem:/run/secrets/postgres-ca.pem:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    init: true
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "from urllib.request import Request, urlopen; urlopen(Request('http://127.0.0.1:8000/health/ready/', headers={'X-Forwarded-Proto': 'https'}), timeout=3).read()"
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+volumes:
+  peekpage_media:

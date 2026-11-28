@@ -6,7 +6,11 @@ Handles validation and serialization for:
 2. Administrative multipart/form-data creation and updates (including single image uploads)[cite: 1].
 """
 
+import warnings
+
+from PIL import Image, UnidentifiedImageError
 from rest_framework import serializers
+from django.conf import settings
 from .models import Poster
 
 
@@ -70,4 +74,33 @@ class PosterSerializer(serializers.ModelSerializer):
         """
         if value < 0:
             raise serializers.ValidationError("Stock count cannot be negative.")
+        return value
+
+    def validate_image(self, value):
+        if value.size > settings.MAX_PRODUCT_IMAGE_BYTES:
+            raise serializers.ValidationError('The image exceeds the maximum upload size.')
+
+        try:
+            value.seek(0)
+            with warnings.catch_warnings():
+                warnings.simplefilter('error', Image.DecompressionBombWarning)
+                with Image.open(value) as image:
+                    if image.format not in {'JPEG', 'PNG', 'WEBP'}:
+                        raise serializers.ValidationError(
+                            'Only JPEG, PNG, and WebP images are supported.'
+                        )
+                    width, height = image.size
+                    if width * height > settings.MAX_PRODUCT_IMAGE_PIXELS:
+                        raise serializers.ValidationError(
+                            'The image dimensions exceed the maximum pixel count.'
+                        )
+                    image.verify()
+        except serializers.ValidationError:
+            raise
+        except (UnidentifiedImageError, OSError, Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
+            raise serializers.ValidationError(
+                'Upload a valid JPEG, PNG, or WebP image.'
+            ) from error
+        finally:
+            value.seek(0)
         return value

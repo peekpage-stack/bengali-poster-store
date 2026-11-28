@@ -1,9 +1,30 @@
-import React from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Sparkles, ArrowRight } from 'lucide-react';
-import { MOCK_COLLECTIONS } from '../services/api';
+import { productsApi } from '../services/api';
 
 export default function Collections() {
+  const [collections, setCollections] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    productsApi.getCollections()
+      .then((items) => {
+        if (active) setCollections(items);
+      })
+      .catch(() => {
+        if (active) setError('Unable to load collections. Please try again later.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   return (
     <div className="min-h-screen pb-16 sm:pb-20 bg-surface w-full max-w-full overflow-x-hidden">
       <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 w-full">
@@ -18,13 +39,19 @@ export default function Collections() {
             Curated Bengali Art Collections
           </h1>
           <p className="text-xs sm:text-sm font-body text-on-surface-variant mt-2 sm:mt-3 leading-relaxed">
-            Each collection represents months of historical research, scanning original lithographs from Bengal’s vintage press archives, and color-calibrating pigment inking on 300 GSM cotton rag.
+            Browse active Bengali poster listings by their catalog category.
           </p>
         </div>
 
         {/* Collections Gallery */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 sm:gap-8 my-8 sm:my-12">
-          {MOCK_COLLECTIONS.map((col) => (
+          {loading ? (
+            <p className="col-span-full py-12 text-center text-sm text-on-surface-variant">Loading categories…</p>
+          ) : error ? (
+            <p className="col-span-full py-12 text-center text-sm text-error" role="alert">{error}</p>
+          ) : collections.length === 0 ? (
+            <p className="col-span-full py-12 text-center text-sm text-on-surface-variant">No active poster categories are available yet.</p>
+          ) : collections.map((col) => (
             <Link
               key={col.id}
               to={`/collections/${col.id}`}

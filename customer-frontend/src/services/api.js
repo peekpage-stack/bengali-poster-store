@@ -1,7 +1,17 @@
 import axios from 'axios';
+import {
+  clearCustomerSession,
+  getAccessToken,
+  getSessionStorage,
+  readStoredValue,
+  setMemoryAccessToken,
+  writeStoredValue,
+  CUSTOMER_REFRESH_KEY,
+  CUSTOMER_TOKEN_KEY,
+} from '../utils/customerStorage';
 
-// Base API configuration pointing to Django Cloud Run API
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'https://bengali-poster-backend-xyz.a.run.app/api';
+// Base API URL — configure VITE_API_URL in customer-frontend/.env
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000/api';
 
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
@@ -11,10 +21,20 @@ const apiClient = axios.create({
   },
 });
 
+const publicAuthClient = axios.create({
+  baseURL: API_BASE_URL,
+  timeout: 15000,
+  headers: {
+    'Content-Type': 'application/json',
+  },
+});
+
+let refreshRequest = null;
+
 // Request interceptor to attach JWT token if present
 apiClient.interceptors.request.use(
   (config) => {
-    const token = localStorage.getItem('banglacanvas_auth_token');
+    const token = getAccessToken();
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
@@ -26,81 +46,56 @@ apiClient.interceptors.request.use(
 // Response interceptor to handle common errors gracefully
 apiClient.interceptors.response.use(
   (response) => response,
-  (error) => {
-    if (error.response && error.response.status === 401) {
-      localStorage.removeItem('banglacanvas_auth_token');
-      localStorage.removeItem('banglacanvas_auth_user');
+  async (error) => {
+    const requestUrl = error.config?.url || '';
+    const isPublicAuthRequest = /\/auth\/(login|register|password-reset(?:-confirm)?|token\/refresh|logout)\/?$/.test(requestUrl);
+    if (
+      error.response?.status === 401
+      && !isPublicAuthRequest
+    ) {
+      const request = error.config;
+      const refreshToken = readStoredValue(
+        getSessionStorage(),
+        CUSTOMER_REFRESH_KEY,
+      );
+      if (request && !request._customerRefreshRetried && refreshToken) {
+        request._customerRefreshRetried = true;
+        if (!refreshRequest) {
+          refreshRequest = publicAuthClient.post('/auth/token/refresh/', {
+            refresh: refreshToken,
+          })
+            .then(({ data }) => {
+              if (!data?.access || !data?.refresh) {
+                throw new Error('The refresh response did not contain rotated tokens.');
+              }
+              writeStoredValue(getSessionStorage(), CUSTOMER_TOKEN_KEY, data.access);
+              writeStoredValue(getSessionStorage(), CUSTOMER_REFRESH_KEY, data.refresh);
+              setMemoryAccessToken(data.access);
+              return data.access;
+            })
+            .catch((refreshError) => {
+              clearCustomerSession();
+              window.dispatchEvent(new Event('customer:unauthorized'));
+              throw refreshError;
+            })
+            .finally(() => {
+              refreshRequest = null;
+            });
+        }
+        try {
+          const accessToken = await refreshRequest;
+          request.headers.Authorization = `Bearer ${accessToken}`;
+          return apiClient(request);
+        } catch (refreshError) {
+          return Promise.reject(refreshError);
+        }
+      }
+      clearCustomerSession();
+      window.dispatchEvent(new Event('customer:unauthorized'));
     }
     return Promise.reject(error);
   }
 );
-
-// ==========================================
-// POSTER PRICE TIERS (from Peel page Price Chart)
-// Dynamic pricing: price depends on size AND total quantity
-// ==========================================
-
-export const POSTER_PRICE_TIERS = {
-  A5: {
-    name: 'A5',
-    dimensions: '14.8 × 21 cm',
-    inches: '5.8 × 8.3 in',
-    isPopular: false,
-    tiers: [
-      { minQty: 1, price: 59 },
-      { minQty: 4, price: 49 },
-      { minQty: 7, price: 39 },
-    ],
-  },
-  A4: {
-    name: 'A4',
-    dimensions: '21 × 29.7 cm',
-    inches: '8.3 × 11.7 in',
-    isPopular: true,
-    tiers: [
-      { minQty: 1, price: 69 },
-      { minQty: 4, price: 59 },
-      { minQty: 7, price: 49 },
-    ],
-  },
-  A3: {
-    name: 'A3',
-    dimensions: '29.7 × 42 cm',
-    inches: '11.7 × 16.5 in',
-    isPopular: false,
-    tiers: [
-      { minQty: 1, price: 149 },
-      { minQty: 4, price: 129 },
-      { minQty: 7, price: 109 },
-    ],
-  },
-};
-
-/**
- * Get the unit price for a poster based on size and total poster count in cart.
- * The "totalQty" is the TOTAL number of posters across ALL items in the cart
- * (regardless of size or design). Bulk discount applies globally.
- */
-export function getPosterUnitPrice(sizeId, totalQty = 1) {
-  const tier = POSTER_PRICE_TIERS[sizeId];
-  if (!tier) return 69; // fallback to A4 base
-  const tiers = tier.tiers;
-  // Find the best applicable tier (highest minQty that totalQty meets)
-  let price = tiers[0].price;
-  for (const t of tiers) {
-    if (totalQty >= t.minQty) {
-      price = t.price;
-    }
-  }
-  return price;
-}
-
-/**
- * Get the base (single unit) price for a size — i.e. the "1 poster" tier.
- */
-export function getPosterBasePrice(sizeId) {
-  return getPosterUnitPrice(sizeId, 1);
-}
 
 // ==========================================
 // POSTER SIZE OPTIONS
@@ -186,328 +181,357 @@ export const MAT_OPTIONS = [
   },
 ];
 
+// ==========================================
+// PRODUCT DATA ADAPTER
+// ==========================================
+
 /**
- * Calculates item unit price based on base price, size, frame, and mat board
+ * Adapts a Django REST Framework Poster serializer response object
+ * into the frontend product representation expected by React components.
+ *
+ * Backend fields (from PosterSerializer):
+ * - id (integer primary key)
+ * - title (string)
+ * - bengali_title (string)
+ * - description (string)
+ * - category (string choice, e.g. 'Classic Cinema')
+ * - category_display (human readable label, e.g. 'Classic Cinema (সত্যজিৎ, ঋত্বিক, মৃণাল)')
+ * - image (string, relative path e.g. '/media/posters/feluda.jpg')
+ * - image_url (string, fully-qualified URL e.g. 'http://127.0.0.1:8000/media/posters/feluda.jpg')
+ * - base_price (string or number from DecimalField, e.g. '69.00')
+ * - stock (integer)
+ * - is_active (boolean)
+ * - created_at (string ISO timestamp)
+ * - updated_at (string ISO timestamp)
  */
-export function calculateUnitPrice(basePrice = 69, selectedSize, selectedFrame, selectedMat) {
-  const sizePrice = selectedSize?.id ? getPosterBasePrice(selectedSize.id) : basePrice;
-  const framePrice = selectedFrame?.price || 0;
-  const matPrice = selectedMat?.price || 0;
-  return sizePrice + framePrice + matPrice;
+export function adaptProduct(poster) {
+  if (!poster) return null;
+
+  // Preserve actual numeric database ID
+  const id = Number(poster.id);
+
+  // Convert numeric price value safely without losing accuracy
+  const price = typeof poster.base_price === 'number'
+    ? poster.base_price
+    : parseFloat(poster.base_price) || 0;
+
+  // Image handling: prioritize backend-provided image_url, then relative image URI
+  const image = poster.image_url || poster.image || null;
+
+  const category = poster.category || 'Classic Cinema';
+  const categoryDisplay = poster.category_display || category;
+
+  return {
+    id,
+    title: poster.title || '',
+    bengaliTitle: poster.bengali_title || '',
+    synopsis: poster.description || '',
+    description: poster.description || '',
+    category,
+    categoryDisplay,
+    collection: categoryDisplay,
+    image,
+    hoverImage: image, // Single primary artwork image from backend
+    price,
+    stock: typeof poster.stock === 'number' ? poster.stock : 0,
+    isActive: poster.is_active !== false,
+    createdAt: poster.created_at,
+    updatedAt: poster.updated_at,
+    // Sensible presentation tags for UI filtering:
+    tags: [category, categoryDisplay].filter(Boolean),
+    // Missing backend fields - sensible presentation fallbacks (not fabricated data):
+    rating: null,
+    reviewsCount: null,
+    edition: null,
+    sku: `PP-${String(id).padStart(4, '0')}`,
+    curatorNotes: poster.description || null,
+    paperSpec: '300 GSM Archival Heavyweight Matte Paper',
+  };
+}
+
+export function buildCollections(products) {
+  const grouped = new Map();
+  products.forEach((product) => {
+    if (!product.category) return;
+    const items = grouped.get(product.category) || [];
+    items.push(product);
+    grouped.set(product.category, items);
+  });
+
+  return Array.from(grouped, ([category, items]) => {
+    const categoryDisplay = items[0].categoryDisplay || category;
+    return {
+      id: category.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
+      category,
+      name: category,
+      bengaliName: categoryDisplay,
+      tagline: `${items.length} active posters`,
+      description: `Explore active posters listed in the ${categoryDisplay} category.`,
+      count: items.length,
+      heroImage: items[0].image,
+    };
+  });
 }
 
 // ==========================================
-// PEEL PAGE — CURATED BENGALI POSTER CATALOG
-// ==========================================
-
-export const MOCK_COLLECTIONS = [
-  {
-    id: 'bengali-detective',
-    name: 'Bengali Detective Legends',
-    bengaliName: 'বাংলা গোয়েন্দা কিংবদন্তি',
-    tagline: 'Iconic Sleuths of Bengali Literature',
-    description: 'Celebrate the legendary detectives of Bengali literature — from Satyajit Ray\'s Feluda to Sharadindu Bandyopadhyay\'s Byomkesh — brought to life with stunning illustrated poster art.',
-    count: 4,
-    heroImage: '/posters/feluda.jpg',
-  },
-];
-
-export const MOCK_PRODUCTS = [
-  {
-    id: 'byomkesh',
-    title: 'ব্যোমকেশ (Byomkesh)',
-    bengaliTitle: 'শরদিন্দু বন্দ্যোপাধ্যায় — সত্যান্বেষী',
-    collection: 'Bengali Detective Legends',
-    category: 'Literature',
-    theme: 'Byomkesh Bakshi',
-    orientation: 'portrait',
-    price: 69,
-    originalPrice: 99,
-    rating: 4.9,
-    reviewsCount: 156,
-    sku: 'PP-BYO-001',
-    edition: 'Curatorial Proof',
-    paperSpec: '300 GSM Archival Heavyweight Matte Paper',
-    image: '/posters/byomkesh.jpg',
-    hoverImage: '/posters/byomkesh.jpg',
-    synopsis: 'Sharadindu Bandyopadhyay\'s immortal creation Byomkesh Bakshi stands apart from other conventional detective characters both in terms of benevolent understanding and humanitarian approach. His main objective is not merely to catch the culprit and bring him to justice, but to solve the crime and reach the crux of truth — famously describing himself as \'satyanweshi\' or the \'truth seeker\'.',
-    curatorNotes: 'A beautifully illustrated poster featuring the iconic Byomkesh in his signature thoughtful pose against a deep crimson background. Art by Peel page.',
-    tags: ['Detective', 'Byomkesh', 'Bengali Literature', 'Sharadindu', 'Literature'],
-  },
-  {
-    id: 'ek-minute',
-    title: 'এক মিনিট (Ek Minute - Jatayu)',
-    bengaliTitle: 'লালমোহন গাঙ্গুলি — জটায়ু',
-    collection: 'Bengali Detective Legends',
-    category: 'Cinema',
-    theme: 'Feluda Series',
-    orientation: 'portrait',
-    price: 69,
-    originalPrice: 99,
-    rating: 4.85,
-    reviewsCount: 203,
-    sku: 'PP-EKM-002',
-    edition: 'Curatorial Proof',
-    paperSpec: '300 GSM Archival Heavyweight Matte Paper',
-    image: '/posters/ek-minute.jpg',
-    hoverImage: '/posters/ek-minute.jpg',
-    synopsis: 'He is none other than Lalmohan Gangopadhyay a.k.a Jatayu, Feluda and Topshe\'s inseparable companion. First meeting the duo in Sonar Kella, Jatayu\'s contribution to Feluda\'s exploits was immense. He lived in Garpar Road (Roy\'s own childhood neighbourhood), North Calcutta and studied in Athenaeum Institution. He wanted to be an actor but ended up being a mystery writer.',
-    curatorNotes: 'The beloved Jatayu (Lalmohan Ganguly) captured in his iconic "Ek Minute" pose — finger raised, wisdom flowing. Art by Peel page.',
-    tags: ['Detective', 'Jatayu', 'Lalmohan Ganguly', 'Feluda', 'Satyajit Ray', 'Cinema'],
-  },
-  {
-    id: 'feluda',
-    title: 'ফেলুদা (Feluda)',
-    bengaliTitle: 'প্রদোষ চন্দ্র মিত্র — প্রাইভেট ইনভেস্টিগেটর',
-    collection: 'Bengali Detective Legends',
-    category: 'Cinema',
-    theme: 'Feluda',
-    orientation: 'portrait',
-    price: 69,
-    originalPrice: 99,
-    rating: 4.95,
-    reviewsCount: 312,
-    sku: 'PP-FEL-003',
-    edition: 'Curatorial Proof',
-    paperSpec: '300 GSM Archival Heavyweight Matte Paper',
-    image: '/posters/feluda.jpg',
-    hoverImage: '/posters/feluda.jpg',
-    synopsis: 'Prodosh Chandra Mitter, the sharp-minded private investigator created by Satyajit Ray. Operating from 21 Rajani Sen Road, Ballygunge, Kolkata — he embodies the quintessential Bengali intellectual detective with his Charminar cigarettes and razor-sharp deduction.',
-    curatorNotes: 'The definitive Feluda poster — noir aesthetics with bold Bengali typography and cinematic cigarette smoke. Private Investigator, 21 Rajani Sen Road. Art by Peel page.',
-    tags: ['Detective', 'Feluda', 'Satyajit Ray', 'Prodosh Mitter', 'Bengali Cinema', 'Cinema'],
-  },
-  {
-    id: 'satyer-sandhane',
-    title: 'সত্যের সন্ধানে (Satyer Sandhane)',
-    bengaliTitle: 'ব্যোমকেশ, সত্যবতী ও অজিত — সত্যের খোঁজে',
-    collection: 'Bengali Detective Legends',
-    category: 'Heritage',
-    theme: 'Byomkesh Bakshi',
-    orientation: 'portrait',
-    price: 69,
-    originalPrice: 99,
-    rating: 4.88,
-    reviewsCount: 178,
-    sku: 'PP-SAT-004',
-    edition: 'Curatorial Proof',
-    paperSpec: '300 GSM Archival Heavyweight Matte Paper',
-    image: '/posters/satyer-sandhane.jpg',
-    hoverImage: '/posters/satyer-sandhane.jpg',
-    synopsis: 'In search of truth — Byomkesh, his wife Satyabati, and faithful companion Ajit together navigate the mysteries of Calcutta. This golden-bordered poster captures the trio in a dreamlike composition, evoking the essence of their timeless pursuit of justice.',
-    curatorNotes: 'A stunning ensemble poster with warm, golden-hour tones and elegant gold inner border framing. Features the three central characters of the Byomkesh universe. Art by Peel page.',
-    tags: ['Detective', 'Byomkesh', 'Satyabati', 'Ajit', 'Bengali Literature', 'Heritage'],
-  },
-];
-
-// ==========================================
-// API CLIENT IMPLEMENTATION WITH CLOUD RUN FALLBACK
+// API CLIENT IMPLEMENTATION
 // ==========================================
 
 export const productsApi = {
-  // Get all products with optional filtering
+  /**
+   * Retrieves active posters from GET /api/products/
+   * Supports backend parameters:
+   * - search: string
+   * - category: string
+   * - ordering: string ('base_price', '-base_price', '-created_at', etc.)
+   *
+   * Handles both plain array and paginated { results: [...] } structures.
+   * Throws errors on failure — no mock fallback.
+   */
   getAll: async (params = {}) => {
-    try {
-      const response = await apiClient.get('/products/', { params });
-      return response.data;
-    } catch {
-      // Offline/Local mock fallback
-      let results = [...MOCK_PRODUCTS];
-      if (params.search) {
-        const query = params.search.toLowerCase();
-        results = results.filter(
-          (p) =>
-            p.title.toLowerCase().includes(query) ||
-            p.bengaliTitle.includes(query) ||
-            p.collection.toLowerCase().includes(query) ||
-            p.tags.some((t) => t.toLowerCase().includes(query))
-        );
-      }
-      if (params.sort === 'price-low') {
-        results.sort((a, b) => (a.price || 69) - (b.price || 69));
-      } else if (params.sort === 'price-high') {
-        results.sort((a, b) => (b.price || 69) - (a.price || 69));
-      }
-      return { count: results.length, results };
+    const apiParams = {};
+
+    if (params.search && params.search.trim()) {
+      apiParams.search = params.search.trim();
     }
+
+    if (params.category && params.category !== 'All') {
+      apiParams.category = params.category;
+    }
+
+    if (params.ordering) {
+      apiParams.ordering = params.ordering;
+    } else if (params.sort) {
+      if (params.sort === 'price-low') apiParams.ordering = 'base_price';
+      else if (params.sort === 'price-high') apiParams.ordering = '-base_price';
+      else if (params.sort === 'newest') apiParams.ordering = '-created_at';
+    }
+
+    const response = await apiClient.get('/products/', { params: apiParams });
+    const data = response.data;
+
+    // Handle both plain array and paginated { results: [...] } structures
+    let rawList = [];
+    let count = 0;
+
+    if (Array.isArray(data)) {
+      rawList = data;
+      count = data.length;
+    } else if (data && Array.isArray(data.results)) {
+      rawList = data.results;
+      count = typeof data.count === 'number' ? data.count : data.results.length;
+    } else if (data && typeof data === 'object') {
+      rawList = [data];
+      count = 1;
+    }
+
+    const results = rawList.map(adaptProduct).filter(Boolean);
+
+    return {
+      count,
+      results,
+    };
   },
 
-  // Get single product by ID or slug
+  /**
+   * Retrieves a single active poster by numeric database ID from GET /api/products/{id}/
+   * Throws error on 404 or network failure — no mock fallback.
+   */
   getById: async (id) => {
-    try {
-      const response = await apiClient.get(`/products/${id}/`);
-      return response.data;
-    } catch {
-      const found = MOCK_PRODUCTS.find((p) => p.id === id || p.sku.toLowerCase() === id?.toLowerCase());
-      if (found) return found;
-      return MOCK_PRODUCTS[0];
-    }
+    const response = await apiClient.get(`/products/${id}/`);
+    return adaptProduct(response.data);
   },
 
-  // Get featured products for homepage
-  getFeatured: async () => {
-    try {
-      const response = await apiClient.get('/products/featured/');
-      return response.data;
-    } catch {
-      return MOCK_PRODUCTS;
-    }
+  /**
+   * Retrieves featured products by fetching active posters ordered by newest
+   * from GET /api/products/ (since no dedicated /products/featured/ endpoint exists).
+   */
+  getFeatured: async (limit = 4) => {
+    const { results } = await productsApi.getAll({ ordering: '-created_at' });
+    return results.slice(0, limit);
   },
 
-  // Get list of collections
+  /** Builds collection cards from the active products currently in PostgreSQL. */
   getCollections: async () => {
-    try {
-      const response = await apiClient.get('/collections/');
-      return response.data;
-    } catch {
-      return MOCK_COLLECTIONS;
-    }
+    const { results } = await productsApi.getAll();
+    return buildCollections(results);
   },
 
+  /** Resolves a category collection from active products; API failures propagate. */
   getCollectionById: async (id) => {
-    try {
-      const response = await apiClient.get(`/collections/${id}/`);
-      return response.data;
-    } catch {
-      const col = MOCK_COLLECTIONS.find((c) => c.id === id) || MOCK_COLLECTIONS[0];
-      return { ...col, items: MOCK_PRODUCTS };
-    }
+    const { results } = await productsApi.getAll();
+    const collection = buildCollections(results).find((item) => item.id === id);
+    if (!collection) throw new Error('Collection not found.');
+    return {
+      ...collection,
+      items: results.filter((product) => product.category === collection.category),
+    };
   },
 };
 
 export const ordersApi = {
-  create: async (orderPayload) => {
-    try {
-      const response = await apiClient.post('/orders/', orderPayload);
-      return response.data;
-    } catch {
-      const generatedOrderRef = 'PP-' + new Date().getFullYear() + '-' + Math.floor(1000 + Math.random() * 9000);
-      const trackingNumber = 'ECOM-' + Math.floor(10000000 + Math.random() * 90000000);
-      const newOrder = {
-        orderId: generatedOrderRef,
-        trackingNumber: trackingNumber,
-        status: 'Print Preparation & Quality Check',
-        placedAt: new Date().toISOString(),
-        estimatedDelivery: new Date(Date.now() + 4 * 24 * 60 * 60 * 1000).toLocaleDateString('en-IN', {
-          weekday: 'long',
-          year: 'numeric',
-          month: 'short',
-          day: 'numeric',
-        }),
-        ...orderPayload,
-      };
-
-      try {
-        const existingOrders = JSON.parse(localStorage.getItem('banglacanvas_saved_orders') || '[]');
-        const safeOrders = Array.isArray(existingOrders) ? existingOrders : [];
-        safeOrders.unshift(newOrder);
-        localStorage.setItem('banglacanvas_saved_orders', JSON.stringify(safeOrders));
-      } catch {
-        // ignore
-      }
-
-      return newOrder;
-    }
+  recoverOrder: async (idempotencyKey) => {
+    const response = await apiClient.get('/orders/checkout/recover/', {
+      headers: { 'Idempotency-Key': idempotencyKey },
+    });
+    return response.data;
   },
 
-  getById: async (orderId) => {
-    try {
-      const response = await apiClient.get(`/orders/${orderId}/`);
-      return response.data;
-    } catch {
-      let existingOrders = [];
-      try {
-        const parsed = JSON.parse(localStorage.getItem('banglacanvas_saved_orders') || '[]');
-        existingOrders = Array.isArray(parsed) ? parsed : [];
-      } catch {
-        existingOrders = [];
-      }
-
-      const found = existingOrders.find(
-        (o) => o.orderId?.toLowerCase() === orderId?.toLowerCase() || o.trackingNumber?.toLowerCase() === orderId?.toLowerCase()
-      );
-      if (found) return found;
-
-      return {
-        orderId: orderId || 'PP-2026-8412',
-        trackingNumber: 'ECOM-94821034',
-        status: 'In Transit — Carefully Packed',
-        placedAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
-        estimatedDelivery: 'Wednesday, Nov 12, 2026',
-        collector: {
-          name: 'Customer',
-          email: 'customer@peelpage.com',
-          phone: '+91 98301 23456',
-          address: 'Kolkata, West Bengal',
-          city: 'Kolkata',
-          state: 'West Bengal',
-          pincode: '700029',
-        },
-        items: [
-          {
-            ...MOCK_PRODUCTS[0],
-            selectedSize: PRODUCT_SIZES[1],
-            quantity: 1,
-            unitPrice: 69,
-          },
-        ],
-        subtotal: 69,
-        discount: 0,
-        shipping: 0,
-        total: 69,
-        paymentMethod: 'UPI (GPay)',
-        timeline: [
-          { title: 'Order Confirmed', time: 'Nov 05, 10:30 AM', completed: true },
-          { title: 'Poster Printed (Premium Quality)', time: 'Nov 05, 03:15 PM', completed: true },
-          { title: 'Quality Check Passed', time: 'Nov 06, 11:45 AM', completed: true },
-          { title: 'Carefully Packed', time: 'Nov 06, 05:20 PM', completed: true },
-          { title: 'Dispatched via Express', time: 'Nov 07, 09:00 AM', completed: true, current: true },
-          { title: 'Delivery', time: 'Est. Nov 10, by 5:00 PM', completed: false },
-        ],
-      };
-    }
+  previewCheckout: async (payload) => {
+    const response = await apiClient.post('/orders/checkout/preview/', payload);
+    return response.data;
   },
+
+  createOrder: async (payload, idempotencyKey) => {
+    const response = await apiClient.post('/orders/checkout/', payload, {
+      headers: { 'Idempotency-Key': idempotencyKey },
+    });
+    return response.data;
+  },
+
+  getMyOrders: async (params = {}) => {
+    const response = await apiClient.get('/orders/my-orders/', { params });
+    return response.data;
+  },
+
+  getMyOrder: async (orderId) => {
+    if (!/^[1-9]\d*$/.test(String(orderId))) {
+      throw new Error('A valid numeric order ID is required.');
+    }
+    const response = await apiClient.get(`/orders/my-orders/${orderId}/`);
+    return response.data;
+  },
+
+  getById: async (orderId) => ordersApi.getMyOrder(orderId),
 };
 
+export function getApiErrorMessage(error) {
+  const { response } = error || {};
+  const data = response?.data;
+  if (!response) return 'Unable to reach the server. Your cart has been kept; retry when the service is available.';
+  if (response.status === 401) return 'Your sign-in session has expired. Please sign in again.';
+  if (response.status >= 500) return 'The checkout service is temporarily unavailable. Please retry with the same checkout attempt.';
+  if (typeof data?.error === 'string') return data.error;
+  if (typeof data?.detail === 'string') return data.detail;
+
+  if (data && typeof data === 'object') {
+    const messages = Object.entries(data).flatMap(([field, errors]) => {
+      const list = Array.isArray(errors) ? errors : [errors];
+      return list
+        .filter((message) => typeof message === 'string')
+        .map((message) => `${field.replaceAll('_', ' ')}: ${message}`);
+    });
+    if (messages.length) return messages.join(' ');
+  }
+  return 'The checkout request could not be completed. Review the details and try again.';
+}
+
 export const authApi = {
-  login: async (credentials) => {
-    try {
-      const response = await apiClient.post('/accounts/login/', credentials);
-      return response.data;
-    } catch {
-      const mockUser = {
-        id: 'usr_01',
-        name: credentials.email ? credentials.email.split('@')[0] : 'Customer',
-        email: credentials.email || 'customer@peelpage.com',
-        memberSince: 'November 2026',
-        shippingAddress: {
-          name: 'Customer',
-          street: 'Kolkata',
-          city: 'Kolkata',
-          state: 'West Bengal',
-          pincode: '700029',
-          phone: '+91 98301 23456',
-        },
-      };
-      const mockToken = 'jwt_mock_token_pp_' + Date.now();
-      return { user: mockUser, token: mockToken };
-    }
+  /**
+   * POST /api/auth/login/
+   * Payload: { identifier, password }
+   * Response: { message, user: { id, full_name, email, phone, created_at }, tokens: { access, refresh } }
+   *
+   * Maps frontend email/phone input → backend `identifier` field.
+   * Maps backend `tokens.access` → frontend `token`.
+   * Maps backend `full_name` → frontend `fullName` for consistent naming.
+   * Errors are propagated — no mock fallback.
+   */
+  login: async ({ email, phone, password }) => {
+    // `identifier` accepts either email or phone per the backend LoginSerializer
+    const identifier = email || phone || '';
+    const response = await apiClient.post('/auth/login/', {
+      identifier,
+      password,
+    });
+    const { user, tokens } = response.data;
+    return {
+      user: {
+        id: user.id,
+        fullName: user.full_name,
+        email: user.email,
+        phone: user.phone,
+        createdAt: user.created_at,
+      },
+      token: tokens.access,
+      refreshToken: tokens.refresh,
+    };
   },
 
-  register: async (userData) => {
-    try {
-      const response = await apiClient.post('/accounts/register/', userData);
-      return response.data;
-    } catch {
-      const mockUser = {
-        id: 'usr_' + Math.floor(Math.random() * 1000),
-        name: userData.fullName || userData.name || 'Customer',
-        email: userData.email,
-        phone: userData.phone || '',
-        memberSince: 'Just now',
-      };
-      const mockToken = 'jwt_mock_token_pp_' + Date.now();
-      return { user: mockUser, token: mockToken };
-    }
+  /**
+   * POST /api/auth/register/
+   * Payload: { full_name, email, phone, password }
+   * Response: { message, user: {...}, tokens: { access, refresh } }
+   *
+   * Maps frontend `fullName` → backend `full_name`.
+   * Errors are propagated — no mock fallback.
+   */
+  register: async ({ fullName, email, phone, password }) => {
+    const response = await apiClient.post('/auth/register/', {
+      full_name: fullName,
+      email,
+      phone,
+      password,
+    });
+    const { user, tokens } = response.data;
+    return {
+      user: {
+        id: user.id,
+        fullName: user.full_name,
+        email: user.email,
+        phone: user.phone,
+        createdAt: user.created_at,
+      },
+      token: tokens.access,
+      refreshToken: tokens.refresh,
+    };
+  },
+
+  /**
+   * GET /api/auth/me/
+   * Requires Authorization: Bearer <access_token> header (attached by request interceptor).
+   * Returns the authenticated customer's profile.
+   */
+  getProfile: async () => {
+    const response = await apiClient.get('/auth/me/');
+    const user = response.data;
+    return {
+      id: user.id,
+      fullName: user.full_name,
+      email: user.email,
+      phone: user.phone,
+      createdAt: user.created_at,
+    };
+  },
+
+  /**
+   * POST /api/auth/token/refresh/
+   * Payload: { refresh }
+   * Response: { access }
+   */
+  refreshToken: async (refresh) => {
+    const response = await publicAuthClient.post('/auth/token/refresh/', { refresh });
+    return response.data;
+  },
+
+  logout: async (refresh) => {
+    const response = await publicAuthClient.post('/auth/logout/', { refresh });
+    return response.data;
+  },
+
+  requestPasswordReset: async (email) => {
+    const response = await publicAuthClient.post('/auth/password-reset/', { email });
+    return response.data;
+  },
+
+  confirmPasswordReset: async ({ uid, token, new_password, confirm_password }) => {
+    const response = await publicAuthClient.post('/auth/password-reset-confirm/', {
+      uid,
+      token,
+      new_password,
+      confirm_password,
+    });
+    return response.data;
   },
 };
 

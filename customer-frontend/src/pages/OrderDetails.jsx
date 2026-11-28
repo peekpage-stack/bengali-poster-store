@@ -1,0 +1,261 @@
+import { useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { AlertCircle, ArrowLeft, RefreshCw, ShoppingBag } from 'lucide-react';
+import CustomerRoute from '../components/CustomerRoute';
+import OrderStatusTimeline from '../components/OrderStatusTimeline';
+import { useAuth } from '../context/AuthContext';
+import { ordersApi } from '../services/api';
+import { formatOrderAmount, formatOrderDate, getOrderStatusInfo } from '../utils/orderStatus';
+
+function getOrderError(error) {
+  const status = error?.response?.status;
+  if (status === 404) return 'Order not found.';
+  if (status === 401 || status === 403) return 'Please sign in again to view this order.';
+  if (!error?.response) return 'Unable to reach the order service. Check your connection and retry.';
+  return 'This order could not be loaded. Please try again.';
+}
+
+function OrderDetailsContent() {
+  const { id } = useParams();
+  const { user } = useAuth();
+  const customerId = String(user?.id ?? '');
+  const orderId = String(id ?? '');
+  const validOrderId = /^[1-9]\d*$/.test(orderId);
+  const [reloadVersion, setReloadVersion] = useState(0);
+  const [request, setRequest] = useState({
+    customerId: '',
+    orderId: '',
+    loading: true,
+    order: null,
+    error: '',
+    refreshError: '',
+  });
+
+  useEffect(() => {
+    if (!validOrderId) return undefined;
+    let active = true;
+    ordersApi.getMyOrder(orderId)
+      .then((order) => {
+        if (!active) return;
+        setRequest({
+          customerId,
+          orderId,
+          loading: false,
+          order,
+          error: '',
+          refreshError: '',
+        });
+      })
+      .catch((error) => {
+        if (!active) return;
+        setRequest((previous) => {
+          if (
+            previous.customerId === customerId
+            && previous.orderId === orderId
+            && previous.order
+          ) {
+            return {
+              ...previous,
+              loading: false,
+              refreshError: 'The latest order update could not be retrieved. The information shown may be out of date.',
+            };
+          }
+          return {
+            customerId,
+            orderId,
+            loading: false,
+            order: null,
+            error: getOrderError(error),
+            refreshError: '',
+          };
+        });
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [customerId, orderId, reloadVersion, validOrderId]);
+
+  const currentRequest = request.customerId === customerId && request.orderId === orderId;
+  const order = currentRequest ? request.order : null;
+  const loading = validOrderId && (!currentRequest || (!order && request.loading));
+  const error = !validOrderId
+    ? 'Order not found.'
+    : (!loading && !order && currentRequest ? request.error : '');
+  const status = order ? getOrderStatusInfo(order.status) : null;
+
+  const refresh = () => {
+    setRequest((previous) => ({ ...previous, loading: true, refreshError: '' }));
+    setReloadVersion((version) => version + 1);
+  };
+
+  return (
+    <section className="min-h-[60vh] page-x mx-auto max-w-5xl py-10 sm:py-14">
+      <Link to="/my-orders" className="inline-flex items-center gap-2 text-xs font-semibold text-primary hover:underline">
+        <ArrowLeft className="h-4 w-4" /> Back to My Orders
+      </Link>
+
+      {loading && (
+        <div className="mt-6 rounded-2xl border border-surface-container bg-surface-container-low p-8 text-center" role="status">
+          <div className="mx-auto h-9 w-9 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+          <p className="mt-3 font-headline text-lg text-on-surface">Loading order details...</p>
+        </div>
+      )}
+
+      {!loading && error && (
+        <div className="mt-6 rounded-2xl border border-error/20 bg-error/5 p-6 text-center" role="alert">
+          <AlertCircle className="mx-auto h-9 w-9 text-error" />
+          <h1 className="mt-3 font-headline text-2xl text-on-surface">Order Not Found</h1>
+          <p className="mt-2 text-sm text-on-surface-variant">{error}</p>
+          <div className="mt-5 flex flex-wrap justify-center gap-2">
+            {validOrderId && (
+              <button
+                type="button"
+                onClick={refresh}
+                className="inline-flex items-center gap-2 rounded-lg border border-surface-container px-4 py-2 text-xs font-semibold text-on-surface"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Retry
+              </button>
+            )}
+            <Link to="/my-orders" className="rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-on-primary">
+              My Orders
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {!loading && order && (
+        <>
+          <div className="mt-6 flex flex-col gap-4 border-b border-surface-container pb-6 sm:flex-row sm:items-end sm:justify-between">
+            <div className="min-w-0">
+              <p className="font-label text-xs font-bold uppercase tracking-widest text-primary">Order details</p>
+              <h1 className="mt-1 break-words font-headline text-3xl text-on-surface sm:text-4xl">Order #{order.id}</h1>
+              <p className="mt-2 text-sm text-on-surface-variant">Placed {formatOrderDate(order.created_at)}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className={`rounded-full px-3 py-1.5 text-xs font-semibold ${status.className}`}>
+                {status.label}
+              </span>
+              <button
+                type="button"
+                onClick={refresh}
+                disabled={request.loading}
+                className="inline-flex items-center gap-2 rounded-lg border border-surface-container px-3 py-2 text-xs font-semibold text-on-surface hover:bg-surface-container disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${request.loading ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+            </div>
+          </div>
+
+          {request.refreshError && currentRequest && (
+            <p className="mt-4 rounded-xl border border-error/20 bg-error/5 p-3 text-xs text-error" role="alert">
+              {request.refreshError}
+            </p>
+          )}
+
+          <div className="mt-6 grid gap-5 lg:grid-cols-3">
+            <div className="space-y-5 lg:col-span-2">
+              <section className="rounded-2xl border border-surface-container bg-surface-container-lowest p-4 sm:p-6">
+                <h2 className="font-headline text-xl text-on-surface">Purchased posters</h2>
+                <div className="mt-3 divide-y divide-surface-container">
+                  {(order.items || []).map((item) => {
+                    const title = item.poster_title || item.poster_details?.title || 'Poster';
+                    const image = item.poster_details?.image_url;
+                    const lineTotal = item.line_subtotal ?? Number(item.price) * Number(item.quantity);
+                    return (
+                      <article key={item.id} className="flex min-w-0 gap-4 py-4 first:pt-1">
+                        {image ? (
+                          <img
+                            src={image}
+                            alt={title}
+                            className="h-24 w-16 flex-shrink-0 rounded-lg bg-surface-container object-cover"
+                            onError={(event) => {
+                              event.currentTarget.onerror = null;
+                              event.currentTarget.src = '/logo-badge.png';
+                            }}
+                          />
+                        ) : (
+                          <div className="flex h-24 w-16 flex-shrink-0 items-center justify-center rounded-lg bg-surface-container text-primary" aria-label="Poster image unavailable">
+                            <ShoppingBag className="h-6 w-6" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <h3 className="break-words font-medium text-on-surface">{title}</h3>
+                          {item.poster_details?.bengali_title && (
+                            <p className="mt-0.5 break-words font-bengali text-sm text-on-surface-variant">
+                              {item.poster_details.bengali_title}
+                            </p>
+                          )}
+                          <p className="mt-2 text-xs text-on-surface-variant">
+                            {item.size} · {item.frame_type} · Quantity {item.quantity}
+                          </p>
+                          <div className="mt-2 flex flex-wrap justify-between gap-2 text-xs">
+                            <span className="text-on-surface-variant">{formatOrderAmount(item.price)} each</span>
+                            <span className="font-semibold text-on-surface">{formatOrderAmount(lineTotal)}</span>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section className="rounded-2xl border border-surface-container bg-surface-container-lowest p-4 sm:p-6">
+                <h2 className="font-headline text-xl text-on-surface">Shipping information</h2>
+                <div className="mt-3 space-y-1 break-words text-sm text-on-surface-variant">
+                  <p className="font-semibold text-on-surface">{order.full_name}</p>
+                  <p>{order.phone}</p>
+                  <p>{order.address}</p>
+                  <p>{order.city} · {order.pincode}</p>
+                </div>
+              </section>
+            </div>
+
+            <aside className="space-y-5">
+              <section className="rounded-2xl border border-surface-container bg-surface-container-low p-4 sm:p-5">
+                <h2 className="font-headline text-xl text-on-surface">Order summary</h2>
+                <div className="mt-4 space-y-2 border-b border-surface-container pb-4 text-sm">
+                  <div className="flex justify-between gap-3"><span>Shipping</span><span>{formatOrderAmount(order.shipping_charge)}</span></div>
+                  {Number(order.discount_amount) > 0 && (
+                    <div className="flex justify-between gap-3 text-secondary">
+                      <span>Discount{order.coupon_code ? ` (${order.coupon_code})` : ''}</span>
+                      <span>-{formatOrderAmount(order.discount_amount)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between gap-3 border-t border-surface-container pt-2 font-semibold">
+                    <span>Order total</span><span>{formatOrderAmount(order.total_amount)}</span>
+                  </div>
+                </div>
+                <p className="mt-3 text-xs leading-relaxed text-on-surface-variant">
+                  Order placement is not payment confirmation. This checkout does not record an online payment.
+                </p>
+              </section>
+
+              <section className="rounded-2xl border border-surface-container bg-surface-container-lowest p-4 sm:p-5">
+                <h2 className="font-headline text-xl text-on-surface">Current fulfilment status</h2>
+                <div className="mt-4">
+                  <OrderStatusTimeline status={order.status} statusHistory={order.status_history} />
+                </div>
+                <Link
+                  to={`/order-tracking/${order.id}`}
+                  className="mt-4 inline-flex w-full items-center justify-center rounded-xl bg-primary px-4 py-3 text-sm font-semibold text-on-primary hover:bg-primary-hover"
+                >
+                  Track this order
+                </Link>
+              </section>
+            </aside>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+export default function OrderDetails() {
+  return (
+    <CustomerRoute>
+      <OrderDetailsContent />
+    </CustomerRoute>
+  );
+}
