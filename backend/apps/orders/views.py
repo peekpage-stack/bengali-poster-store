@@ -24,6 +24,7 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 
 from .models import Order, OrderItem, OrderStatusHistory
+from apps.inventory.models import StockMovement
 from .serializers import (
     AdminOrderDeliveryUpdateSerializer,
     AdminOrderDetailSerializer,
@@ -45,9 +46,18 @@ class CheckoutPreviewView(APIView):
     throttle_classes = [CheckoutUserThrottle]
 
     def post(self, request):
-        if not request.user.is_active:
+        if not request.user.is_active or getattr(request.user, 'is_deleted', False):
             return Response(
                 {'error': 'This customer account is inactive.', 'code': 'inactive_account'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if getattr(request.user, 'is_banned', False):
+            ban = request.user.get_active_ban()
+            return Response(
+                {
+                    'error': f'Your account is suspended from placing orders. Reason: {ban.reason if ban else "Suspended by administrator."}',
+                    'code': 'account_banned',
+                },
                 status=status.HTTP_403_FORBIDDEN,
             )
 
@@ -59,6 +69,7 @@ class CheckoutPreviewView(APIView):
             quote = calculate_checkout(
                 serializer.validated_data['items'],
                 serializer.validated_data['coupon_code'],
+                user=request.user,
             )
         except CheckoutPricingError as error:
             return Response(
@@ -74,9 +85,18 @@ class CheckoutRecoveryView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        if not request.user.is_active:
+        if not request.user.is_active or getattr(request.user, 'is_deleted', False):
             return Response(
                 {'error': 'This customer account is inactive.', 'code': 'inactive_account'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if getattr(request.user, 'is_banned', False):
+            ban = request.user.get_active_ban()
+            return Response(
+                {
+                    'error': f'Your account is suspended from placing orders. Reason: {ban.reason if ban else "Suspended by administrator."}',
+                    'code': 'account_banned',
+                },
                 status=status.HTTP_403_FORBIDDEN,
             )
         idempotency_key = request.headers.get('Idempotency-Key', '').strip()
@@ -120,9 +140,18 @@ class CustomerOrderCreateView(APIView):
                 },
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
-        if not request.user.is_active:
+        if not request.user.is_active or getattr(request.user, 'is_deleted', False):
             return Response(
                 {'error': 'This customer account is inactive.', 'code': 'inactive_account'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if getattr(request.user, 'is_banned', False):
+            ban = request.user.get_active_ban()
+            return Response(
+                {
+                    'error': f'Your account is suspended from placing orders. Reason: {ban.reason if ban else "Suspended by administrator."}',
+                    'code': 'account_banned',
+                },
                 status=status.HTTP_403_FORBIDDEN,
             )
 
@@ -211,6 +240,7 @@ class CustomerOrderCreateView(APIView):
                     data['items'],
                     data['coupon_code'],
                     posters=poster_map,
+                    user=request.user,
                 )
                 if data['expected_total'] != quote['total_amount']:
                     raise CheckoutPricingError(
@@ -236,6 +266,19 @@ class CustomerOrderCreateView(APIView):
                     inventory_deducted=True,
                 )
 
+                if quote.get('coupon_obj'):
+                    try:
+                        from apps.promotions.models import CouponUsage
+                        CouponUsage.objects.create(
+                            coupon=quote['coupon_obj'],
+                            order=order,
+                        )
+                        c_obj = quote['coupon_obj']
+                        c_obj.usage_count = (c_obj.usage_count or 0) + 1
+                        c_obj.save(update_fields=['usage_count', 'updated_at'])
+                    except Exception:
+                        pass
+
                 OrderStatusHistory.objects.create(
                     order=order,
                     previous_status='',
@@ -260,6 +303,35 @@ class CustomerOrderCreateView(APIView):
                     poster = poster_map[poster_id]
                     poster.stock -= quantity
                     poster.save(update_fields=['stock', 'updated_at'])
+                    StockMovement.objects.create(
+                        poster=poster,
+                        movement_type='SALE',
+                        quantity_change=-quantity,
+                        running_balance=poster.stock,
+                        reason=f"Order #{order.pk} checkout",
+                        admin='SYSTEM',
+                        order=order,
+                    )
+                    try:
+                        from apps.notifications.services import notify_stock_level
+                        notify_stock_level(poster, actor='SYSTEM')
+                    except Exception:
+                        pass
+
+                try:
+                    from apps.notifications.models import NotificationType
+                    from apps.notifications.services import create_admin_notification
+                    create_admin_notification(
+                        NotificationType.NEW_ORDER,
+                        f"New Order #{order.pk} placed",
+                        f"{order.full_name} placed an order for ₹{order.total_amount} ({len(quote['items'])} line items).",
+                        actor=str(request.user.pk),
+                        related_order=order,
+                        related_customer=request.user,
+                        metadata={'total_amount': str(order.total_amount), 'payment_method': order.payment_method},
+                    )
+                except Exception:
+                    pass
 
                 response_data = CustomerOrderSerializer(order, context={'request': request}).data
         except CheckoutPricingError as error:
@@ -269,6 +341,7 @@ class CustomerOrderCreateView(APIView):
                     updated_quote = calculate_checkout(
                         data['items'],
                         data['coupon_code'],
+                        user=request.user,
                     )
                     body['preview'] = quote_response(updated_quote)
                 except CheckoutPricingError as quote_error:
@@ -353,6 +426,12 @@ class AdminOrderListView(generics.ListAPIView):
                 raise ValidationError({'status': 'Unsupported order status filter.'})
             queryset = queryset.filter(status=status_filter)
 
+        payment_status_filter = self.request.query_params.get('payment_status', '').strip().upper()
+        if payment_status_filter:
+            allowed_payment_statuses = {choice[0] for choice in Order.PAYMENT_STATUS_CHOICES}
+            if payment_status_filter in allowed_payment_statuses:
+                queryset = queryset.filter(payment_status=payment_status_filter)
+
         search = self.request.query_params.get('search', '').strip()
         if search.startswith('#'):
             search = search[1:]
@@ -400,6 +479,7 @@ class AdminOrderUpdateDeliveryView(APIView):
                 pk,
                 request.admin_user['username'],
                 serializer.validated_data,
+                request.admin_user.get('_id', ''),
             )
         except Order.DoesNotExist:
             return Response(
@@ -444,6 +524,12 @@ class AdminOrderUpdateDeliveryView(APIView):
                 'not_required': not result['changed_fields'],
             },
         }
+        if result.get('undo_action_id'):
+            response_data['message'] = f'Order #{order.pk} cancellation completed.'
+            response_data['undo'] = {
+                'action_id': result['undo_action_id'],
+                'expires_in_seconds': 5,
+            }
         if not audit_recorded:
             response_data['audit']['warning'] = (
                 'The order update was committed, but its audit record could not be saved. '

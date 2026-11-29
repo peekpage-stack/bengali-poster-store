@@ -28,7 +28,7 @@ def _money(value):
     return value.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def calculate_checkout(items, coupon_code='', posters=None):
+def calculate_checkout(items, coupon_code='', posters=None, user=None):
     if not items:
         raise CheckoutPricingError('Your cart is empty.')
     if len(items) > MAX_CART_ITEMS:
@@ -95,13 +95,6 @@ def calculate_checkout(items, coupon_code='', posters=None):
                 status_code=409,
             )
 
-    normalized_coupon = coupon_code.strip().upper()
-    if normalized_coupon and normalized_coupon not in SUPPORTED_COUPONS:
-        raise CheckoutPricingError(
-            'This coupon code is not supported.',
-            code='unsupported_coupon',
-        )
-
     priced_items = []
     subtotal = Decimal('0.00')
     for item in items:
@@ -120,13 +113,133 @@ def calculate_checkout(items, coupon_code='', posters=None):
         })
 
     subtotal = _money(subtotal)
-    discount = _money(subtotal * COUPON_DISCOUNT_RATE) if normalized_coupon else Decimal('0.00')
+    normalized_coupon = coupon_code.strip().upper()
+    discount = Decimal('0.00')
+    is_free_shipping_coupon = False
+    coupon_obj = None
+
+    if normalized_coupon:
+        from apps.promotions.models import Coupon
+        from django.utils import timezone
+
+        coupon_db = None
+        try:
+            coupon_db = Coupon.objects.filter(code__iexact=normalized_coupon).prefetch_related(
+                'applicable_products', 'applicable_categories'
+            ).first()
+        except Exception:
+            coupon_db = None
+
+        if coupon_db:
+            # 1. Active status check
+            if not coupon_db.is_active:
+                raise CheckoutPricingError(
+                    f"Coupon '{coupon_db.code}' is currently inactive.",
+                    code='coupon_inactive',
+                )
+
+            # 2. Start date & expiry date check
+            now = timezone.now()
+            if now < coupon_db.start_date:
+                raise CheckoutPricingError(
+                    f"Coupon '{coupon_db.code}' promotion has not started yet.",
+                    code='coupon_not_started',
+                )
+            if now > coupon_db.expiry_date:
+                raise CheckoutPricingError(
+                    f"Coupon '{coupon_db.code}' has expired.",
+                    code='coupon_expired',
+                )
+
+            # 3. Total usage limit check
+            if coupon_db.usage_limit is not None and coupon_db.usage_count >= coupon_db.usage_limit:
+                raise CheckoutPricingError(
+                    f"Coupon '{coupon_db.code}' has reached its maximum usage limit.",
+                    code='coupon_limit_reached',
+                )
+
+            # 4. Per-customer usage limit check
+            if user and getattr(user, 'is_authenticated', False):
+                try:
+                    from apps.promotions.models import CouponUsage
+                    user_usage_count = CouponUsage.objects.filter(
+                        coupon=coupon_db,
+                        order__user=user
+                    ).count()
+                    if user_usage_count >= coupon_db.per_customer_limit:
+                        raise CheckoutPricingError(
+                            f"You have reached the maximum usage limit ({coupon_db.per_customer_limit}) for coupon '{coupon_db.code}'.",
+                            code='coupon_customer_limit_reached',
+                        )
+                except CheckoutPricingError:
+                    raise
+                except Exception:
+                    pass
+
+            # 5. Product & category restrictions check
+            app_prod_ids = set(coupon_db.applicable_products.values_list('id', flat=True))
+            app_cat_ids = set(coupon_db.applicable_categories.values_list('id', flat=True))
+            has_prod_restrictions = bool(app_prod_ids)
+            has_cat_restrictions = bool(app_cat_ids)
+
+            eligible_subtotal = Decimal('0.00')
+            for item in priced_items:
+                poster = poster_map[item['poster_id']]
+                matches_prod = not has_prod_restrictions or (poster.id in app_prod_ids)
+                matches_cat = not has_cat_restrictions or (
+                    getattr(poster, 'category_fk_id', None) in app_cat_ids
+                )
+                if matches_prod and matches_cat:
+                    eligible_subtotal += item['subtotal']
+
+            if (has_prod_restrictions or has_cat_restrictions) and eligible_subtotal <= Decimal('0.00'):
+                raise CheckoutPricingError(
+                    f"None of the items in your cart are eligible for coupon '{coupon_db.code}'.",
+                    code='coupon_items_not_eligible',
+                )
+
+            applicable_base = eligible_subtotal if (has_prod_restrictions or has_cat_restrictions) else subtotal
+
+            # 6. Minimum order amount check
+            if subtotal < coupon_db.min_order_amount:
+                raise CheckoutPricingError(
+                    f"Minimum order amount ₹{coupon_db.min_order_amount} required to use coupon '{coupon_db.code}'.",
+                    code='coupon_min_amount',
+                )
+
+            # 7. Discount calculation
+            if coupon_db.discount_type == 'PERCENTAGE':
+                pct = coupon_db.discount_value / Decimal('100.00')
+                calc_discount = applicable_base * pct
+                if coupon_db.max_discount_amount:
+                    calc_discount = min(calc_discount, coupon_db.max_discount_amount)
+                discount = _money(calc_discount)
+            elif coupon_db.discount_type == 'FIXED':
+                calc_discount = min(coupon_db.discount_value, applicable_base)
+                if coupon_db.max_discount_amount:
+                    calc_discount = min(calc_discount, coupon_db.max_discount_amount)
+                discount = _money(calc_discount)
+            elif coupon_db.discount_type == 'FREE_SHIPPING':
+                discount = Decimal('0.00')
+                is_free_shipping_coupon = True
+
+            coupon_obj = coupon_db
+
+        elif normalized_coupon in SUPPORTED_COUPONS:
+            # Fallback legacy static coupon
+            discount = _money(subtotal * COUPON_DISCOUNT_RATE)
+        else:
+            raise CheckoutPricingError(
+                'This coupon code is not supported.',
+                code='unsupported_coupon',
+            )
+
     shipping_charge = (
         Decimal('0.00')
-        if subtotal >= FREE_SHIPPING_THRESHOLD
+        if (is_free_shipping_coupon or subtotal >= FREE_SHIPPING_THRESHOLD)
         else STANDARD_SHIPPING_CHARGE
     )
-    total_amount = _money(subtotal - discount + shipping_charge)
+    total_amount = _money(max(Decimal('0.00'), subtotal - discount) + shipping_charge)
 
     return {
         'items': priced_items,
@@ -134,6 +247,7 @@ def calculate_checkout(items, coupon_code='', posters=None):
         'shipping_charge': shipping_charge,
         'discount': discount,
         'coupon_code': normalized_coupon,
+        'coupon_obj': coupon_obj,
         'total_amount': total_amount,
         'currency': 'INR',
         'aggregate_quantities': aggregate_quantities,

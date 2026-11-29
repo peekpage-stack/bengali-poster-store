@@ -1,11 +1,50 @@
 import { NavLink } from 'react-router-dom';
-import { LayoutGrid, LogOut, Palette, Truck, X } from 'lucide-react';
+import {
+  LayoutGrid,
+  LogOut,
+  Palette,
+  Truck,
+  Box,
+  Users,
+  CreditCard,
+  Tag,
+  MapPin,
+  FileText,
+  BarChart3,
+  Bell,
+  Shield,
+  Settings,
+  History,
+  Percent,
+  X,
+} from 'lucide-react';
 import { useAdminAuth } from '../context/AdminAuthContext';
 
-const LINKS = [['/', LayoutGrid, 'Dashboard'], ['/products', Palette, 'Products'], ['/orders', Truck, 'Orders']];
+// Icon mapping for new modules - using standard icons that fit the design
+const NavigationItems = [
+  ['/', LayoutGrid, 'Dashboard', 'orders'],
+  ['/products', Palette, 'Products', 'products'],
+  ['/inventory', Box, 'Inventory', 'inventory'],
+  ['/categories', Tag, 'Categories', 'products'],
+  ['/orders', Truck, 'Orders', 'orders'],
+  ['/customers', Users, 'Customers', 'customers'],
+  ['/payments', CreditCard, 'Payments', 'accounting'],
+  ['/shipping', MapPin, 'Shipping', 'delivery'],
+  ['/coupons', Percent, 'Coupons', 'promotions'],
+  ['/content', FileText, 'Content', 'content'],
+  ['/reports', BarChart3, 'Reports', 'reports'],
+  ['/notifications', Bell, 'Notifications', 'notifications'],
+  ['/admin', Shield, 'Admin Users', 'admin_users'],
+  ['/settings', Settings, 'Settings', 'admin_users'],
+  ['/logs', History, 'Activity Logs', 'activity_logs'],
+  ['/profile', Users, 'My Profile', 'profile'],
+];
 
 export default function Sidebar({ open, onClose }) {
   const { admin, logout } = useAdminAuth();
+  const canAccess = (permission) => admin?.admin_role === 'super_admin'
+    || admin?.permissions?.includes(permission)
+    || permission === 'profile';
   return (
     <>
       {open && <div className="fixed inset-0 z-40 bg-ink/40 lg:hidden" onClick={onClose} />}
@@ -18,7 +57,7 @@ export default function Sidebar({ open, onClose }) {
           <button onClick={onClose} className="lg:hidden" aria-label="Close menu"><X size={20} /></button>
         </div>
         <nav className="flex-1 space-y-1 px-3" aria-label="Admin">
-          {LINKS.map(([to, Icon, label]) => (
+          {NavigationItems.filter(([, , , permission]) => canAccess(permission)).map(([to, Icon, label]) => (
             <NavLink key={to} to={to} end={to === '/'} onClick={onClose}
               className={({ isActive }) => `flex items-center gap-3 rounded px-3 py-2.5 text-sm font-medium ${isActive ? 'bg-ink text-linen' : 'text-muted hover:bg-sand hover:text-ink'}`}>
               <Icon size={18} /> {label}

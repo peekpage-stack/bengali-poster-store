@@ -1,23 +1,44 @@
-import { ORDER_STATUS_LABELS, formatAdminOrderAmount } from '../data/orderStatus';
+import { ORDER_STATUS_LABELS, PAYMENT_STATUS_LABELS, formatAdminOrderAmount } from '../data/orderStatus';
 
-const STYLE = {
+const STATUS_STYLE = {
   PENDING: 'bg-gold/20 text-[#7a5f1d]',
+  CONFIRMED: 'bg-blue-100 text-blue-800',
   PROCESSING: 'bg-terracotta-tint text-terracotta-dark',
+  PACKED: 'bg-indigo-100 text-indigo-800',
   SHIPPED: 'bg-sky-100 text-sky-800',
   OUT_FOR_DELIVERY: 'bg-purple-100 text-purple-800',
   DELIVERED: 'bg-emerald-100 text-emerald-800',
   CANCELLED: 'bg-red-100 text-red-800',
+  FAILED_DELIVERY: 'bg-rose-100 text-rose-800',
+  RETURNED: 'bg-amber-100 text-amber-800',
+  REFUNDED: 'bg-zinc-100 text-zinc-800',
+};
+
+const PAYMENT_STYLE = {
+  PENDING: 'bg-amber-50 text-amber-800 border-amber-200',
+  PAID: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  FAILED: 'bg-red-50 text-red-800 border-red-200',
+  REFUNDED: 'bg-zinc-100 text-zinc-800 border-zinc-200',
+  PARTIALLY_REFUNDED: 'bg-orange-50 text-orange-800 border-orange-200',
 };
 
 export const StatusBadge = ({ status, statusDisplay }) => (
-  <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold capitalize ${STYLE[status] || 'bg-sand'}`}>
-    {ORDER_STATUS_LABELS[status] || statusDisplay || 'Status unavailable'}
+  <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold capitalize ${STATUS_STYLE[status] || 'bg-sand text-muted'}`}>
+    {ORDER_STATUS_LABELS[status] || statusDisplay || status || 'Status unavailable'}
+  </span>
+);
+
+export const PaymentBadge = ({ status, paymentMethod }) => (
+  <span className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium ${PAYMENT_STYLE[status] || 'bg-sand border-line text-muted'}`}>
+    <span className="h-1.5 w-1.5 rounded-full bg-current opacity-70" />
+    {PAYMENT_STATUS_LABELS[status] || status || 'Pending'}
+    {paymentMethod ? ` (${paymentMethod})` : ''}
   </span>
 );
 
 export default function OrderRow({ order, onView, onDelivery, deliveryLoading = false }) {
   return (
-    <tr className="border-t border-line/70">
+    <tr className="border-t border-line/70 hover:bg-sand/20 transition-colors">
       <td className="px-4 py-3">
         <p className="font-semibold text-ink">{order.displayId || `#${order.id}`}</p>
         {order.trackingNumber && (
@@ -44,13 +65,16 @@ export default function OrderRow({ order, onView, onDelivery, deliveryLoading = 
         <p className="font-semibold">{formatAdminOrderAmount(order.total_amount ?? order.total)}</p>
       </td>
       <td className="px-4 py-3">
-        <StatusBadge status={order.status} />
+        <div className="flex flex-col gap-1.5 items-start">
+          <StatusBadge status={order.status} statusDisplay={order.status_display} />
+          <PaymentBadge status={order.paymentStatus || order.payment_status} paymentMethod={order.paymentMethod || order.payment_method} />
+        </div>
       </td>
       {(onView || onDelivery) && (
         <td className="px-4 py-3">
           <div className="flex flex-wrap gap-2">
             {onView && <button type="button" className="btn btn-outline btn-sm" onClick={() => onView(order.id)}>Details</button>}
-            {onDelivery && order.status !== 'CANCELLED' && (
+            {onDelivery && order.status !== 'CANCELLED' && order.status !== 'REFUNDED' && (
               <button
                 type="button"
                 className="btn btn-primary btn-sm"

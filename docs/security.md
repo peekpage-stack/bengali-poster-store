@@ -32,6 +32,8 @@ Copy `backend/.env.example` for local development. Use `deploy/.env.production.e
 
 DRF uses scoped login, registration, password-reset, refresh, logout, and checkout throttles. Production selects Django `DatabaseCache` so limits are shared across workers; provision its table once with `python manage.py createcachetable django_cache`. The Nginx sample adds edge request limits. These are abuse controls, not a complete DDoS or credential-stuffing defence.
 
+Customer auth forms (login, registration, password-reset request) use Google reCAPTCHA v2 in the Firebase-hosted storefront only. The CAPTCHA token is not submitted to or verified by the VPS API; bots that call the API directly bypass the widget. Keep relying on the scoped DRF throttles and edge rate limits for API abuse control. Do not put the reCAPTCHA secret key in any `VITE_*` variable.
+
 The sample Nginx proxy replaces `X-Forwarded-For` with the connected client address. If a trusted CDN/load balancer sits in front of Nginx, configure Nginx real-IP handling with only that provider's documented CIDRs before trusting its client address; never accept arbitrary client-supplied forwarding headers. Keep the application private behind the proxy.
 
 ## Data, uploads, and payment boundary
@@ -44,7 +46,7 @@ The sample Nginx proxy replaces `X-Forwarded-For` with the connected client addr
 
 ## Frontend policy
 
-Firebase Hosting and the Nginx example send CSP, MIME-sniffing, frame, referrer, and permissions headers. The CSP permits Google Fonts and the existing story-page Google-hosted images. `style-src-attr 'unsafe-inline'` is the narrow exception needed by existing React inline style attributes; inline scripts remain disallowed. Reassess external assets and the exception before changing the UI.
+Firebase Hosting and the Nginx example send CSP, MIME-sniffing, frame, referrer, and permissions headers. The CSP permits Google Fonts, Google reCAPTCHA (`script-src` / `frame-src` / `style-src` / `img-src` / `connect-src` for `www.google.com/recaptcha` and `www.gstatic.com/recaptcha`), and the existing story-page Google-hosted images. Referrer-Policy is `strict-origin-when-cross-origin` so reCAPTCHA domain checks work. `style-src-attr 'unsafe-inline'` is the narrow exception needed by existing React inline style attributes; inline scripts remain disallowed. Reassess external assets and the exception before changing the UI. Production storefront builds require `VITE_RECAPTCHA_SITE_KEY`.
 
 The administrator JWT is no longer stored in browser-readable storage. Customer tokens remain JavaScript-accessible by deliberate choice to preserve per-tab session isolation; an XSS could still steal them. Restrict access to the admin frontend at the network/identity layer as well as enforcing API permissions.
 

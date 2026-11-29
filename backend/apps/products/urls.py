@@ -10,6 +10,16 @@ from .views import (
     PublicPosterDetailView,
     AdminPosterListCreateView,
     AdminPosterDetailView,
+    AdminPosterDuplicateView,
+    AdminPosterArchiveView,
+    AdminPosterRemoveImageView,
+    AdminPosterBulkStatusView,
+    AdminPosterCsvExportView,
+    CategoryListCreateView,
+    CategoryDetailView,
+    CollectionListCreateView,
+    CollectionDetailView,
+    CollectionSyncRuleView,
 )
 
 urlpatterns = [
@@ -22,6 +32,25 @@ urlpatterns = [
     # -------------------------------------------------------------
     # Local Admin Panel Management Routes (IsMongoDBAdminAuthenticated)[cite: 1]
     # -------------------------------------------------------------
+    path('manage/export.csv', AdminPosterCsvExportView.as_view(), name='admin_poster_export_csv'),
+    path('manage/bulk-status/', AdminPosterBulkStatusView.as_view(), name='admin_poster_bulk_status'),
     path('manage/', AdminPosterListCreateView.as_view(), name='admin_poster_manage_list_create'),
     path('manage/<int:pk>/', AdminPosterDetailView.as_view(), name='admin_poster_manage_detail'),
+    path('manage/<int:pk>/duplicate/', AdminPosterDuplicateView.as_view(), name='admin_poster_duplicate'),
+    path('manage/<int:pk>/archive/', AdminPosterArchiveView.as_view(), {'action': 'archive'}, name='admin_poster_archive'),
+    path('manage/<int:pk>/activate/', AdminPosterArchiveView.as_view(), {'action': 'activate'}, name='admin_poster_activate'),
+    path('manage/<int:pk>/image/', AdminPosterRemoveImageView.as_view(), name='admin_poster_remove_image'),
+
+    # -------------------------------------------------------------
+    # Category Management Routes (Admin)[cite: 1]
+    # -------------------------------------------------------------
+    path('categories/', CategoryListCreateView.as_view(), name='category-list'),
+    path('categories/<int:pk>/', CategoryDetailView.as_view(), name='category-detail'),
+
+    # -------------------------------------------------------------
+    # Collection Management Routes (Admin)[cite: 1]
+    # -------------------------------------------------------------
+    path('collections/', CollectionListCreateView.as_view(), name='collection-list'),
+    path('collections/<int:pk>/', CollectionDetailView.as_view(), name='collection-detail'),
+    path('collections/<int:pk>/sync/', CollectionSyncRuleView.as_view(), name='collection-sync-rule'),
 ]

@@ -73,6 +73,16 @@ class User(AbstractBaseUser, PermissionsMixin):
     # Account status flags
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
+    is_deleted = models.BooleanField(
+        default=False,
+        help_text="Soft deletion flag; preserves historical orders and invoices."
+    )
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    admin_notes = models.TextField(
+        blank=True,
+        default='',
+        help_text="Private internal administrator notes regarding this customer."
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -90,7 +100,71 @@ class User(AbstractBaseUser, PermissionsMixin):
         ordering = ['-created_at']
         indexes = [
             models.Index(fields=['created_at'], name='customer_created_idx'),
+            models.Index(fields=['is_deleted', 'is_active']),
         ]
 
     def __str__(self):
         return self.email or self.phone or f"Customer #{self.id}"
+
+    def get_active_ban(self):
+        """
+        Returns the currently active CustomerBanHistory record if banned, or None.
+        Automatically considers temporary bans past expires_at as expired.
+        """
+        from django.utils import timezone
+        now = timezone.now()
+        return self.ban_history.filter(
+            unbanned_at__isnull=True
+        ).filter(
+            models.Q(ban_type='PERMANENT') | models.Q(ban_type='TEMPORARY', expires_at__gt=now)
+        ).order_by('-banned_at').first()
+
+    @property
+    def is_banned(self):
+        return self.get_active_ban() is not None
+
+    @property
+    def account_status(self):
+        if self.is_deleted:
+            return 'DELETED'
+        ban = self.get_active_ban()
+        if ban:
+            return f"BANNED_{ban.ban_type}"
+        if not self.is_active:
+            return 'INACTIVE'
+        return 'ACTIVE'
+
+
+class CustomerBanHistory(models.Model):
+    """
+    Records temporary and permanent bans on customer accounts.
+    """
+    BAN_TYPES = [
+        ('TEMPORARY', 'Temporary Ban'),
+        ('PERMANENT', 'Permanent Ban'),
+    ]
+
+    user = models.ForeignKey(
+        'accounts.User',
+        on_delete=models.CASCADE,
+        related_name='ban_history'
+    )
+    ban_type = models.CharField(max_length=10, choices=BAN_TYPES)
+    reason = models.TextField()
+    banned_by = models.CharField(max_length=255, help_text="Admin username who issued the ban")
+    banned_at = models.DateTimeField()
+    expires_at = models.DateTimeField(null=True, blank=True, help_text="For temporary bans")
+    unbanned_at = models.DateTimeField(null=True, blank=True)
+    unbanned_by = models.CharField(max_length=255, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'accounts_customerbanhistory'
+        ordering = ['-banned_at']
+        indexes = [
+            models.Index(fields=['user', 'banned_at']),
+            models.Index(fields=['ban_type', 'expires_at']),
+        ]
+
+    def __str__(self):
+        return f"{self.get_ban_type_display()} - {self.user} by {self.banned_by}"

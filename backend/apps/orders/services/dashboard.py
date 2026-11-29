@@ -20,9 +20,12 @@ from django.utils import timezone
 from apps.accounts.models import User
 from apps.products.models import Poster
 from apps.orders.models import Order, OrderItem
+from apps.payments.models import PaymentMethod, PaymentTransaction, RefundRequest
 
 
 STATUS_LABELS = dict(Order.STATUS_CHOICES)
+PAYMENT_STATUS_LABELS = dict(Order.PAYMENT_STATUS_CHOICES)
+PAYMENT_METHOD_LABELS = dict(PaymentMethod.choices)
 MONEY_OUTPUT_FIELD = DecimalField(max_digits=20, decimal_places=2)
 ZERO_AMOUNT = Decimal('0.00')
 
@@ -229,8 +232,71 @@ def build_dashboard_analytics(*, start_date, end_date, request):
         and trend_start
         and trend_start > earliest_activity_date.replace(day=1)
     )
+    payment_queryset = _apply_dates(PaymentTransaction.objects.all(), 'created_at', start_date, end_date)
+    payment_summary = payment_queryset.aggregate(
+        tx_count=Count('pk'),
+        paid_amount=Sum('amount', filter=Q(status__in=['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'])),
+        refunded_amount_tx=Sum('refunded_amount', filter=Q(status__in=['PARTIALLY_REFUNDED', 'REFUNDED'])),
+    )
+    paid_orders_revenue = (
+        order_queryset.filter(payment_status='PAID').aggregate(total=Sum('total_amount'))['total']
+        or ZERO_AMOUNT
+    )
+    has_payment_tx = (payment_summary['tx_count'] or 0) > 0
+    if has_payment_tx:
+        verified_revenue = max(
+            ZERO_AMOUNT,
+            (payment_summary['paid_amount'] or ZERO_AMOUNT) - (payment_summary['refunded_amount_tx'] or ZERO_AMOUNT),
+        )
+    else:
+        verified_revenue = paid_orders_revenue
+
+    refund_queryset = _apply_dates(RefundRequest.objects.all(), 'requested_at', start_date, end_date)
+    refund_summary = refund_queryset.aggregate(
+        refunds_count=Count('pk', filter=Q(status='COMPLETED')),
+        pending_refunds_count=Count('pk', filter=Q(status='PENDING')),
+        total_refunded_amount=Sum('amount', filter=Q(status='COMPLETED')),
+    )
+    refunds_count = refund_summary['refunds_count'] or 0
+    pending_refunds_count = refund_summary['pending_refunds_count'] or 0
+    total_refunded_amount = refund_summary['total_refunded_amount'] or ZERO_AMOUNT
+
+    # Payment status & method distribution
+    payment_status_rows = list(
+        order_queryset.order_by()
+        .values('payment_status')
+        .annotate(count=Count('pk'), total_value=Sum('total_amount'))
+    )
+    payment_status_map = {row['payment_status']: row for row in payment_status_rows}
+    payment_status_distribution = [
+        {
+            'status': st,
+            'label': PAYMENT_STATUS_LABELS[st],
+            'count': payment_status_map.get(st, {}).get('count', 0),
+            'amount': _money(payment_status_map.get(st, {}).get('total_value')),
+        }
+        for st, _lbl in Order.PAYMENT_STATUS_CHOICES
+    ]
+
+    payment_method_rows = list(
+        order_queryset.order_by()
+        .values('payment_method')
+        .annotate(count=Count('pk'), total_value=Sum('total_amount'))
+    )
+    payment_method_distribution = []
+    for row in payment_method_rows:
+        method = row['payment_method'] or 'COD'
+        payment_method_distribution.append({
+            'method': method,
+            'label': PAYMENT_METHOD_LABELS.get(method, method),
+            'count': row['count'],
+            'amount': _money(row['total_value']),
+        })
+    payment_method_distribution.sort(key=lambda x: (-x['count'], x['method']))
+
     order_trends = []
     order_value_trends = []
+    revenue_trends = []
     customer_trends = []
 
     if trend_start is not None:
@@ -261,6 +327,10 @@ def build_dashboard_analytics(*, start_date, end_date, request):
                     'total_amount',
                     filter=Q(status='CANCELLED'),
                 ),
+                paid_order_revenue=Sum(
+                    'total_amount',
+                    filter=Q(payment_status='PAID'),
+                ),
             )
             .order_by('period')
         )
@@ -268,6 +338,35 @@ def build_dashboard_analytics(*, start_date, end_date, request):
             _period_key(item['period'], granularity): item
             for item in order_rows
         }
+
+        revenue_by_period = {}
+        if has_payment_tx:
+            trend_payments = _apply_dates(
+                PaymentTransaction.objects.filter(
+                    status__in=['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED']
+                ),
+                'created_at',
+                trend_start,
+                trend_end,
+            )
+            payment_rows = (
+                _trend_queryset(trend_payments, 'created_at', granularity)
+                .values('period')
+                .annotate(
+                    revenue=Sum(
+                        ExpressionWrapper(
+                            F('amount') - F('refunded_amount'),
+                            output_field=MONEY_OUTPUT_FIELD,
+                        )
+                    )
+                )
+                .order_by('period')
+            )
+            revenue_by_period = {
+                _period_key(item['period'], granularity): max(ZERO_AMOUNT, item['revenue'] or ZERO_AMOUNT)
+                for item in payment_rows
+            }
+
         for label in labels:
             item = order_by_period.get(label, {})
             order_trends.append({
@@ -282,6 +381,15 @@ def build_dashboard_analytics(*, start_date, end_date, request):
                 'gross_order_value': _money(item.get('gross_order_value')),
                 'non_cancelled_order_value': _money(item.get('non_cancelled_order_value')),
                 'cancelled_order_value': _money(item.get('cancelled_order_value')),
+            })
+            rev_val = (
+                revenue_by_period.get(label, ZERO_AMOUNT)
+                if has_payment_tx
+                else (item.get('paid_order_revenue') or ZERO_AMOUNT)
+            )
+            revenue_trends.append({
+                'period': label,
+                'revenue': _money(rev_val),
             })
 
         customer_queryset = _apply_dates(
@@ -487,6 +595,10 @@ def build_dashboard_analytics(*, start_date, end_date, request):
         'cancelled_order_value': _money(cancelled_order_value),
         'delivered_order_value': _money(delivered_order_value),
         'average_non_cancelled_order_value': _money(average_order_value),
+        'verified_revenue': _money(verified_revenue),
+        'total_refunded_amount': _money(total_refunded_amount),
+        'refunds_count': refunds_count,
+        'pending_refunds_count': pending_refunds_count,
         'registered_customers': customer_summary['registered_customers'],
         'active_customers': customer_summary['active_customers'],
         'new_customers': period_customer_count,
@@ -504,8 +616,11 @@ def build_dashboard_analytics(*, start_date, end_date, request):
     return {
         'summary': summary,
         'order_status_distribution': status_distribution,
+        'payment_status_distribution': payment_status_distribution,
+        'payment_method_distribution': payment_method_distribution,
         'order_trends': order_trends,
         'order_value_trends': order_value_trends,
+        'revenue_trends': revenue_trends,
         'customer_registration_trends': customer_trends,
         'best_selling_products': best_selling_products,
         'category_performance': category_performance,
@@ -538,6 +653,7 @@ def build_dashboard_analytics(*, start_date, end_date, request):
             'average_order_value_definition': (
                 'Non-cancelled stored order totals divided by non-cancelled order count'
             ),
-            'payment_data_available': False,
+            'payment_data_available': True,
+            'revenue_source': 'payment_transactions' if has_payment_tx else 'paid_orders',
         },
     }

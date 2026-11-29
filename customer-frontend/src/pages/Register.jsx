@@ -11,10 +11,11 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import RecaptchaWidget, { requireRecaptchaToken } from '../components/RecaptchaWidget';
 import { isValidEmail, isValidPhone } from '../utils/customerValidation';
 import { getSafeInternalRedirect } from '../utils/safeRedirect';
 
-const validateRegistration = (values, confirmPassword) => {
+const validateRegistration = (values, confirmPassword, captchaToken) => {
   const errors = {};
   const fullName = values.fullName.trim();
   const email = values.email.trim();
@@ -45,6 +46,10 @@ const validateRegistration = (values, confirmPassword) => {
   } else if (values.password !== confirmPassword) {
     errors.confirmPassword = 'Passwords do not match.';
   }
+
+  const captchaError = requireRecaptchaToken(captchaToken);
+  if (captchaError) errors.captcha = captchaError;
+
   return errors;
 };
 
@@ -63,6 +68,8 @@ export default function Register() {
     password: '',
   });
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [captchaToken, setCaptchaToken] = useState('');
+  const [captchaReset, setCaptchaReset] = useState(0);
   const [selectedInterests, setSelectedInterests] = useState([
     'Cinema Classics',
     'Colonial Architecture',
@@ -108,7 +115,7 @@ export default function Register() {
     }
   };
 
-  const validationErrors = validateRegistration(formData, confirmPassword);
+  const validationErrors = validateRegistration(formData, confirmPassword, captchaToken);
   const visibleError = (field) => (
     (attempted || touched[field]) ? (validationErrors[field] || serverFieldErrors[field] || '') : ''
   );
@@ -133,7 +140,7 @@ export default function Register() {
       email: formData.email.trim(),
       phone: formData.phone.trim(),
     };
-    const validation = validateRegistration(values, confirmPassword);
+    const validation = validateRegistration(values, confirmPassword, captchaToken);
     if (Object.keys(validation).length) return;
 
     setFormData(values);
@@ -148,6 +155,8 @@ export default function Register() {
     if (result.success) {
       navigate(redirectTarget, { replace: true });
     } else {
+      setCaptchaReset((value) => value + 1);
+      setCaptchaToken('');
       setServerFieldErrors(result.fieldErrors || {});
       setError(result.error || 'Registration failed. Please try again.');
     }
@@ -337,6 +346,11 @@ export default function Register() {
               </div>
               <p>• 48-Hour Priority Window on Numbered Limited Editions</p>
               <p>• Digital Certificate of Provenance stored permanently in your Dossier</p>
+            </div>
+
+            <div>
+              <RecaptchaWidget onChange={setCaptchaToken} resetSignal={captchaReset} />
+              {fieldError('captcha')}
             </div>
 
             <button

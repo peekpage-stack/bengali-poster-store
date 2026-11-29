@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle, MailCheck } from 'lucide-react';
+import RecaptchaWidget, { requireRecaptchaToken } from '../components/RecaptchaWidget';
 import { authApi } from '../services/api';
 import { isValidEmail } from '../utils/customerValidation';
 
@@ -13,13 +14,21 @@ const validateEmail = (value) => {
 
 export default function ForgotPassword() {
   const [email, setEmail] = useState('');
-  const [touched, setTouched] = useState(false);
+  const [captchaToken, setCaptchaToken] = useState('');
+  const [captchaReset, setCaptchaReset] = useState(0);
+  const [touched, setTouched] = useState({});
   const [attempted, setAttempted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [sent, setSent] = useState(false);
   const [error, setError] = useState('');
 
-  const fieldError = (attempted || touched) ? validateEmail(email) : '';
+  const validationErrors = {
+    email: validateEmail(email),
+    captcha: requireRecaptchaToken(captchaToken),
+  };
+  const visibleError = (field) => (
+    (attempted || touched[field]) ? validationErrors[field] : ''
+  );
 
   const handleSubmit = async (event) => {
     event.preventDefault();
@@ -28,8 +37,11 @@ export default function ForgotPassword() {
     setError('');
 
     const normalizedEmail = email.trim();
-    const validationError = validateEmail(normalizedEmail);
-    if (validationError) return;
+    const errors = {
+      email: validateEmail(normalizedEmail),
+      captcha: requireRecaptchaToken(captchaToken),
+    };
+    if (Object.values(errors).some(Boolean)) return;
 
     setEmail(normalizedEmail);
     setIsSubmitting(true);
@@ -37,6 +49,8 @@ export default function ForgotPassword() {
       await authApi.requestPasswordReset(normalizedEmail);
       setSent(true);
     } catch (requestError) {
+      setCaptchaReset((value) => value + 1);
+      setCaptchaToken('');
       if (requestError.response?.status === 429) {
         setError('Too many requests. Please wait a while before trying again.');
       } else if (requestError.response?.status === 400) {
@@ -107,15 +121,21 @@ export default function ForgotPassword() {
                   setError('');
                 }}
                 onBlur={() => {
-                  setTouched(true);
+                  setTouched((previous) => ({ ...previous, email: true }));
                   setEmail((value) => value.trim());
                 }}
-                aria-invalid={Boolean(fieldError)}
-                aria-describedby={fieldError ? 'forgot-email-error' : undefined}
-                className={`w-full bg-surface-container-low text-on-surface text-xs font-body px-3.5 py-3 rounded-xl border outline-none focus:border-primary focus:bg-surface transition-colors ${fieldError ? 'border-error' : 'border-surface-container'}`}
+                aria-invalid={Boolean(visibleError('email'))}
+                aria-describedby={visibleError('email') ? 'forgot-email-error' : undefined}
+                className={`w-full bg-surface-container-low text-on-surface text-xs font-body px-3.5 py-3 rounded-xl border outline-none focus:border-primary focus:bg-surface transition-colors ${visibleError('email') ? 'border-error' : 'border-surface-container'}`}
               />
-              {fieldError && (
-                <p id="forgot-email-error" className="mt-1 text-[11px] text-error" role="alert">{fieldError}</p>
+              {visibleError('email') && (
+                <p id="forgot-email-error" className="mt-1 text-[11px] text-error" role="alert">{visibleError('email')}</p>
+              )}
+            </div>
+            <div>
+              <RecaptchaWidget onChange={setCaptchaToken} resetSignal={captchaReset} />
+              {visibleError('captcha') && (
+                <p className="mt-1 text-[11px] text-error" role="alert">{visibleError('captcha')}</p>
               )}
             </div>
             <button

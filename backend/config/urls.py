@@ -42,6 +42,44 @@ urlpatterns = [
 
     # Admin Panel Authentication endpoints (MongoDB login and logs)
     path('api/admin-portal/', include('apps.admin_auth.urls')),
+
+    # Admin Portal - Categories, Collections
+    path('api/admin-portal/categories/', include('apps.products.category_urls')),
+    path('api/admin-portal/collections/', include('apps.products.collection_urls')),
+
+    # Admin Portal - Inventory Management
+    path('api/admin-portal/inventory/', include('apps.inventory.urls')),
+
+    # Admin Portal - Payments and Refunds
+    path('api/admin-portal/payments/', include('apps.payments.urls')),
+    path('api/admin-portal/refunds/', include('apps.payments.urls')),
+
+    # Admin Portal - Promotions (Coupons)
+    path('api/admin-portal/coupons/', include('apps.promotions.urls')),
+
+    # Admin Portal - Notifications
+    path('api/admin-portal/notifications/', include('apps.notifications.urls')),
+
+    # Admin Portal - Undo Actions
+    path('api/admin-portal/undo/', include('apps.undo.urls')),
+
+    # Admin Portal - Customers
+    path('api/admin-portal/customers/', include('apps.accounts.admin_urls')),
+
+    # Admin Portal - Admin Users (MongoDB)
+    path('api/admin-portal/admin-users/', include('apps.admin_auth.admin_user_urls')),
+
+    # Admin Portal - Site Content
+    path('api/admin-portal/site-content/', include('apps.site_content.urls')),
+
+    # Admin Portal - Orders Management
+    path('api/admin-portal/orders/', include('apps.orders.admin_urls')),
+
+    # Admin Portal - Reports & Analytics
+    path('api/admin-portal/reports/', include('apps.orders.report_urls')),
+
+    # Public Site Content (no auth required)
+    path('api/site-content/', include('apps.site_content.urls')),
 ]
 
 # When in DEBUG mode, allow Django to serve media files directly for local development

@@ -52,23 +52,107 @@ export function adaptAdminOrder(order) {
     items: itemCount,
     details,
     total: Number(order.total_amount),
-    trackingNumber: order.tracking_number,
+    courierName: order.courier_name || '',
+    trackingNumber: order.tracking_number || '',
+    awbNumber: order.awb_number || order.tracking_number || '',
+    trackingUrl: order.tracking_url || '',
+    dispatchDate: order.dispatch_date || '',
+    deliveryNotes: order.delivery_notes || '',
+    phone: order.phone || '',
+    paymentStatus: order.payment_status || 'PENDING',
+    paymentStatusDisplay: order.payment_status_display || order.payment_status || 'Pending',
+    paymentMethod: order.payment_method || 'COD',
   };
 }
 
 export const adminOrdersApi = {
   async getAll(params = {}) {
-    const response = await api.get('/orders/admin/orders/', { params });
+    const response = await api.get('/admin-portal/orders/', { params });
     return response.data;
   },
 
   async getById(id) {
-    const response = await api.get(`/orders/admin/orders/${id}/`);
+    const response = await api.get(`/admin-portal/orders/${id}/`);
     return response.data;
   },
 
   async updateDelivery(id, payload) {
-    const response = await api.patch(`/orders/admin/orders/${id}/delivery/`, payload);
+    const response = await api.patch(`/admin-portal/orders/${id}/update/`, payload);
+    return response.data;
+  },
+
+  async updateCourier(id, payload) {
+    const response = await api.patch(`/admin-portal/orders/${id}/courier/`, payload);
+    return response.data;
+  },
+
+  async updateStatus(id, payload) {
+    const response = await api.patch(`/admin-portal/orders/${id}/status/`, payload);
+    return response.data;
+  },
+
+  async notifyCustomer(id, payload = {}) {
+    const response = await api.post(`/admin-portal/orders/${id}/notify-customer/`, payload);
+    return response.data;
+  },
+
+  async getOrderHistory(id) {
+    const response = await api.get(`/admin-portal/orders/${id}/history/`);
+    return response.data;
+  },
+
+  async cancelOrder(id, reason) {
+    const response = await api.post(`/admin-portal/orders/${id}/cancel/`, {
+      cancellation_reason: reason,
+    });
+    return response.data;
+  },
+
+  async getInvoiceData(id) {
+    const response = await api.get(`/admin-portal/orders/${id}/invoice/`);
+    return response.data;
+  },
+
+  openInvoicePrint(id) {
+    const token = localStorage.getItem('admin_token');
+    window.open(`/api/admin-portal/orders/${id}/invoice/?type=html`, '_blank');
+  },
+
+  async getPackingSlipData(id) {
+    const response = await api.get(`/admin-portal/orders/${id}/packing-slip/`);
+    return response.data;
+  },
+
+  openPackingSlipPrint(id) {
+    window.open(`/api/admin-portal/orders/${id}/packing-slip/?type=html`, '_blank');
+  },
+
+  async downloadOrdersCsv(params = {}) {
+    const response = await api.get('/admin-portal/orders/export.csv', {
+      params,
+      responseType: 'blob',
+    });
+    const blob = new Blob([response.data], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.setAttribute('download', `orders_export_${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  },
+
+  async getReturnRequests(params = {}) {
+    const response = await api.get('/admin-portal/orders/returns/', { params });
+    return response.data;
+  },
+
+  async reviewReturnRequest(returnId, payload) {
+    const response = await api.patch(`/admin-portal/orders/returns/${returnId}/`, payload);
+    return response.data;
+  },
+
+  async createReturnRequest(orderId, payload) {
+    const response = await api.post(`/admin-portal/orders/${orderId}/returns/`, payload);
     return response.data;
   },
 };

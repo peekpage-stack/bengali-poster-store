@@ -1,14 +1,16 @@
 """
 Customer Account Serializers
 ----------------------------
-Handles payload validation, CAPTCHA verification, duplicate checking,
+Handles payload validation, duplicate checking,
 and JSON transformation for customer registration, login, and profile endpoints[cite: 1].
 """
 
 from rest_framework import serializers
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
-from .models import User
+from django.utils import timezone
+
+from .models import User, CustomerBanHistory
 
 
 class PasswordResetRequestSerializer(serializers.Serializer):
@@ -127,3 +129,180 @@ class CustomerProfileSerializer(serializers.ModelSerializer):
         model = User
         fields = ['id', 'full_name', 'email', 'phone', 'created_at']
         read_only_fields = ['id', 'created_at']
+
+
+class AdminCustomerListSerializer(serializers.ModelSerializer):
+    """
+    Serializes customer summary data for the admin management list.
+    """
+    total_orders = serializers.SerializerMethodField()
+    total_spent = serializers.SerializerMethodField()
+    last_order_date = serializers.SerializerMethodField()
+    account_status = serializers.CharField(read_only=True)
+    is_banned = serializers.BooleanField(read_only=True)
+    active_ban = serializers.SerializerMethodField()
+
+    class Meta:
+        model = User
+        fields = [
+            'id',
+            'full_name',
+            'email',
+            'phone',
+            'is_active',
+            'is_deleted',
+            'is_banned',
+            'account_status',
+            'active_ban',
+            'total_orders',
+            'total_spent',
+            'last_order_date',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = fields
+
+    def get_total_orders(self, obj):
+        return obj.orders.count()
+
+    def get_total_spent(self, obj):
+        from django.db.models import Sum
+        val = obj.orders.exclude(status='CANCELLED').aggregate(sum=Sum('total_amount'))['sum']
+        return float(val) if val is not None else 0.0
+
+    def get_last_order_date(self, obj):
+        last_order = obj.orders.order_by('-created_at').first()
+        return last_order.created_at if last_order else None
+
+    def get_active_ban(self, obj):
+        ban = obj.get_active_ban()
+        if not ban:
+            return None
+        return {
+            'id': ban.id,
+            'ban_type': ban.ban_type,
+            'reason': ban.reason,
+            'banned_by': ban.banned_by,
+            'banned_at': ban.banned_at,
+            'expires_at': ban.expires_at,
+        }
+
+
+class AdminCustomerDetailSerializer(AdminCustomerListSerializer):
+    """
+    Serializes full customer details including address history, order history,
+    internal admin notes, and ban history.
+    """
+    ban_history = serializers.SerializerMethodField()
+    shipping_addresses = serializers.SerializerMethodField()
+    recent_orders = serializers.SerializerMethodField()
+    cancelled_orders_count = serializers.SerializerMethodField()
+    delivered_orders_count = serializers.SerializerMethodField()
+
+    class Meta(AdminCustomerListSerializer.Meta):
+        fields = [
+            *AdminCustomerListSerializer.Meta.fields,
+            'admin_notes',
+            'deleted_at',
+            'cancelled_orders_count',
+            'delivered_orders_count',
+            'shipping_addresses',
+            'recent_orders',
+            'ban_history',
+        ]
+        read_only_fields = [f for f in fields if f not in ('full_name', 'email', 'phone', 'is_active', 'admin_notes')]
+
+    def get_ban_history(self, obj):
+        bans = obj.ban_history.all().order_by('-banned_at')
+        return CustomerBanHistorySerializer(bans, many=True).data
+
+    def get_shipping_addresses(self, obj):
+        """Extracts unique delivery addresses used across customer's order history."""
+        seen = set()
+        addresses = []
+        for order in obj.orders.order_by('-created_at'):
+            key = (order.full_name, order.phone, order.address.strip().lower(), order.city.strip().lower(), order.pincode.strip())
+            if key not in seen:
+                seen.add(key)
+                addresses.append({
+                    'recipient_name': order.full_name,
+                    'phone': order.phone,
+                    'address': order.address,
+                    'city': order.city,
+                    'pincode': order.pincode,
+                    'last_used_at': order.created_at,
+                })
+        return addresses
+
+    def get_recent_orders(self, obj):
+        orders = obj.orders.order_by('-created_at')[:10]
+        return [
+            {
+                'id': o.id,
+                'total_amount': float(o.total_amount),
+                'status': o.status,
+                'status_display': o.get_status_display(),
+                'items_count': sum(item.quantity for item in o.items.all()),
+                'created_at': o.created_at,
+            }
+            for o in orders
+        ]
+
+    def get_cancelled_orders_count(self, obj):
+        return obj.orders.filter(status='CANCELLED').count()
+
+    def get_delivered_orders_count(self, obj):
+        return obj.orders.filter(status='DELIVERED').count()
+
+
+class CustomerBanHistorySerializer(serializers.ModelSerializer):
+    """
+    Serializes customer ban history entries.
+    """
+    is_active = serializers.SerializerMethodField()
+    ban_type_display = serializers.CharField(source='get_ban_type_display', read_only=True)
+
+    class Meta:
+        model = CustomerBanHistory
+        fields = [
+            'id',
+            'user',
+            'ban_type',
+            'ban_type_display',
+            'reason',
+            'banned_by',
+            'banned_at',
+            'expires_at',
+            'unbanned_at',
+            'unbanned_by',
+            'is_active',
+            'created_at',
+        ]
+        read_only_fields = fields
+
+    def get_is_active(self, obj):
+        """Return True if ban is currently active."""
+        if obj.unbanned_at:
+            return False
+        if obj.ban_type == 'TEMPORARY' and obj.expires_at and obj.expires_at <= timezone.now():
+            return False
+        return True
+
+
+class CustomerBanSerializer(serializers.Serializer):
+    """
+    Serializer for banning customers with predefined or custom durations.
+    """
+    reason = serializers.CharField(required=True, max_length=1000)
+    ban_type = serializers.ChoiceField(choices=['TEMPORARY', 'PERMANENT'])
+    duration_hours = serializers.IntegerField(required=False, default=24, min_value=1)
+    expires_at = serializers.DateTimeField(required=False, allow_null=True)
+    email = serializers.EmailField(required=False, help_text="Customer email to ban")
+    user_id = serializers.IntegerField(required=False, help_text="Customer user ID")
+
+    def validate(self, attrs):
+        if 'email' not in (attrs or {}) and 'user_id' not in (attrs or {}):
+            raise serializers.ValidationError('Either email or user_id must be provided.')
+        if not attrs.get('reason', '').strip():
+            raise serializers.ValidationError({'reason': 'A ban reason is required.'})
+        return attrs

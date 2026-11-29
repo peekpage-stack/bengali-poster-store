@@ -24,6 +24,7 @@ from rest_framework.permissions import AllowAny
 
 from .mongo import get_admin_collection, get_admin_logs_collection
 from .permissions import ADMIN_ACCESS_COOKIE_NAME, IsMongoDBAdminAuthenticated
+from .roles import get_admin_role_id, get_role
 from apps.accounts.throttles import (
     AdminLoginIPThrottle,
     AdminLoginSustainedThrottle,
@@ -99,7 +100,7 @@ class AdminLoginView(APIView):
         password_hash = admin.get('password') if admin else None
         if (
             not admin
-            or admin.get('role', 'admin') != 'admin'
+            or admin.get('role', 'admin') not in ('admin', 'superadmin')
             or admin.get('is_active') is False
             or admin.get('active') is False
             or not isinstance(password_hash, str)
@@ -148,7 +149,10 @@ class AdminLoginView(APIView):
             'message': 'Admin login successful',
             'admin': {
                 'username': admin['username'],
-                'role': admin.get('role', 'admin')
+                'role': admin.get('role', 'admin'),
+                'admin_role': get_admin_role_id(admin),
+                'role_name': get_role(get_admin_role_id(admin))['name'],
+                'permissions': get_role(get_admin_role_id(admin))['permissions'],
             }
         }, status=status.HTTP_200_OK)
         return _set_admin_access_cookie(response, token)
@@ -167,7 +171,12 @@ class AdminVerifyTokenView(APIView):
         return Response({
             'valid': True,
             'username': request.admin_user.get('username'),
-            'role': request.admin_user.get('role', 'admin')
+            'role': request.admin_user.get('role', 'admin'),
+            'admin_role': get_admin_role_id(request.admin_user),
+            'role_name': request.admin_role['name'],
+            'permissions': request.admin_role['permissions'],
+            'full_name': request.admin_user.get('full_name', ''),
+            'email': request.admin_user.get('email', ''),
         }, status=status.HTTP_200_OK)
 
 
@@ -178,7 +187,7 @@ class AdminLogoutView(APIView):
     def post(self, request):
         admin = request.admin_user
         result = get_admin_collection().update_one(
-            {'_id': admin['_id'], 'role': 'admin'},
+            {'_id': admin['_id'], 'role': {'$in': ['admin', 'superadmin']}},
             {'$inc': {'token_version': 1}},
         )
         if result.modified_count != 1:

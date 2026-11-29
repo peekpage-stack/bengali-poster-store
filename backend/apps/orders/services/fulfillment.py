@@ -1,3 +1,5 @@
+import uuid
+
 from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
@@ -7,19 +9,29 @@ from apps.orders.models import Order, OrderItem, OrderStatusHistory
 
 
 ALLOWED_STATUS_TRANSITIONS = {
-    'PENDING': {'PROCESSING', 'CANCELLED'},
-    'PROCESSING': {'SHIPPED', 'CANCELLED'},
-    'SHIPPED': {'OUT_FOR_DELIVERY'},
-    'OUT_FOR_DELIVERY': {'DELIVERED'},
-    'DELIVERED': set(),
-    'CANCELLED': set(),
+    'PENDING': {'CONFIRMED', 'PROCESSING', 'CANCELLED'},
+    'CONFIRMED': {'PROCESSING', 'CANCELLED'},
+    'PROCESSING': {'PACKED', 'SHIPPED', 'CANCELLED'},
+    'PACKED': {'SHIPPED', 'CANCELLED'},
+    'SHIPPED': {'OUT_FOR_DELIVERY', 'DELIVERED', 'FAILED_DELIVERY', 'RETURNED'},
+    'OUT_FOR_DELIVERY': {'DELIVERED', 'FAILED_DELIVERY', 'RETURNED'},
+    'DELIVERED': {'RETURNED'},
+    'FAILED_DELIVERY': {'OUT_FOR_DELIVERY', 'RETURNED', 'CANCELLED'},
+    'RETURNED': {'REFUNDED'},
+    'CANCELLED': {'REFUNDED'},
+    'REFUNDED': set(),
 }
-CANCELLABLE_STATUSES = {'PENDING', 'PROCESSING'}
+CANCELLABLE_STATUSES = {'PENDING', 'CONFIRMED', 'PROCESSING', 'PACKED'}
 DELIVERY_FIELDS = (
     'courier_name',
     'tracking_number',
+    'tracking_url',
+    'dispatch_date',
     'delivery_notes',
     'internal_notes',
+    'payment_status',
+    'payment_method',
+    'billing_address',
 )
 
 
@@ -45,8 +57,39 @@ def allowed_next_statuses(current_status):
     return sorted(ALLOWED_STATUS_TRANSITIONS.get(current_status, set()))
 
 
+UNDO_WINDOW_SECONDS = 5
+
+
+def _build_undo_action_for_cancel(order, actor_username, actor_id, pre_cancel_snapshot):
+    """
+    Creates and persists an UndoAction record for an order cancellation.
+    Returns the action_id so the caller can surface it to the admin UI.
+    pre_cancel_snapshot must reflect the Order's state *before* cancellation
+    fields were applied so the undo restorer can correctly revert.
+    """
+    from apps.undo.models import UndoAction
+
+    action_id = f"order-cancel-{order.pk}-{uuid.uuid4().hex[:8]}"
+    UndoAction.objects.create(
+        action_id=action_id,
+        action_type='ORDER_CANCEL',
+        admin_username=actor_username,
+        admin_id=str(actor_id or ''),
+        affected_record_id=str(order.pk),
+        affected_record_type='Order',
+        previous_state=pre_cancel_snapshot,
+        restoration_data={
+            'status': 'CANCELLED',
+            'cancellation_reason': order.cancellation_reason,
+            'cancelled_at': order.cancelled_at.isoformat() if order.cancelled_at else None,
+        },
+        expiry_at=timezone.now() + timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
+    )
+    return action_id
+
+
 @transaction.atomic
-def update_order_fulfillment(order_id, actor_username, values):
+def update_order_fulfillment(order_id, actor_username, values, actor_id=''):
     try:
         order = Order.objects.select_for_update().get(pk=order_id)
     except Order.DoesNotExist:
@@ -105,7 +148,7 @@ def update_order_fulfillment(order_id, actor_username, values):
     if status_changed and requested_status == 'CANCELLED':
         if previous_status not in CANCELLABLE_STATUSES:
             raise FulfillmentError(
-                'Only pending or processing orders can be cancelled.',
+                'Only pending, confirmed, processing, or packed orders can be cancelled.',
                 code='cancellation_not_allowed',
                 status_code=409,
                 current_order=order,
@@ -136,6 +179,19 @@ def update_order_fulfillment(order_id, actor_username, values):
         changed_fields.append('status')
 
     cancelled = status_changed and requested_status == 'CANCELLED'
+
+    # Snapshot the pre-cancellation state for the undo window *before* we mutate
+    # cancellation_reason / cancelled_at so the restoration payload is accurate.
+    pre_cancel_snapshot = None
+    if cancelled:
+        pre_cancel_snapshot = {
+            'status': previous_status,
+            'cancellation_reason': '',
+            'cancelled_at': None,
+            'inventory_restored': False,
+            'inventory': [],
+        }
+
     if cancelled:
         quantities = list(
             OrderItem.objects.filter(order=order)
@@ -165,10 +221,27 @@ def update_order_fulfillment(order_id, actor_username, values):
                 current_order=order,
             )
 
+        from apps.inventory.models import StockMovement
+
         for item in quantities:
             poster = poster_map[item['poster_id']]
+            if pre_cancel_snapshot is not None:
+                pre_cancel_snapshot['inventory'].append({
+                    'poster_id': poster.pk,
+                    'before_cancel': poster.stock,
+                    'after_cancel': poster.stock + item['quantity'],
+                })
             poster.stock += item['quantity']
             poster.save(update_fields=['stock', 'updated_at'])
+            StockMovement.objects.create(
+                poster=poster,
+                movement_type='RETURN',
+                quantity_change=item['quantity'],
+                running_balance=poster.stock,
+                reason=f"Order #{order.pk} cancellation: {values.get('cancellation_reason', '')[:200]}",
+                admin=actor_username,
+                order=order,
+            )
 
         order.cancellation_reason = values['cancellation_reason']
         order.cancelled_at = timezone.now()
@@ -182,9 +255,17 @@ def update_order_fulfillment(order_id, actor_username, values):
             'status_changed': False,
             'changed_fields': [],
             'cancelled': False,
+            'undo_action_id': None,
         }
 
     order.save()
+
+    history_note = (
+        values.get('status_note')
+        or values.get('note')
+        or order.delivery_notes
+        or ''
+    )
 
     if status_changed:
         OrderStatusHistory.objects.create(
@@ -193,8 +274,48 @@ def update_order_fulfillment(order_id, actor_username, values):
             new_status=order.status,
             actor_type='ADMIN',
             changed_by=actor_username,
-            customer_visible_note=order.delivery_notes,
+            customer_visible_note=history_note,
         )
+    elif values.get('status_note') or values.get('note'):
+        # Admin added a specific note to the status history without changing status
+        OrderStatusHistory.objects.create(
+            order=order,
+            previous_status=order.status,
+            new_status=order.status,
+            actor_type='ADMIN',
+            changed_by=actor_username,
+            customer_visible_note=history_note,
+        )
+
+    undo_action_id = None
+    if cancelled and pre_cancel_snapshot is not None:
+        undo_action_id = _build_undo_action_for_cancel(order, actor_username, actor_id, pre_cancel_snapshot)
+
+    if status_changed:
+        try:
+            from apps.notifications.models import NotificationType
+            from apps.notifications.services import create_admin_notification
+
+            if order.status == 'CANCELLED':
+                create_admin_notification(
+                    NotificationType.ORDER_CANCELLED,
+                    f"Order #{order.pk} cancelled",
+                    f"Order #{order.pk} ({order.full_name}) was cancelled from {previous_status}. {history_note}".strip(),
+                    actor=actor_username,
+                    related_order=order,
+                    metadata={'previous_status': previous_status, 'new_status': 'CANCELLED'},
+                )
+            elif order.status == 'FAILED_DELIVERY':
+                create_admin_notification(
+                    NotificationType.FAILED_DELIVERY,
+                    f"Failed delivery for Order #{order.pk}",
+                    f"Delivery attempt failed for Order #{order.pk} ({order.full_name}). {history_note}".strip(),
+                    actor=actor_username,
+                    related_order=order,
+                    metadata={'previous_status': previous_status, 'new_status': 'FAILED_DELIVERY'},
+                )
+        except Exception:
+            pass
 
     return {
         'order': order,
@@ -202,4 +323,5 @@ def update_order_fulfillment(order_id, actor_username, values):
         'status_changed': status_changed,
         'changed_fields': changed_fields,
         'cancelled': cancelled,
+        'undo_action_id': undo_action_id,
     }

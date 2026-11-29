@@ -9,7 +9,7 @@ import re
 import unicodedata
 
 from rest_framework import serializers
-from .models import Order, OrderItem, OrderStatusHistory
+from .models import Order, OrderItem, OrderStatusHistory, ReturnRequest
 from .services.fulfillment import allowed_next_statuses
 
 
@@ -74,12 +74,47 @@ class AdminOrderStatusHistorySerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class ReturnRequestSerializer(serializers.ModelSerializer):
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    customer_email = serializers.EmailField(source='customer.email', read_only=True)
+    customer_name = serializers.CharField(source='customer.full_name', read_only=True)
+
+    class Meta:
+        model = ReturnRequest
+        fields = [
+            'id',
+            'order',
+            'customer',
+            'customer_name',
+            'customer_email',
+            'reason',
+            'status',
+            'status_display',
+            'admin_notes',
+            'refund_amount',
+            'reviewed_by',
+            'reviewed_at',
+            'requested_at',
+            'updated_at',
+        ]
+        read_only_fields = ['id', 'order', 'customer', 'customer_name', 'customer_email', 'requested_at', 'updated_at']
+
+
+class ReturnRequestReviewSerializer(serializers.Serializer):
+    status = serializers.ChoiceField(choices=ReturnRequest.STATUS_CHOICES, required=True)
+    admin_notes = serializers.CharField(required=False, allow_blank=True, default='')
+    refund_amount = serializers.DecimalField(max_digits=10, decimal_places=2, required=False)
+
+
 class AdminOrderListSerializer(serializers.ModelSerializer):
     items = AdminOrderItemSerializer(many=True, read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
+    payment_status_display = serializers.CharField(source='get_payment_status_display', read_only=True)
     customer_name = serializers.CharField(source='user.full_name', read_only=True)
     customer_email = serializers.EmailField(source='user.email', read_only=True)
     items_count = serializers.SerializerMethodField()
+    # awb_number is a UI-friendly alias for tracking_number
+    awb_number = serializers.CharField(source='tracking_number', read_only=True)
 
     class Meta:
         model = Order
@@ -94,8 +129,14 @@ class AdminOrderListSerializer(serializers.ModelSerializer):
             'total_amount',
             'status',
             'status_display',
+            'payment_status',
+            'payment_status_display',
+            'payment_method',
             'courier_name',
             'tracking_number',
+            'awb_number',
+            'tracking_url',
+            'dispatch_date',
             'items',
             'items_count',
             'created_at',
@@ -109,14 +150,18 @@ class AdminOrderListSerializer(serializers.ModelSerializer):
 
 class AdminOrderDetailSerializer(AdminOrderListSerializer):
     status_history = AdminOrderStatusHistorySerializer(many=True, read_only=True)
+    return_requests = ReturnRequestSerializer(many=True, read_only=True)
     allowed_next_statuses = serializers.SerializerMethodField()
+    pricing_breakdown = serializers.SerializerMethodField()
 
     class Meta(AdminOrderListSerializer.Meta):
         fields = [
             *AdminOrderListSerializer.Meta.fields,
             'address',
+            'billing_address',
             'shipping_charge',
             'discount_amount',
+            'tax_amount',
             'coupon_code',
             'delivery_notes',
             'internal_notes',
@@ -126,12 +171,23 @@ class AdminOrderDetailSerializer(AdminOrderListSerializer):
             'inventory_restored',
             'status_history',
             'allowed_next_statuses',
+            'return_requests',
+            'pricing_breakdown',
         ]
         read_only_fields = fields
 
     def get_allowed_next_statuses(self, obj):
         return allowed_next_statuses(obj.status)
 
+    def get_pricing_breakdown(self, obj):
+        items_subtotal = sum(float(item.price * item.quantity) for item in obj.items.all())
+        return {
+            'subtotal': round(items_subtotal, 2),
+            'discount_amount': float(obj.discount_amount),
+            'shipping_charge': float(obj.shipping_charge),
+            'tax_amount': float(obj.tax_amount),
+            'total_amount': float(obj.total_amount),
+        }
 
 class CustomerOrderStatusHistorySerializer(serializers.ModelSerializer):
     status = serializers.CharField(source='new_status', read_only=True)
@@ -289,14 +345,32 @@ class AdminOrderDeliveryUpdateSerializer(serializers.Serializer):
     expected_updated_at = serializers.DateTimeField(required=True)
     status = serializers.ChoiceField(choices=Order.STATUS_CHOICES, required=False)
     courier_name = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    # tracking_number is the canonical DB field; awb_number is accepted as a UI alias
     tracking_number = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    awb_number = serializers.CharField(max_length=100, required=False, allow_blank=True,
+                                       help_text='Alias for tracking_number (AWB). Merged into tracking_number on save.')
+    tracking_url = serializers.URLField(max_length=500, required=False, allow_blank=True)
     delivery_notes = serializers.CharField(max_length=1000, required=False, allow_blank=True)
     internal_notes = serializers.CharField(max_length=5000, required=False, allow_blank=True)
     cancellation_reason = serializers.CharField(max_length=1000, required=False, allow_blank=True)
+    payment_status = serializers.ChoiceField(choices=Order.PAYMENT_STATUS_CHOICES, required=False)
+    payment_method = serializers.CharField(max_length=30, required=False, allow_blank=True)
+    billing_address = serializers.CharField(required=False, allow_blank=True)
+    dispatch_date = serializers.DateField(required=False, allow_null=True)
+    status_note = serializers.CharField(max_length=1000, required=False, allow_blank=True)
+    notify_customer = serializers.BooleanField(required=False, default=False)
+
+    # Fields accepted by this serializer (kept in sync with the allowed-field check below)
+    _KNOWN_FIELDS = {
+        'expected_updated_at', 'status', 'courier_name', 'tracking_number',
+        'awb_number', 'tracking_url', 'dispatch_date', 'delivery_notes',
+        'internal_notes', 'cancellation_reason', 'payment_status',
+        'payment_method', 'billing_address', 'status_note', 'notify_customer',
+    }
 
     def to_internal_value(self, data):
         if hasattr(data, 'keys'):
-            unknown_fields = set(data.keys()) - set(self.fields.keys())
+            unknown_fields = set(data.keys()) - self._KNOWN_FIELDS
             if unknown_fields:
                 raise serializers.ValidationError({
                     field: 'This field cannot be changed through order fulfilment.'
@@ -305,6 +379,11 @@ class AdminOrderDeliveryUpdateSerializer(serializers.Serializer):
         return super().to_internal_value(data)
 
     def validate(self, attrs):
+        # Merge awb_number into tracking_number (awb_number wins if both supplied)
+        if 'awb_number' in attrs:
+            attrs.setdefault('tracking_number', attrs.pop('awb_number'))
+        attrs.pop('awb_number', None)
+
         if attrs.get('status') == 'CANCELLED':
             reason = attrs.get('cancellation_reason', '').strip()
             if not reason:
@@ -317,7 +396,7 @@ class AdminOrderDeliveryUpdateSerializer(serializers.Serializer):
                 'cancellation_reason': 'A cancellation reason is only accepted when cancelling an order.'
             })
 
-        for field in ('courier_name', 'tracking_number', 'delivery_notes', 'internal_notes'):
+        for field in ('courier_name', 'tracking_number', 'tracking_url', 'delivery_notes', 'internal_notes'):
             if field in attrs:
                 attrs[field] = attrs[field].strip()
         return attrs
@@ -329,6 +408,12 @@ class AdminOrderDeliveryUpdateSerializer(serializers.Serializer):
         return value
 
     def validate_tracking_number(self, value):
+        value = value.strip()
+        if any(unicodedata.category(character) == 'Cc' for character in value):
+            raise serializers.ValidationError('Control characters are not allowed.')
+        return value
+
+    def validate_awb_number(self, value):
         value = value.strip()
         if any(unicodedata.category(character) == 'Cc' for character in value):
             raise serializers.ValidationError('Control characters are not allowed.')

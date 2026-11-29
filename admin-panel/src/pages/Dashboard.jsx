@@ -1,5 +1,12 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Package, RefreshCw, ShoppingBag, Users } from 'lucide-react';
+import {
+  AlertTriangle,
+  IndianRupee,
+  Package,
+  RefreshCw,
+  ShoppingBag,
+  TrendingUp,
+} from 'lucide-react';
 import { Link } from 'react-router-dom';
 import DashboardTrendChart from '../components/DashboardTrendChart.jsx';
 import { StatusBadge } from '../components/OrderRow.jsx';
@@ -19,11 +26,32 @@ const DATE_PRESETS = [
 
 const STATUS_BAR_STYLES = {
   PENDING: 'bg-gold',
+  CONFIRMED: 'bg-amber-500',
   PROCESSING: 'bg-terracotta',
+  PACKED: 'bg-orange-500',
   SHIPPED: 'bg-sky-500',
   OUT_FOR_DELIVERY: 'bg-purple-500',
   DELIVERED: 'bg-emerald-500',
   CANCELLED: 'bg-red-500',
+  FAILED_DELIVERY: 'bg-rose-600',
+  RETURNED: 'bg-stone-500',
+  REFUNDED: 'bg-slate-600',
+};
+
+const PAYMENT_STATUS_BAR_STYLES = {
+  PAID: 'bg-emerald-500',
+  PENDING: 'bg-gold',
+  FAILED: 'bg-red-500',
+  REFUNDED: 'bg-slate-500',
+  PARTIALLY_REFUNDED: 'bg-amber-500',
+};
+
+const PAYMENT_METHOD_BAR_STYLES = {
+  UPI: 'bg-terracotta',
+  COD: 'bg-gold',
+  CREDIT_CARD: 'bg-sky-500',
+  DEBIT_CARD: 'bg-indigo-500',
+  NET_BANKING: 'bg-emerald-600',
 };
 
 const countFormat = new Intl.NumberFormat('en-IN');
@@ -104,13 +132,33 @@ function formatActivityDate(value) {
 function describeActivity(activity) {
   const orderId = activity.order_id ? ` #${activity.order_id}` : '';
   const poster = activity.poster_title ? ` “${activity.poster_title}”` : '';
+  const couponCode = activity.coupon_code ? ` (${activity.coupon_code})` : '';
+  const categoryName = activity.category_name ? ` “${activity.category_name}”` : '';
+  const collectionName = activity.collection_name ? ` “${activity.collection_name}”` : '';
   const descriptions = {
     CREATE_POSTER: `Created poster${poster}`,
     UPDATE_POSTER: `Updated poster${poster}`,
     DELETE_POSTER: `Deleted poster${poster}`,
     ORDER_STATUS_UPDATED: `Updated fulfilment status for order${orderId}`,
     ORDER_DELIVERY_DETAILS_UPDATED: `Updated delivery details for order${orderId}`,
+    ORDER_COURIER_UPDATED: `Updated manual courier & AWB for order${orderId}`,
+    ORDER_CUSTOMER_NOTIFIED: `Sent shipping notification for order${orderId}`,
     ORDER_CANCELLED: `Cancelled order${orderId}`,
+    COUPON_CREATED: `Created coupon${couponCode}`,
+    COUPON_UPDATED: `Updated coupon${couponCode}`,
+    COUPON_DELETED: `Deleted coupon${couponCode}`,
+    COUPON_STATUS_TOGGLED: `Toggled coupon status${couponCode}`,
+    CATEGORY_CREATED: `Created category${categoryName}`,
+    CATEGORY_UPDATED: `Updated category${categoryName}`,
+    CATEGORY_DELETED: `Deleted category${categoryName}`,
+    COLLECTION_CREATED: `Created collection${collectionName}`,
+    COLLECTION_UPDATED: `Updated collection${collectionName}`,
+    COLLECTION_DELETED: `Deleted collection${collectionName}`,
+    STOCK_ADJUSTED: `Adjusted inventory stock${poster}`,
+    CUSTOMER_BANNED: 'Banned customer account',
+    CUSTOMER_UNBANNED: 'Unbanned customer account',
+    REFUND_APPROVED: `Approved refund for order${orderId}`,
+    REFUND_REJECTED: `Rejected refund for order${orderId}`,
     LOGIN: 'Administrator signed in',
   };
   return descriptions[activity.action] || `Recorded action: ${activity.action || 'Unknown'}`;
@@ -217,6 +265,10 @@ export default function Dashboard() {
   const summary = analytics?.summary;
   const orderDistribution = analytics?.order_status_distribution || [];
   const maxStatusCount = Math.max(0, ...orderDistribution.map((item) => item.count));
+  const paymentStatusDistribution = analytics?.payment_status_distribution || [];
+  const maxPaymentStatusCount = Math.max(0, ...paymentStatusDistribution.map((item) => item.count));
+  const paymentMethodDistribution = analytics?.payment_method_distribution || [];
+  const maxPaymentMethodCount = Math.max(0, ...paymentMethodDistribution.map((item) => item.count));
   const loading = analyticsLoading || activitiesLoading;
 
   return (
@@ -307,27 +359,27 @@ export default function Dashboard() {
         ) : summary ? (
           <>
             <MetricCard
+              label="Verified revenue"
+              value={formatAdminOrderAmount(summary.verified_revenue)}
+              note={`Non-cancelled order value: ${formatAdminOrderAmount(summary.non_cancelled_order_value)}`}
+              icon={IndianRupee}
+            />
+            <MetricCard
               label="Orders placed"
               value={countFormat.format(summary.total_orders)}
-              note={`${countFormat.format(summary.non_cancelled_orders)} not currently cancelled in the selected period`}
+              note={`${countFormat.format(summary.non_cancelled_orders)} active · ${countFormat.format(summary.processing_orders)} processing`}
               icon={ShoppingBag}
             />
             <MetricCard
-              label="Non-cancelled order value"
-              value={formatAdminOrderAmount(summary.non_cancelled_order_value)}
-              note="Stored historical order totals; not verified payment revenue"
-              icon={ShoppingBag}
-            />
-            <MetricCard
-              label="Orders in processing"
-              value={countFormat.format(summary.processing_orders)}
-              note={`${countFormat.format(summary.pending_orders)} pending confirmation in the selected period`}
-              icon={ShoppingBag}
+              label="Average order value"
+              value={formatAdminOrderAmount(summary.average_non_cancelled_order_value)}
+              note={`${countFormat.format(summary.pending_orders)} pending · ${countFormat.format(summary.delivered_orders)} delivered`}
+              icon={TrendingUp}
             />
             <MetricCard
               label="Active stock alerts"
               value={countFormat.format(summary.low_stock_products + summary.out_of_stock_products)}
-              note={`${countFormat.format(summary.out_of_stock_products)} out of stock · low-stock threshold ≤ ${analytics.metadata.low_stock_threshold}`}
+              note={`${countFormat.format(summary.low_stock_products)} low stock · ${countFormat.format(summary.out_of_stock_products)} out of stock`}
               icon={AlertTriangle}
             />
           </>
@@ -340,26 +392,26 @@ export default function Dashboard() {
 
       {summary && (
         <>
-          <section className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="Current catalogue and customer context">
+          <section className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="Current catalogue, customer and refund context">
             <div className="card p-4">
               <p className="text-xs font-semibold text-muted">Registered customers</p>
               <p className="mt-1 text-2xl font-semibold">{countFormat.format(summary.registered_customers)}</p>
-              <p className="text-xs text-muted">{countFormat.format(summary.new_customers)} new in selected period</p>
+              <p className="text-xs text-muted">{countFormat.format(summary.new_customers)} new · {countFormat.format(summary.repeat_customers)} repeat</p>
             </div>
             <div className="card p-4">
               <p className="text-xs font-semibold text-muted">Active posters</p>
               <p className="mt-1 text-2xl font-semibold">{countFormat.format(summary.active_products)}</p>
-              <p className="text-xs text-muted">{countFormat.format(summary.total_products)} product records total</p>
+              <p className="text-xs text-muted">{countFormat.format(summary.total_products)} total · {countFormat.format(summary.active_available_stock)} units in stock</p>
             </div>
             <div className="card p-4">
-              <p className="text-xs font-semibold text-muted">Active available stock</p>
-              <p className="mt-1 text-2xl font-semibold">{countFormat.format(summary.active_available_stock)}</p>
-              <p className="text-xs text-muted">Current active poster inventory</p>
+              <p className="text-xs font-semibold text-muted">Low &amp; out of stock</p>
+              <p className="mt-1 text-2xl font-semibold">{countFormat.format(summary.low_stock_products)} / {countFormat.format(summary.out_of_stock_products)}</p>
+              <p className="text-xs text-muted">Threshold ≤ {analytics.metadata.low_stock_threshold} units</p>
             </div>
             <div className="card p-4">
-              <p className="text-xs font-semibold text-muted">Active customer accounts</p>
-              <p className="mt-1 text-2xl font-semibold">{countFormat.format(summary.active_customers)}</p>
-              <p className="text-xs text-muted">{countFormat.format(summary.repeat_customers)} repeat purchasers in selected period</p>
+              <p className="text-xs font-semibold text-muted">Refunds processed</p>
+              <p className="mt-1 text-2xl font-semibold">{formatAdminOrderAmount(summary.total_refunded_amount)}</p>
+              <p className="text-xs text-muted">{countFormat.format(summary.refunds_count)} completed · {countFormat.format(summary.pending_refunds_count)} pending</p>
             </div>
           </section>
 
@@ -392,7 +444,7 @@ export default function Dashboard() {
               )}
             </div>
             <DashboardTrendChart
-              title="Order volume"
+              title="Order trends"
               description={`Orders created per ${analytics.metadata.trend_granularity} period; the current period may be incomplete.`}
               data={analytics.order_trends}
               valueKey="orders"
@@ -402,10 +454,10 @@ export default function Dashboard() {
 
           <section className="mt-4 grid gap-4 lg:grid-cols-2">
             <DashboardTrendChart
-              title="Order value trend · not revenue"
-              description="Stored non-cancelled order totals by order creation period. Cancellation is based on current status."
-              data={analytics.order_value_trends}
-              valueKey="non_cancelled_order_value"
+              title="Revenue trends"
+              description={`Verified net payment revenue per ${analytics.metadata.trend_granularity} period.`}
+              data={analytics.revenue_trends || analytics.order_value_trends}
+              valueKey={analytics.revenue_trends ? 'revenue' : 'non_cancelled_order_value'}
               formatValue={(value) => formatAdminOrderAmount(value)}
               formatAxisValue={(value) => compactMoneyFormat.format(value)}
               color="#526f68"
@@ -418,6 +470,58 @@ export default function Dashboard() {
               formatValue={(value) => countFormat.format(value)}
               color="#8a6e9a"
             />
+          </section>
+
+          <section className="mt-4 grid gap-4 lg:grid-cols-2">
+            <div className="card p-5">
+              <h2 className="text-2xl">Payment status distribution</h2>
+              <p className="mt-1 text-xs text-muted">Payment states across orders in the selected period.</p>
+              {summary.total_orders === 0 ? (
+                <p className="mt-6 text-sm text-muted">No orders were created in this period.</p>
+              ) : (
+                <ul className="mt-5 space-y-3">
+                  {paymentStatusDistribution.map((item) => (
+                    <li key={item.status} className="grid grid-cols-[minmax(110px,auto)_1fr_auto] items-center gap-3 text-sm">
+                      <span className="truncate text-muted">{item.label}</span>
+                      <span className="h-2 overflow-hidden rounded-full bg-sand">
+                        <span
+                          className={`block h-full rounded-full ${PAYMENT_STATUS_BAR_STYLES[item.status] || 'bg-muted'}`}
+                          style={{ width: `${maxPaymentStatusCount ? (item.count / maxPaymentStatusCount) * 100 : 0}%` }}
+                        />
+                      </span>
+                      <span className="text-right font-semibold whitespace-nowrap">
+                        {countFormat.format(item.count)} <span className="text-xs font-normal text-muted">({formatAdminOrderAmount(item.amount)})</span>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="card p-5">
+              <h2 className="text-2xl">Payment method distribution</h2>
+              <p className="mt-1 text-xs text-muted">Checkout payment methods chosen by customers.</p>
+              {paymentMethodDistribution.length === 0 ? (
+                <p className="mt-6 text-sm text-muted">No payment method records in this period.</p>
+              ) : (
+                <ul className="mt-5 space-y-3">
+                  {paymentMethodDistribution.map((item) => (
+                    <li key={item.method} className="grid grid-cols-[minmax(110px,auto)_1fr_auto] items-center gap-3 text-sm">
+                      <span className="truncate text-muted">{item.label}</span>
+                      <span className="h-2 overflow-hidden rounded-full bg-sand">
+                        <span
+                          className={`block h-full rounded-full ${PAYMENT_METHOD_BAR_STYLES[item.method] || 'bg-terracotta'}`}
+                          style={{ width: `${maxPaymentMethodCount ? (item.count / maxPaymentMethodCount) * 100 : 0}%` }}
+                        />
+                      </span>
+                      <span className="text-right font-semibold whitespace-nowrap">
+                        {countFormat.format(item.count)} <span className="text-xs font-normal text-muted">({formatAdminOrderAmount(item.amount)})</span>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </section>
 
           <section className="mt-6 grid gap-4 xl:grid-cols-2">

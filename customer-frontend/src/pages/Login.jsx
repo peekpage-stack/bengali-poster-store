@@ -10,6 +10,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import RecaptchaWidget, { requireRecaptchaToken } from '../components/RecaptchaWidget';
 import { isValidEmail, isValidPhone } from '../utils/customerValidation';
 import { getSafeInternalRedirect } from '../utils/safeRedirect';
 
@@ -34,6 +35,8 @@ export default function Login() {
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [captchaToken, setCaptchaToken] = useState('');
+  const [captchaReset, setCaptchaReset] = useState(0);
   const [fieldErrors, setFieldErrors] = useState({});
   const [touched, setTouched] = useState({});
   const [attempted, setAttempted] = useState(false);
@@ -43,6 +46,7 @@ export default function Login() {
   const validationErrors = {
     identifier: getIdentifierError(identifier),
     password: password.length ? '' : 'Please enter your password.',
+    captcha: requireRecaptchaToken(captchaToken),
   };
   const visibleError = (field) => (
     (attempted || touched[field]) ? (validationErrors[field] || fieldErrors[field] || '') : ''
@@ -75,6 +79,7 @@ export default function Login() {
     const errors = {
       identifier: getIdentifierError(cleanedIdentifier),
       password: password.length ? '' : 'Please enter your password.',
+      captcha: requireRecaptchaToken(captchaToken),
     };
     if (Object.values(errors).some(Boolean)) return;
 
@@ -85,6 +90,8 @@ export default function Login() {
     if (result.success) {
       navigate(redirectTarget, { replace: true });
     } else {
+      setCaptchaReset((value) => value + 1);
+      setCaptchaToken('');
       setFieldErrors(result.fieldErrors || {});
       setError(result.error || 'Invalid login credentials. Please try again.');
     }
@@ -198,6 +205,15 @@ export default function Login() {
               {visibleError('password') && (
                 <p id="login-password-error" className="mt-1 text-[11px] text-error" role="alert">
                   {visibleError('password')}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <RecaptchaWidget onChange={setCaptchaToken} resetSignal={captchaReset} />
+              {visibleError('captcha') && (
+                <p className="mt-1 text-[11px] text-error" role="alert">
+                  {visibleError('captcha')}
                 </p>
               )}
             </div>

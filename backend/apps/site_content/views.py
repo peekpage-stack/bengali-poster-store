@@ -1,0 +1,266 @@
+"""
+Site Content API Views
+---------------------
+Handles CRUD operations for website content, settings, and social media links.
+"""
+
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
+from rest_framework import generics, status
+from rest_framework.response import Response
+from rest_framework.pagination import PageNumberPagination
+from django.utils import timezone
+
+from .models import SiteContent, SiteSetting, SocialMediaLink
+from .serializers import (
+    SiteContentSerializer,
+    SiteContentCreateUpdateSerializer,
+    SiteSettingSerializer,
+    SocialMediaLinkSerializer,
+)
+from apps.admin_auth.permissions import IsMongoDBAdminAuthenticated
+
+
+# ============================================================================
+# Pagination
+# ============================================================================
+
+class SiteContentPagination(PageNumberPagination):
+    page_size = 20
+    page_size_query_param = 'page_size'
+    max_page_size = 100
+
+
+# ============================================================================
+# Site Content Views
+# ============================================================================
+
+@method_decorator(never_cache, name='dispatch')
+class SiteContentListCreateView(generics.ListCreateAPIView):
+    """
+    GET  /api/admin-portal/site-content/ - List all site content
+    POST /api/admin-portal/site-content/ - Create new content block
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+    serializer_class = SiteContentSerializer
+    pagination_class = SiteContentPagination
+
+    def get_queryset(self):
+        search = self.request.query_params.get('search', '').strip()
+        queryset = SiteContent.objects.all().order_by('key')
+        if search:
+            queryset = queryset.filter(
+                key__icontains=search
+            )
+        return queryset
+
+    def perform_create(self, serializer):
+        content = serializer.save()
+        try:
+            from apps.admin_auth.mongo import get_admin_logs_collection
+            get_admin_logs_collection().insert_one({
+                'admin': self.request.admin_user['username'],
+                'action': 'SITE_CONTENT_CREATED',
+                'content_key': content.key,
+                'timestamp': timezone.now(),
+            })
+        except Exception:
+            pass
+
+
+@method_decorator(never_cache, name='dispatch')
+class SiteContentDetailView(generics.RetrieveUpdateDestroyAPIView):
+    """
+    GET    /api/admin-portal/site-content/<pk>/ - Get content details
+    PATCH  /api/admin-portal/site-content/<pk>/ - Update content
+    DELETE /api/admin-portal/site-content/<pk>/ - Delete content
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+    serializer_class = SiteContentSerializer
+
+    def get_queryset(self):
+        return SiteContent.objects.all()
+
+    def perform_update(self, serializer):
+        content = serializer.save()
+        try:
+            from apps.admin_auth.mongo import get_admin_logs_collection
+            get_admin_logs_collection().insert_one({
+                'admin': self.request.admin_user['username'],
+                'action': 'SITE_CONTENT_UPDATED',
+                'content_key': content.key,
+                'timestamp': timezone.now(),
+            })
+        except Exception:
+            pass
+
+    def perform_destroy(self, instance):
+        try:
+            from apps.admin_auth.mongo import get_admin_logs_collection
+            get_admin_logs_collection().insert_one({
+                'admin': self.request.admin_user['username'],
+                'action': 'SITE_CONTENT_DELETED',
+                'content_key': instance.key,
+                'timestamp': timezone.now(),
+            })
+        except Exception:
+            pass
+        instance.delete()
+
+
+# ============================================================================
+# Site Settings Views
+# ============================================================================
+
+@method_decorator(never_cache, name='dispatch')
+class SiteSettingListCreateView(generics.ListCreateAPIView):
+    """
+    GET  /api/admin-portal/settings/ - List all settings
+    POST /api/admin-portal/settings/ - Create new setting
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+    serializer_class = SiteSettingSerializer
+    pagination_class = SiteContentPagination
+
+    def get_queryset(self):
+        search = self.request.query_params.get('search', '').strip()
+        queryset = SiteSetting.objects.all().order_by('name')
+        if search:
+            queryset = queryset.filter(name__icontains=search)
+        return queryset
+
+    def perform_create(self, serializer):
+        setting = serializer.save()
+        try:
+            from apps.admin_auth.mongo import get_admin_logs_collection
+            get_admin_logs_collection().insert_one({
+                'admin': self.request.admin_user['username'],
+                'action': 'SITE_SETTING_CREATED',
+                'setting_name': setting.name,
+                'timestamp': timezone.now(),
+            })
+        except Exception:
+            pass
+
+
+@method_decorator(never_cache, name='dispatch')
+class SiteSettingDetailView(generics.RetrieveUpdateDestroyAPIView):
+    """
+    GET    /api/admin-portal/settings/<pk>/ - Get setting details
+    PATCH  /api/admin-portal/settings/<pk>/ - Update setting
+    DELETE /api/admin-portal/settings/<pk>/ - Delete setting
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+    serializer_class = SiteSettingSerializer
+
+    def get_queryset(self):
+        return SiteSetting.objects.all()
+
+    def perform_update(self, serializer):
+        setting = serializer.save()
+        try:
+            from apps.admin_auth.mongo import get_admin_logs_collection
+            get_admin_logs_collection().insert_one({
+                'admin': self.request.admin_user['username'],
+                'action': 'SITE_SETTING_UPDATED',
+                'setting_name': setting.name,
+                'timestamp': timezone.now(),
+            })
+        except Exception:
+            pass
+
+    def perform_destroy(self, instance):
+        try:
+            from apps.admin_auth.mongo import get_admin_logs_collection
+            get_admin_logs_collection().insert_one({
+                'admin': self.request.admin_user['username'],
+                'action': 'SITE_SETTING_DELETED',
+                'setting_name': instance.name,
+                'timestamp': timezone.now(),
+            })
+        except Exception:
+            pass
+        instance.delete()
+
+
+# ============================================================================
+# Social Media Links Views
+# ============================================================================
+
+@method_decorator(never_cache, name='dispatch')
+class SocialMediaLinkListCreateView(generics.ListCreateAPIView):
+    """
+    GET  /api/admin-portal/social-links/ - List social media links
+    POST /api/admin-portal/social-links/ - Create new link
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+    serializer_class = SocialMediaLinkSerializer
+    pagination_class = SiteContentPagination
+
+    def get_queryset(self):
+        queryset = SocialMediaLink.objects.all().order_by('display_order')
+        is_active = self.request.query_params.get('is_active')
+        if is_active == 'true':
+            queryset = queryset.filter(is_active=True)
+        elif is_active == 'false':
+            queryset = queryset.filter(is_active=False)
+        return queryset
+
+    def perform_create(self, serializer):
+        link = serializer.save()
+        try:
+            from apps.admin_auth.mongo import get_admin_logs_collection
+            get_admin_logs_collection().insert_one({
+                'admin': self.request.admin_user['username'],
+                'action': 'SOCIAL_MEDIA_LINK_CREATED',
+                'platform': link.platform,
+                'timestamp': timezone.now(),
+            })
+        except Exception:
+            pass
+
+
+@method_decorator(never_cache, name='dispatch')
+class SocialMediaLinkDetailView(generics.RetrieveUpdateDestroyAPIView):
+    """
+    GET    /api/admin-portal/social-links/<pk>/ - Get link details
+    PATCH  /api/admin-portal/social-links/<pk>/ - Update link
+    DELETE /api/admin-portal/social-links/<pk>/ - Delete link
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+    serializer_class = SocialMediaLinkSerializer
+
+    def get_queryset(self):
+        return SocialMediaLink.objects.all()
+
+    def perform_update(self, serializer):
+        link = serializer.save()
+        try:
+            from apps.admin_auth.mongo import get_admin_logs_collection
+            get_admin_logs_collection().insert_one({
+                'admin': self.request.admin_user['username'],
+                'action': 'SOCIAL_MEDIA_LINK_UPDATED',
+                'platform': link.platform,
+                'timestamp': timezone.now(),
+            })
+        except Exception:
+            pass
+
+    def perform_destroy(self, instance):
+        try:
+            from apps.admin_auth.mongo import get_admin_logs_collection
+            get_admin_logs_collection().insert_one({
+                'admin': self.request.admin_user['username'],
+                'action': 'SOCIAL_MEDIA_LINK_DELETED',
+                'platform': instance.platform,
+                'timestamp': timezone.now(),
+            })
+        except Exception:
+            pass
+        instance.delete()

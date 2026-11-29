@@ -22,8 +22,11 @@ export function AdminAuthProvider({ children }) {
         }
         const verifiedUser = {
           username: result.username,
-          name: result.username,
-          role: result.role || 'Administrator',
+          name: result.full_name || result.username,
+          role: result.role_name || 'Administrator',
+          admin_role: result.admin_role || 'super_admin',
+          permissions: result.permissions || [],
+          email: result.email || '',
         };
         setAdmin(verifiedUser);
       })
@@ -42,8 +45,11 @@ export function AdminAuthProvider({ children }) {
     }
     const adminUser = {
       username: result.admin.username,
-      name: result.admin.username,
-      role: result.admin.role || 'Administrator',
+      name: result.admin.full_name || result.admin.username,
+      role: result.admin.role_name || 'Administrator',
+      admin_role: result.admin.admin_role || 'super_admin',
+      permissions: result.admin.permissions || [],
+      email: result.admin.email || '',
     };
 
     clearLegacyAdminStorage();

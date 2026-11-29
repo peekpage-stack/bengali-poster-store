@@ -1,7 +1,7 @@
 """
 Customer Auth URL Configuration
 -------------------------------
-Maps customer authentication endpoints under /api/auth/[cite: 1]
+Maps customer authentication endpoints under /api/auth/
 """
 
 from django.urls import path
@@ -19,7 +19,7 @@ urlpatterns = [
     # New customer sign-up[cite: 1]
     path('register/', RegisterView.as_view(), name='customer_register'),
 
-    # Existing customer login (Email/Phone + Password + CAPTCHA)[cite: 1]
+    # Existing customer login (Email/Phone + Password)[cite: 1]
     path('login/', LoginView.as_view(), name='customer_login'),
 
     # Fetch logged-in customer's profile details[cite: 1]

@@ -12,6 +12,7 @@ from rest_framework.authentication import SessionAuthentication
 from rest_framework.permissions import BasePermission
 from rest_framework.exceptions import APIException, AuthenticationFailed
 from .mongo import get_admin_collection
+from .roles import get_admin_role_id, get_role
 
 
 ADMIN_ACCESS_COOKIE_NAME = 'peekpage_admin_access'
@@ -73,7 +74,7 @@ class IsMongoDBAdminAuthenticated(BasePermission):
 
             if (
                 not admin_user
-                or admin_user.get('role', 'admin') != 'admin'
+                or admin_user.get('role', 'admin') not in ('admin', 'superadmin')
                 or admin_user.get('is_active') is False
                 or admin_user.get('active') is False
                 or payload['token_version'] != admin_user.get('token_version', 0)
@@ -84,6 +85,38 @@ class IsMongoDBAdminAuthenticated(BasePermission):
                 SessionAuthentication().enforce_csrf(request)
 
             request.admin_user = admin_user
+            role_id = get_admin_role_id(admin_user)
+            admin_role = get_role(role_id)
+            if not admin_role:
+                raise AuthenticationFailed('Administrator role is no longer available.')
+            request.admin_role = admin_role
+            is_auth_endpoint = request.path.startswith(
+                ('/api/admin-portal/verify', '/api/admin-portal/logout')
+            )
+            is_undo_endpoint = request.path.startswith('/api/admin-portal/undo')
+            if (
+                role_id != 'super_admin'
+                and (
+                    (
+                        request.path.startswith('/api/admin-portal/roles')
+                        and request.method != 'GET'
+                    )
+                    or request.path.startswith('/api/admin-portal/permissions')
+                )
+            ):
+                return False
+            required_permission = self.get_required_permission(request)
+            if (
+                role_id != 'super_admin'
+                and not is_auth_endpoint
+                and not is_undo_endpoint
+                and required_permission not in ('profile', 'login_history')
+                and (
+                    not required_permission
+                    or required_permission not in admin_role.get('permissions', [])
+                )
+            ):
+                return False
             return True
 
         except jwt.ExpiredSignatureError:
@@ -92,3 +125,54 @@ class IsMongoDBAdminAuthenticated(BasePermission):
             raise AuthenticationFailed('Invalid admin token signature.')
         except PyMongoError:
             raise AdminAuthenticationUnavailable()
+
+    @staticmethod
+    def get_required_permission(request):
+        path = request.path.rstrip('/')
+        if path.startswith('/api/admin-portal/admin-users'):
+            return 'admin_users'
+        if path.startswith('/api/admin-portal/permissions'):
+            return 'admin_users'
+        if path.startswith('/api/admin-portal/roles'):
+            return 'admin_users' if request.method == 'GET' else 'roles'
+        if path.startswith('/api/admin-portal/profile'):
+            return 'profile'
+        if path.startswith('/api/admin-portal/login-history'):
+            return 'login_history'
+        if path.startswith('/api/admin-portal/logs'):
+            return 'activity_logs'
+        if path.startswith('/api/admin-portal/reports'):
+            return 'reports'
+        if path.startswith('/api/admin-portal/payments') or path.startswith('/api/admin-portal/refunds'):
+            return 'accounting'
+        if path.startswith('/api/admin-portal/inventory'):
+            return 'inventory'
+        if path.startswith('/api/admin-portal/coupons'):
+            return 'promotions'
+        if path.startswith('/api/admin-portal/notifications'):
+            return 'notifications'
+        if path.startswith('/api/admin-portal/customers'):
+            return 'customers'
+        if path.startswith('/api/admin-portal/content') or path.startswith('/api/site-content'):
+            return 'content'
+        if path.startswith('/api/admin-portal/site-content'):
+            return 'content'
+        if path.startswith('/api/admin-portal/categories') or path.startswith('/api/admin-portal/collections'):
+            return 'products'
+        if path.startswith('/api/admin-portal/orders'):
+            if any(part in path for part in ('/delivery', '/courier', '/notify-customer')):
+                return 'delivery'
+            return 'orders'
+        if path.startswith('/api/orders/admin/'):
+            if '/delivery/' in path:
+                return 'delivery'
+            return 'orders'
+        if path.startswith('/api/products/manage'):
+            return 'products'
+        if path.startswith('/api/products/categories') or path.startswith('/api/products/collections'):
+            return 'products'
+        if path.startswith('/api/admin-portal/undo'):
+            return None
+        if path.startswith('/api/admin-portal/verify') or path.startswith('/api/admin-portal/logout'):
+            return None
+        return None

@@ -139,6 +139,12 @@ INSTALLED_APPS = [
     'apps.products',
     'apps.orders',
     'apps.admin_auth',
+    'apps.inventory',
+    'apps.payments',
+    'apps.promotions',
+    'apps.notifications',
+    'apps.undo',
+    'apps.site_content',
 ]
 
 MIDDLEWARE = [

@@ -19,11 +19,24 @@ class Order(models.Model):
 
     STATUS_CHOICES = [
         ('PENDING', 'Order Placed'),
+        ('CONFIRMED', 'Confirmed'),
         ('PROCESSING', 'Processing & Printing'),
+        ('PACKED', 'Packed'),
         ('SHIPPED', 'Dispatched / In Transit'),
         ('OUT_FOR_DELIVERY', 'Out for Delivery'),
         ('DELIVERED', 'Delivered'),
         ('CANCELLED', 'Cancelled'),
+        ('FAILED_DELIVERY', 'Failed Delivery'),
+        ('RETURNED', 'Returned'),
+        ('REFUNDED', 'Refunded'),
+    ]
+
+    PAYMENT_STATUS_CHOICES = [
+        ('PENDING', 'Payment Pending'),
+        ('PAID', 'Paid'),
+        ('FAILED', 'Failed'),
+        ('REFUNDED', 'Refunded'),
+        ('PARTIALLY_REFUNDED', 'Partially Refunded'),
     ]
 
     # Reference to the registered customer account[cite: 1]
@@ -61,6 +74,7 @@ class Order(models.Model):
         decimal_places=2,
         help_text="Total order amount in INR[cite: 1]."
     )
+    tax_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0, help_text="Tax / VAT component.")
     shipping_charge = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     discount_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     coupon_code = models.CharField(max_length=32, blank=True)
@@ -71,6 +85,23 @@ class Order(models.Model):
         choices=STATUS_CHOICES,
         default='PROCESSING',
         help_text="Current fulfillment lifecycle state[cite: 1]."
+    )
+    payment_status = models.CharField(
+        max_length=30,
+        choices=PAYMENT_STATUS_CHOICES,
+        default='PENDING',
+        help_text="Separate payment lifecycle status."
+    )
+    payment_method = models.CharField(
+        max_length=30,
+        default='COD',
+        blank=True,
+        help_text="Payment method (e.g. COD, bKash, Card, Net Banking)."
+    )
+    billing_address = models.TextField(
+        blank=True,
+        default='',
+        help_text="Billing address if distinct from shipping address."
     )
 
     # Courier and tracking attributes managed via Admin Panel[cite: 1]
@@ -85,6 +116,17 @@ class Order(models.Model):
         blank=True,
         null=True,
         help_text="Consignment / AWB tracking identifier[cite: 1]."
+    )
+    tracking_url = models.URLField(
+        max_length=500,
+        blank=True,
+        default='',
+        help_text="Deep-link URL to the courier tracking page (optional)."
+    )
+    dispatch_date = models.DateField(
+        null=True,
+        blank=True,
+        help_text="Manual dispatch date when shipment was handed to courier."
     )
     internal_notes = models.TextField(
         blank=True,
@@ -215,3 +257,73 @@ class OrderItem(models.Model):
 
     def __str__(self):
         return f"{self.quantity}x {self.poster.title} ({self.size}) [Order #{self.order_id}]"
+
+
+class ReturnRequest(models.Model):
+    """
+    Manages customer return requests and return lifecycle states.
+    """
+    STATUS_CHOICES = [
+        ('PENDING', 'Pending Review'),
+        ('APPROVED', 'Approved'),
+        ('REJECTED', 'Rejected'),
+        ('ITEMS_RECEIVED', 'Items Received'),
+        ('COMPLETED', 'Completed & Refunded'),
+    ]
+
+    order = models.ForeignKey(
+        Order,
+        on_delete=models.CASCADE,
+        related_name='return_requests',
+        help_text="Parent order for this return."
+    )
+    customer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='return_requests',
+        help_text="Customer requesting return."
+    )
+    reason = models.TextField(
+        help_text="Customer's stated reason for requesting a return."
+    )
+    status = models.CharField(
+        max_length=30,
+        choices=STATUS_CHOICES,
+        default='PENDING',
+        help_text="Current review/processing state of the return request."
+    )
+    admin_notes = models.TextField(
+        blank=True,
+        default='',
+        help_text="Internal notes added by administrators reviewing this return."
+    )
+    refund_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+        help_text="Amount to be refunded upon return completion."
+    )
+    reviewed_by = models.CharField(
+        max_length=255,
+        blank=True,
+        default='',
+        help_text="Username of administrator who reviewed or processed this return."
+    )
+    reviewed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Timestamp when the return was approved/rejected/completed."
+    )
+    requested_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'orders_returnrequest'
+        ordering = ['-requested_at']
+        indexes = [
+            models.Index(fields=['order', 'status']),
+            models.Index(fields=['customer', 'status']),
+        ]
+
+    def __str__(self):
+        return f"Return #{self.id} for Order #{self.order_id} ({self.status})"

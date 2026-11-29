@@ -3,7 +3,7 @@ Customer Authentication & Profile Views
 ---------------------------------------
 Exposes REST API endpoints for:
 1. RegisterView: Registers new customers & immediately logs them in with JWTs[cite: 1].
-2. LoginView: Authenticates existing customers via Email OR Phone + Password + CAPTCHA[cite: 1].
+2. LoginView: Authenticates existing customers via Email OR Phone + Password[cite: 1].
 3. MeView: Returns the currently logged-in customer's profile details[cite: 1].
 """
 
@@ -151,6 +151,19 @@ class RegisterView(APIView):
         if serializer.is_valid():
             user = serializer.save()
             tokens = get_tokens_for_user(user)
+            try:
+                from apps.notifications.models import NotificationType
+                from apps.notifications.services import create_admin_notification
+                create_admin_notification(
+                    NotificationType.NEW_CUSTOMER,
+                    f"New customer registered: {user.full_name}",
+                    f"Customer {user.full_name} ({user.email}) created an account.",
+                    actor='SYSTEM',
+                    related_customer=user,
+                    metadata={'email': user.email},
+                )
+            except Exception:
+                pass
 
             return Response({
                 'message': 'Registration successful.',
@@ -164,7 +177,7 @@ class RegisterView(APIView):
 class LoginView(APIView):
     """
     POST /api/auth/login/[cite: 1]
-    Authenticates a customer using either Email ID or Phone Number, Password, and CAPTCHA.
+    Authenticates a customer using either Email ID or Phone Number and Password.
     """
     authentication_classes = []
     permission_classes = [AllowAny]
@@ -190,10 +203,28 @@ class LoginView(APIView):
                 status=status.HTTP_401_UNAUTHORIZED
             )
 
-        if not user.is_active:
+        if not user.is_active or user.is_deleted:
             return Response(
-                {'error': 'Invalid email/phone or password.'},
-                status=status.HTTP_401_UNAUTHORIZED
+                {'error': 'This customer account is inactive or has been closed.', 'code': 'inactive_account'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        # Check for active temporary or permanent ban
+        active_ban = user.get_active_ban()
+        if active_ban:
+            is_temp = active_ban.ban_type == 'TEMPORARY'
+            msg = f"Your account has been suspended ({active_ban.get_ban_type_display()}). Reason: {active_ban.reason}"
+            if is_temp and active_ban.expires_at:
+                msg += f" (Expires: {active_ban.expires_at.strftime('%d %b %Y, %H:%M')})"
+            return Response(
+                {
+                    'error': msg,
+                    'code': 'account_banned',
+                    'ban_type': active_ban.ban_type,
+                    'reason': active_ban.reason,
+                    'expires_at': active_ban.expires_at,
+                },
+                status=status.HTTP_403_FORBIDDEN
             )
 
         # Issue SimpleJWT tokens

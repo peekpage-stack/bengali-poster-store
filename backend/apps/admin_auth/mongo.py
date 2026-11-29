@@ -66,3 +66,8 @@ def get_admin_logs_collection():
     """
     db = get_mongo_db()
     return db['admin_audit_logs']
+
+def get_roles_collection():
+    """Returns configurable administrator roles and permission assignments."""
+    db = get_mongo_db()
+    return db['admin_roles']

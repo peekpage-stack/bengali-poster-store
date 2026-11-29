@@ -48,7 +48,22 @@ api.interceptors.request.use(async (config) => {
 });
 
 api.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    const data = response.data;
+    const actionId = data?.undo?.action_id
+      || data?.undo_action_id
+      || data?.undo?.id;
+    if (actionId) {
+      window.dispatchEvent(new CustomEvent('admin:undo-created', {
+        detail: {
+          actionId,
+          message: data.message || data.detail || 'Action completed.',
+          expiresInSeconds: data.undo?.expires_in_seconds || data.expires_in_seconds || 5,
+        },
+      }));
+    }
+    return response;
+  },
   (error) => {
     const requestUrl = error.config?.url || '';
     const status = error.response?.status;
@@ -60,7 +75,7 @@ api.interceptors.response.use(
       return Promise.reject(error);
     }
 
-    if ([401, 403].includes(status) && !/\/admin-portal\/login\/?$/.test(requestUrl)) {
+    if (status === 401 && !/\/admin-portal\/login\/?$/.test(requestUrl)) {
       clearLegacyAdminStorage();
       window.dispatchEvent(new Event('admin:unauthorized'));
     }
