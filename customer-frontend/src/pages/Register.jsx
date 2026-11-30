@@ -9,6 +9,9 @@ import {
   Check,
   Award,
   AlertCircle,
+  Calendar,
+  MessageSquare,
+  ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import RecaptchaWidget, { requireRecaptchaToken } from '../components/RecaptchaWidget';
@@ -20,6 +23,8 @@ const validateRegistration = (values, confirmPassword, captchaToken) => {
   const fullName = values.fullName.trim();
   const email = values.email.trim();
   const phone = values.phone.trim();
+  const whatsappNumber = values.whatsappNumber ? values.whatsappNumber.trim() : '';
+  const dateOfBirth = values.dateOfBirth;
 
   if (!fullName) {
     errors.fullName = 'Please enter your full name.';
@@ -36,6 +41,40 @@ const validateRegistration = (values, confirmPassword, captchaToken) => {
   if (!email && !phone) {
     errors.email = 'Enter an email address or phone number.';
     errors.phone = 'Enter an email address or phone number.';
+  }
+
+  if (whatsappNumber && (whatsappNumber.length > 20 || !isValidPhone(whatsappNumber))) {
+    errors.whatsappNumber = 'Please enter a valid WhatsApp number.';
+  }
+
+  if (dateOfBirth) {
+    const dob = new Date(dateOfBirth);
+    const today = new Date();
+    if (Number.isNaN(dob.getTime()) || dob >= today) {
+      errors.dateOfBirth = 'Please enter a valid past date of birth.';
+    } else {
+      let age = today.getFullYear() - dob.getFullYear();
+      const m = today.getMonth() - dob.getMonth();
+      if (m < 0 || (m === 0 && today.getDate() < dob.getDate())) {
+        age--;
+      }
+      if (age < 13) {
+        errors.dateOfBirth = 'Patrons must be at least 13 years of age.';
+      } else if (age > 125) {
+        errors.dateOfBirth = 'Please provide a valid date of birth.';
+      } else if (age < 18) {
+        // Lawful guardian verification mandatory under DPDP Act 2023 §9
+        if (!values.guardianName?.trim()) {
+          errors.guardianName = 'Parent or legal guardian name is required for patrons under 18.';
+        }
+        if (!values.guardianEmail?.trim() || !isValidEmail(values.guardianEmail.trim())) {
+          errors.guardianEmail = 'A valid parent/guardian email address is required.';
+        }
+        if (!values.guardianPhone?.trim() || !isValidPhone(values.guardianPhone.trim())) {
+          errors.guardianPhone = 'A valid parent/guardian contact number is required.';
+        }
+      }
+    }
   }
 
   if (values.password.length < 6) {
@@ -66,6 +105,18 @@ export default function Register() {
     email: '',
     phone: '',
     password: '',
+    dateOfBirth: '',
+    gender: '',
+    whatsappNumber: '',
+    whatsappCountryCode: '+91',
+    sameAsPhone: false,
+    consentWhatsapp: true,
+    consentEmail: true,
+    consentMarketing: false,
+    guardianName: '',
+    guardianEmail: '',
+    guardianPhone: '',
+    guardianRelationship: 'LEGAL_GUARDIAN',
   });
   const [confirmPassword, setConfirmPassword] = useState('');
   const [captchaToken, setCaptchaToken] = useState('');
@@ -95,8 +146,27 @@ export default function Register() {
   };
 
   const handleInputChange = (event) => {
-    const { name, value } = event.target;
-    setFormData((previous) => ({ ...previous, [name]: value }));
+    const { name, value, type, checked } = event.target;
+    if (type === 'checkbox') {
+      if (name === 'sameAsPhone') {
+        setFormData((prev) => ({
+          ...prev,
+          sameAsPhone: checked,
+          whatsappNumber: checked ? prev.phone : prev.whatsappNumber,
+        }));
+      } else {
+        setFormData((prev) => ({ ...prev, [name]: checked }));
+      }
+    } else {
+      setFormData((prev) => {
+        const next = { ...prev, [name]: value };
+        if (name === 'phone' && prev.sameAsPhone) {
+          next.whatsappNumber = value;
+        }
+        return next;
+      });
+    }
+
     setServerFieldErrors((previous) => {
       const next = { ...previous, [name]: '' };
       if (name === 'email' || name === 'phone') {
@@ -110,7 +180,7 @@ export default function Register() {
 
   const handleBlur = (field) => {
     setTouched((previous) => ({ ...previous, [field]: true }));
-    if (['fullName', 'email', 'phone'].includes(field)) {
+    if (['fullName', 'email', 'phone', 'whatsappNumber'].includes(field)) {
       setFormData((previous) => ({ ...previous, [field]: previous[field].trim() }));
     }
   };
@@ -139,6 +209,7 @@ export default function Register() {
       fullName: formData.fullName.trim(),
       email: formData.email.trim(),
       phone: formData.phone.trim(),
+      whatsappNumber: formData.sameAsPhone ? formData.phone.trim() : formData.whatsappNumber.trim(),
     };
     const validation = validateRegistration(values, confirmPassword, captchaToken);
     if (Object.keys(validation).length) return;
@@ -146,10 +217,22 @@ export default function Register() {
     setFormData(values);
     setIsSubmitting(true);
     const result = await register({
-      fullName: values.fullName,
-      email: values.email,
-      phone: values.phone,
+      full_name: values.fullName,
+      email: values.email || null,
+      phone: values.phone || null,
       password: formData.password,
+      date_of_birth: values.dateOfBirth || null,
+      gender: values.gender || '',
+      whatsapp_number: values.whatsappNumber || '',
+      whatsapp_country_code: values.whatsappCountryCode || '+91',
+      same_as_phone: values.sameAsPhone,
+      consent_whatsapp_transactional: values.consentWhatsapp,
+      consent_email_transactional: values.consentEmail,
+      consent_marketing: values.consentMarketing,
+      guardian_name: values.guardianName || '',
+      guardian_email: values.guardianEmail || '',
+      guardian_phone: values.guardianPhone || '',
+      guardian_relationship: values.guardianRelationship || 'LEGAL_GUARDIAN',
     });
     setIsSubmitting(false);
     if (result.success) {
@@ -264,6 +347,234 @@ export default function Register() {
               At least one of Email or Mobile Number is required.
             </p>
 
+            {/* Demographics: Date of Birth and Optional Gender */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+              <div>
+                <label htmlFor="register-dob" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">
+                  Date of Birth
+                </label>
+                <div className="relative">
+                  <Calendar className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-on-surface-variant" />
+                  <input
+                    id="register-dob"
+                    type="date"
+                    name="dateOfBirth"
+                    value={formData.dateOfBirth}
+                    onChange={handleInputChange}
+                    onBlur={() => handleBlur('dateOfBirth')}
+                    {...errorProps('dateOfBirth')}
+                    className={`w-full bg-surface-container-low text-on-surface text-xs font-body pl-10 pr-3.5 py-2.5 sm:py-3 rounded-xl border outline-none focus:border-primary focus:bg-surface transition-colors ${visibleError('dateOfBirth') ? 'border-error' : 'border-surface-container'}`}
+                  />
+                </div>
+                {fieldError('dateOfBirth')}
+              </div>
+
+              <div>
+                <label htmlFor="register-gender" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">
+                  Gender (Optional)
+                </label>
+                <select
+                  id="register-gender"
+                  name="gender"
+                  value={formData.gender}
+                  onChange={handleInputChange}
+                  className="w-full bg-surface-container-low text-on-surface text-xs font-body px-3.5 py-2.5 sm:py-3 rounded-xl border border-surface-container outline-none focus:border-primary focus:bg-surface transition-colors"
+                >
+                  <option value="">Select Gender (Optional)</option>
+                  <option value="MALE">Male</option>
+                  <option value="FEMALE">Female</option>
+                  <option value="NON_BINARY">Non-binary</option>
+                  <option value="PREFER_NOT_TO_SAY">Prefer not to say</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Lawful Guardian Section for Minors (DPDP Act 2023 §9) */}
+            {(() => {
+              if (!formData.dateOfBirth) return false;
+              const dob = new Date(formData.dateOfBirth);
+              const today = new Date();
+              if (Number.isNaN(dob.getTime()) || dob >= today) return false;
+              let a = today.getFullYear() - dob.getFullYear();
+              const m = today.getMonth() - dob.getMonth();
+              if (m < 0 || (m === 0 && today.getDate() < dob.getDate())) a--;
+              return a < 18;
+            })() && (
+              <div className="p-3.5 sm:p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-3">
+                <div className="flex items-start gap-2.5">
+                  <ShieldCheck className="w-4 h-4 text-primary mt-0.5 flex-shrink-0" />
+                  <div>
+                    <h4 className="font-label text-xs font-bold text-on-surface">
+                      Parent / Lawful Guardian Verification (Under 18)
+                    </h4>
+                    <p className="text-[11px] text-on-surface-variant leading-relaxed mt-0.5">
+                      Under Section 9 of India's Digital Personal Data Protection Act, 2023 (DPDP Act), verifiable parental consent is required prior to order processing for patrons under 18 years of age. A single-use verification link and security code will be sent to your guardian.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                  <div>
+                    <label htmlFor="register-guardian-name" className="block text-[10px] uppercase font-label font-bold text-on-surface mb-1">
+                      Parent / Guardian Name
+                    </label>
+                    <input
+                      id="register-guardian-name"
+                      type="text"
+                      name="guardianName"
+                      value={formData.guardianName}
+                      onChange={handleInputChange}
+                      onBlur={() => handleBlur('guardianName')}
+                      placeholder="Full name of guardian"
+                      {...errorProps('guardianName')}
+                      className={`w-full bg-surface-container-low text-on-surface text-xs font-body px-3 py-2.5 rounded-xl border outline-none focus:border-primary ${visibleError('guardianName') ? 'border-error' : 'border-surface-container'}`}
+                    />
+                    {fieldError('guardianName')}
+                  </div>
+
+                  <div>
+                    <label htmlFor="register-guardian-rel" className="block text-[10px] uppercase font-label font-bold text-on-surface mb-1">
+                      Relationship to Minor
+                    </label>
+                    <select
+                      id="register-guardian-rel"
+                      name="guardianRelationship"
+                      value={formData.guardianRelationship}
+                      onChange={handleInputChange}
+                      className="w-full bg-surface-container-low text-on-surface text-xs font-body px-3 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary"
+                    >
+                      <option value="MOTHER">Mother</option>
+                      <option value="FATHER">Father</option>
+                      <option value="LEGAL_GUARDIAN">Legal Guardian</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label htmlFor="register-guardian-email" className="block text-[10px] uppercase font-label font-bold text-on-surface mb-1">
+                      Guardian Verified Email
+                    </label>
+                    <input
+                      id="register-guardian-email"
+                      type="email"
+                      name="guardianEmail"
+                      value={formData.guardianEmail}
+                      onChange={handleInputChange}
+                      onBlur={() => handleBlur('guardianEmail')}
+                      placeholder="guardian@example.com"
+                      {...errorProps('guardianEmail')}
+                      className={`w-full bg-surface-container-low text-on-surface text-xs font-body px-3 py-2.5 rounded-xl border outline-none focus:border-primary ${visibleError('guardianEmail') ? 'border-error' : 'border-surface-container'}`}
+                    />
+                    {fieldError('guardianEmail')}
+                  </div>
+
+                  <div>
+                    <label htmlFor="register-guardian-phone" className="block text-[10px] uppercase font-label font-bold text-on-surface mb-1">
+                      Guardian Contact / WhatsApp
+                    </label>
+                    <input
+                      id="register-guardian-phone"
+                      type="tel"
+                      name="guardianPhone"
+                      value={formData.guardianPhone}
+                      onChange={handleInputChange}
+                      onBlur={() => handleBlur('guardianPhone')}
+                      placeholder="Mobile contact number"
+                      {...errorProps('guardianPhone')}
+                      className={`w-full bg-surface-container-low text-on-surface text-xs font-body px-3 py-2.5 rounded-xl border outline-none focus:border-primary ${visibleError('guardianPhone') ? 'border-error' : 'border-surface-container'}`}
+                    />
+                    {fieldError('guardianPhone')}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* WhatsApp Integration */}
+            <div className="space-y-2 pt-1 border-t border-surface-container-low">
+              <div className="flex items-center justify-between">
+                <label htmlFor="register-whatsapp" className="text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface">
+                  WhatsApp Number
+                </label>
+                <label className="flex items-center gap-1.5 text-xs font-label text-on-surface-variant cursor-pointer">
+                  <input
+                    type="checkbox"
+                    name="sameAsPhone"
+                    checked={formData.sameAsPhone}
+                    onChange={handleInputChange}
+                    className="rounded border-surface-container text-primary focus:ring-primary h-3.5 w-3.5"
+                  />
+                  <span>Same as Mobile Number</span>
+                </label>
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  name="whatsappCountryCode"
+                  value={formData.whatsappCountryCode}
+                  onChange={handleInputChange}
+                  className="w-16 bg-surface-container-low text-on-surface text-xs font-body px-2.5 py-2.5 sm:py-3 rounded-xl border border-surface-container outline-none text-center"
+                  placeholder="+91"
+                  readOnly
+                />
+                <div className="relative flex-1">
+                  <MessageSquare className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-on-surface-variant" />
+                  <input
+                    id="register-whatsapp"
+                    type="tel"
+                    name="whatsappNumber"
+                    value={formData.whatsappNumber}
+                    onChange={handleInputChange}
+                    onBlur={() => handleBlur('whatsappNumber')}
+                    disabled={formData.sameAsPhone}
+                    placeholder="WhatsApp contact"
+                    {...errorProps('whatsappNumber')}
+                    className={`w-full bg-surface-container-low text-on-surface text-xs font-body pl-10 pr-3.5 py-2.5 sm:py-3 rounded-xl border outline-none focus:border-primary focus:bg-surface transition-colors disabled:opacity-60 ${visibleError('whatsappNumber') ? 'border-error' : 'border-surface-container'}`}
+                  />
+                </div>
+              </div>
+              {fieldError('whatsappNumber')}
+            </div>
+
+            {/* Communication Preferences Checkboxes */}
+            <div className="space-y-2 pt-2 border-t border-surface-container-low">
+              <span className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface">
+                Communication & Consent Preferences
+              </span>
+
+              <label className="flex items-start gap-2.5 text-xs font-body text-on-surface cursor-pointer">
+                <input
+                  type="checkbox"
+                  name="consentWhatsapp"
+                  checked={formData.consentWhatsapp}
+                  onChange={handleInputChange}
+                  className="rounded border-surface-container text-primary focus:ring-primary h-4 w-4 mt-0.5"
+                />
+                <span>I agree to receive transactional shopping and order updates through WhatsApp.</span>
+              </label>
+
+              <label className="flex items-start gap-2.5 text-xs font-body text-on-surface cursor-pointer">
+                <input
+                  type="checkbox"
+                  name="consentEmail"
+                  checked={formData.consentEmail}
+                  onChange={handleInputChange}
+                  className="rounded border-surface-container text-primary focus:ring-primary h-4 w-4 mt-0.5"
+                />
+                <span>I agree to receive transactional shopping and order updates through Email.</span>
+              </label>
+
+              <label className="flex items-start gap-2.5 text-xs font-body text-on-surface-variant cursor-pointer">
+                <input
+                  type="checkbox"
+                  name="consentMarketing"
+                  checked={formData.consentMarketing}
+                  onChange={handleInputChange}
+                  className="rounded border-surface-container text-primary focus:ring-primary h-4 w-4 mt-0.5"
+                />
+                <span>I agree to receive occasional archival drops, newsletters, and promotional alerts (optional).</span>
+              </label>
+            </div>
+
             <div>
               <label htmlFor="register-password" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">
                 Vault Security Passcode
@@ -374,3 +685,4 @@ export default function Register() {
     </div>
   );
 }
+

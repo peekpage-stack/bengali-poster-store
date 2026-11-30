@@ -36,9 +36,36 @@ export const PaymentBadge = ({ status, paymentMethod }) => (
   </span>
 );
 
-export default function OrderRow({ order, onView, onDelivery, deliveryLoading = false }) {
+const INELIGIBLE_DELETION_STATUSES = new Set(['SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED']);
+
+export default function OrderRow({
+  order,
+  onView,
+  onDelivery,
+  onDelete,
+  deliveryLoading = false,
+  selected = false,
+  onToggleSelect,
+}) {
+  const canDelete = Boolean(
+    onDelete
+    && !order.is_deleted
+    && !order.deletion_scheduled_for
+    && !INELIGIBLE_DELETION_STATUSES.has(order.status)
+  );
   return (
-    <tr className="border-t border-line/70 hover:bg-sand/20 transition-colors">
+    <tr className={`border-t border-line/70 transition-colors ${selected ? 'bg-terracotta-tint/25' : 'hover:bg-sand/20'}`}>
+      {onToggleSelect && (
+        <td className="w-10 px-4 py-3">
+          <input
+            type="checkbox"
+            checked={selected}
+            onChange={() => onToggleSelect(order.id)}
+            aria-label={`Select order #${order.id}`}
+            className="h-4 w-4 rounded border-line text-terracotta focus:ring-terracotta cursor-pointer accent-terracotta"
+          />
+        </td>
+      )}
       <td className="px-4 py-3">
         <p className="font-semibold text-ink">{order.displayId || `#${order.id}`}</p>
         {order.trackingNumber && (
@@ -70,11 +97,11 @@ export default function OrderRow({ order, onView, onDelivery, deliveryLoading = 
           <PaymentBadge status={order.paymentStatus || order.payment_status} paymentMethod={order.paymentMethod || order.payment_method} />
         </div>
       </td>
-      {(onView || onDelivery) && (
+      {(onView || onDelivery || onDelete) && (
         <td className="px-4 py-3">
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             {onView && <button type="button" className="btn btn-outline btn-sm" onClick={() => onView(order.id)}>Details</button>}
-            {onDelivery && order.status !== 'CANCELLED' && order.status !== 'REFUNDED' && (
+            {onDelivery && order.status !== 'CANCELLED' && order.status !== 'REFUNDED' && !order.is_deleted && (
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
@@ -82,6 +109,16 @@ export default function OrderRow({ order, onView, onDelivery, deliveryLoading = 
                 disabled={deliveryLoading}
               >
                 {deliveryLoading ? 'Loading…' : 'Update'}
+              </button>
+            )}
+            {canDelete && (
+              <button
+                type="button"
+                className="btn btn-outline btn-sm border-danger/30 text-danger hover:border-danger hover:bg-red-50"
+                onClick={() => onDelete(order)}
+                aria-label={`Delete order #${order.id}`}
+              >
+                Delete
               </button>
             )}
           </div>

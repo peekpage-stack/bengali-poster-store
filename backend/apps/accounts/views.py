@@ -39,6 +39,8 @@ from .serializers import (
     PasswordResetRequestSerializer,
     PasswordResetConfirmSerializer,
     CustomerLogoutSerializer,
+    GuardianVerificationSubmitSerializer,
+    GuardianWithdrawConsentSerializer,
 )
 from .token_security import (
     PASSWORD_VERSION_CLAIM,
@@ -46,11 +48,12 @@ from .token_security import (
     password_version,
     password_version_matches,
 )
+from .security import CustomerLoginSecurityService
+from utils.rate_limiting import TokenBucketThrottle, BotProtectionService
 from .throttles import (
     PasswordResetConfirmThrottle,
     PasswordResetEmailThrottle,
     PasswordResetIPThrottle,
-    CustomerLoginIdentifierThrottle,
     CustomerLoginIPThrottle,
     CustomerLogoutThrottle,
     CustomerRegistrationIPThrottle,
@@ -144,10 +147,16 @@ class RegisterView(APIView):
     """
     authentication_classes = []
     permission_classes = [AllowAny]
-    throttle_classes = [CustomerRegistrationIPThrottle]
+    throttle_classes = [CustomerRegistrationIPThrottle, TokenBucketThrottle]
+    token_bucket_scope = 'auth_register'
 
     def post(self, request):
-        serializer = CustomerRegisterSerializer(data=request.data)
+        # Honeypot bot protection
+        is_clean, bot_error = BotProtectionService.inspect_request(request, request.data)
+        if not is_clean:
+            return Response({'error': bot_error, 'code': 'bot_detected'}, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = CustomerRegisterSerializer(data=request.data, context={'request': request})
         if serializer.is_valid():
             user = serializer.save()
             tokens = get_tokens_for_user(user)
@@ -178,38 +187,91 @@ class LoginView(APIView):
     """
     POST /api/auth/login/[cite: 1]
     Authenticates a customer using either Email ID or Phone Number and Password.
+    Protected with rate limiting, brute-force protection, progressive lockout,
+    timing attack mitigation, and security event logging.
     """
     authentication_classes = []
     permission_classes = [AllowAny]
-    throttle_classes = [CustomerLoginIPThrottle, CustomerLoginIdentifierThrottle]
+    throttle_classes = [CustomerLoginIPThrottle]
 
     def post(self, request):
         serializer = CustomerLoginSerializer(data=request.data)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
-        identifier = serializer.validated_data['identifier'].strip()
+        raw_identifier = serializer.validated_data['identifier']
         password = serializer.validated_data['password']
+        client_ip = CustomerLoginSecurityService.get_client_ip(request)
+        user_agent = request.META.get('HTTP_USER_AGENT', '')
 
-        # Look up user by matching either Email (case-insensitive) or Phone Number
+        # 1. Pre-authentication check: lockout and rate-limiting
+        is_allowed, block_reason, retry_after = CustomerLoginSecurityService.check_login_permitted(
+            raw_identifier, client_ip
+        )
+        if not is_allowed:
+            resp_data = {
+                'error': 'Too many failed login attempts. Please try again later.',
+                'detail': 'Account temporarily locked due to multiple failed login attempts.',
+                'retry_after': retry_after,
+            }
+            response = Response(resp_data, status=status.HTTP_429_TOO_MANY_REQUESTS)
+            response['Retry-After'] = str(retry_after)
+            return response
+
+        # 2. Look up user by matching either Email (case-insensitive) or Phone Number
         user = User.objects.filter(
-            Q(email__iexact=identifier) | Q(phone=identifier)
+            Q(email__iexact=raw_identifier.strip()) | Q(phone=raw_identifier.strip())
         ).first()
 
-        # Verify user exists and password matches the stored hash
-        if not user or not user.check_password(password):
+        # 3. Verify user exists and credentials are correct
+        # Use constant-time comparison to prevent user enumeration via timing
+        if not user:
+            CustomerLoginSecurityService.execute_constant_time_dummy_check(password)
+            is_locked, lockout_duration, attempts_left = CustomerLoginSecurityService.record_failed_attempt(
+                raw_identifier, client_ip, user_agent=user_agent, user=None
+            )
+            if is_locked:
+                resp_data = {
+                    'error': 'Too many failed login attempts. Please try again later.',
+                    'detail': 'Account temporarily locked due to multiple failed login attempts.',
+                    'retry_after': lockout_duration,
+                }
+                response = Response(resp_data, status=status.HTTP_429_TOO_MANY_REQUESTS)
+                response['Retry-After'] = str(lockout_duration)
+                return response
+
             return Response(
-                {'error': 'Invalid email/phone or password.'},
+                {'error': 'Unable to log in. Please check your credentials or try again later.'},
                 status=status.HTTP_401_UNAUTHORIZED
             )
 
+        if not user.check_password(password):
+            is_locked, lockout_duration, attempts_left = CustomerLoginSecurityService.record_failed_attempt(
+                raw_identifier, client_ip, user_agent=user_agent, user=user
+            )
+            if is_locked:
+                resp_data = {
+                    'error': 'Too many failed login attempts. Please try again later.',
+                    'detail': 'Account temporarily locked due to multiple failed login attempts.',
+                    'retry_after': lockout_duration,
+                }
+                response = Response(resp_data, status=status.HTTP_429_TOO_MANY_REQUESTS)
+                response['Retry-After'] = str(lockout_duration)
+                return response
+
+            return Response(
+                {'error': 'Unable to log in. Please check your credentials or try again later.'},
+                status=status.HTTP_401_UNAUTHORIZED
+            )
+
+        # 4. Check account status (inactive or deleted)
         if not user.is_active or user.is_deleted:
             return Response(
                 {'error': 'This customer account is inactive or has been closed.', 'code': 'inactive_account'},
                 status=status.HTTP_403_FORBIDDEN
             )
 
-        # Check for active temporary or permanent ban
+        # 5. Check for active temporary or permanent ban
         active_ban = user.get_active_ban()
         if active_ban:
             is_temp = active_ban.ban_type == 'TEMPORARY'
@@ -227,6 +289,11 @@ class LoginView(APIView):
                 status=status.HTTP_403_FORBIDDEN
             )
 
+        # 6. Login successful: clear lockout & failed attempts, log security event
+        CustomerLoginSecurityService.record_login_success(
+            raw_identifier, client_ip, user_agent=user_agent, user=user
+        )
+
         # Issue SimpleJWT tokens
         tokens = get_tokens_for_user(user)
 
@@ -242,6 +309,7 @@ class MeView(APIView):
     GET /api/auth/me/[cite: 1]
     Returns the profile of the currently authenticated customer.
     Requires Header: 'Authorization: Bearer <access_token>'
+    Strictly scoped to request.user - prevents IDOR.
     """
     permission_classes = [IsAuthenticated]
 
@@ -249,22 +317,52 @@ class MeView(APIView):
         serializer = CustomerProfileSerializer(request.user)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
+    def patch(self, request):
+        """
+        PATCH /api/auth/me/
+        Allows authenticated customers to update their own profile (full_name, phone).
+        Prevents IDOR by strictly binding update to request.user.
+        """
+        user = request.user
+        serializer = CustomerProfileSerializer(user, data=request.data, partial=True, context={'request': request})
+        if serializer.is_valid():
+            serializer.save()
+            return Response(serializer.data, status=status.HTTP_200_OK)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
 
 class PasswordResetRequestView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
-    throttle_classes = [PasswordResetIPThrottle, PasswordResetEmailThrottle]
+    throttle_classes = [PasswordResetIPThrottle, PasswordResetEmailThrottle, TokenBucketThrottle]
+    token_bucket_scope = 'auth_password_reset'
 
     def post(self, request):
+        is_clean, bot_error = BotProtectionService.inspect_request(request, request.data)
+        if not is_clean:
+            return Response({'error': bot_error, 'code': 'bot_detected'}, status=status.HTTP_400_BAD_REQUEST)
+
         serializer = PasswordResetRequestSerializer(data=request.data)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
         email_address = serializer.validated_data['email']
+        client_ip = CustomerLoginSecurityService.get_client_ip(request)
+        user_agent = request.META.get('HTTP_USER_AGENT', '')
+
         user = User.objects.filter(
             email__iexact=email_address,
             is_active=True,
         ).first()
+
+        CustomerLoginSecurityService.log_security_event(
+            event_type='PASSWORD_RESET_REQUEST',
+            identifier=email_address,
+            ip_address=client_ip,
+            user_agent=user_agent,
+            user=user,
+            details={'account_found': bool(user)}
+        )
 
         if user:
             _queue_password_reset_email(user)
@@ -281,6 +379,9 @@ class PasswordResetConfirmView(APIView):
         serializer = PasswordResetConfirmSerializer(data=request.data)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        client_ip = CustomerLoginSecurityService.get_client_ip(request)
+        user_agent = request.META.get('HTTP_USER_AGENT', '')
 
         try:
             user_id = get_user_model()._meta.pk.to_python(
@@ -312,6 +413,25 @@ class PasswordResetConfirmView(APIView):
             user.set_password(new_password)
             user.save(update_fields=['password'])
 
+            # Automatically clear lockout and reset failed attempts for this user upon verified reset
+            if user.email:
+                CustomerLoginSecurityService.reset_account_lockout(
+                    user.email, reason="Password reset completed"
+                )
+            if user.phone:
+                CustomerLoginSecurityService.reset_account_lockout(
+                    user.phone, reason="Password reset completed"
+                )
+
+            CustomerLoginSecurityService.log_security_event(
+                event_type='PASSWORD_RESET_SUCCESS',
+                identifier=user.email or user.phone or str(user.pk),
+                ip_address=client_ip,
+                user_agent=user_agent,
+                user=user,
+                details={'message': 'Password reset confirmed and lockout cleared'}
+            )
+
         return Response(
             {'detail': 'Your password has been changed successfully.'},
             status=status.HTTP_200_OK,
@@ -326,6 +446,7 @@ class PasswordResetConfirmView(APIView):
 
 
 class PasswordAwareTokenRefreshView(TokenRefreshView):
+    permission_classes = [AllowAny]
     serializer_class = PasswordVersionTokenRefreshSerializer
     throttle_classes = [CustomerTokenRefreshThrottle]
 
@@ -353,3 +474,184 @@ class CustomerLogoutView(APIView):
         if user and password_version_matches(refresh, user):
             refresh.blacklist()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# ============================================================================
+# Phase 6: Parent/Guardian Verification Views (DPDP Act, 2023 Compliance)
+# ============================================================================
+
+class GuardianVerificationInfoView(APIView):
+    """
+    GET /api/auth/guardian/verify-info/?token=<token>
+    Public verification metadata retrieval for parent/guardian.
+    Exposes only lawful disclosures under DPDP Act 2023 §9 (Data Minimization).
+    """
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [TokenBucketThrottle]
+    token_bucket_scope = 'general_api'
+
+    def get(self, request):
+        from rest_framework.exceptions import ValidationError
+        token_str = request.query_params.get('token', '').strip()
+        if not token_str:
+            return Response({'error': 'Verification token is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        from .guardian_service import GuardianVerificationService
+        try:
+            info = GuardianVerificationService.get_token_info(token_str)
+            return Response(info, status=status.HTTP_200_OK)
+        except ValidationError as err:
+            return Response(err.detail, status=status.HTTP_400_BAD_REQUEST)
+
+
+class GuardianVerificationSubmitView(APIView):
+    """
+    POST /api/auth/guardian/verify/
+    Verifiable parental consent submission endpoint under DPDP Act 2023.
+    Requires token, 6-digit OTP, adulthood declaration, and statutory consent acceptance.
+    """
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [TokenBucketThrottle]
+    token_bucket_scope = 'auth_otp'
+
+    def post(self, request):
+        from rest_framework.exceptions import ValidationError
+        serializer = GuardianVerificationSubmitSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        data = serializer.validated_data
+        from .guardian_service import GuardianVerificationService
+        ip = CustomerLoginSecurityService.get_client_ip(request)
+        ua = request.META.get('HTTP_USER_AGENT', '')
+
+        try:
+            guardian = GuardianVerificationService.verify_guardian_consent(
+                token_str=data['token'],
+                otp_code=data['otp_code'],
+                adulthood_declaration=data['adulthood_declaration'],
+                consent_accepted=data['consent_accepted'],
+                ip_address=ip,
+                user_agent=ua,
+                preferences={
+                    'notify_order_placed': data.get('notify_order_placed', True),
+                    'notify_order_status': data.get('notify_order_status', True),
+                    'notify_payment': data.get('notify_payment', True),
+                }
+            )
+            return Response({
+                'success': True,
+                'message': 'Parental consent successfully verified. Account activated for order placement.',
+                'guardian': {
+                    'guardian_name': guardian.guardian_name,
+                    'verification_status': guardian.verification_status,
+                    'verified_at': guardian.verified_at,
+                    'consent_version': guardian.consent_version,
+                }
+            }, status=status.HTTP_200_OK)
+        except ValidationError as err:
+            return Response(err.detail, status=status.HTTP_400_BAD_REQUEST)
+
+
+class GuardianResendTokenView(APIView):
+    """
+    POST /api/auth/guardian/resend/
+    Dispatches a fresh single-use verification link and OTP to the lawful guardian.
+    """
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [TokenBucketThrottle]
+    token_bucket_scope = 'auth_otp'
+
+    def post(self, request):
+        user = request.user
+        if not user.is_under_18:
+            return Response({'error': 'Parental verification is only required for customers under 18.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        guardian = getattr(user, 'guardian', None)
+        if not guardian:
+            return Response({'error': 'No parent/guardian information found on this account.'}, status=status.HTTP_404_NOT_FOUND)
+
+        if guardian.verification_status == 'VERIFIED':
+            return Response({'message': 'Parental consent is already verified.'}, status=status.HTTP_200_OK)
+
+        from .guardian_service import GuardianVerificationService
+        ip = CustomerLoginSecurityService.get_client_ip(request)
+        token_obj, raw_token, raw_otp = GuardianVerificationService.create_verification_token(guardian, ip_address=ip)
+
+        return Response({
+            'success': True,
+            'message': f"A new verification link and code has been dispatched to {guardian.guardian_email}.",
+            'expires_at': token_obj.expires_at,
+        }, status=status.HTTP_200_OK)
+
+
+class GuardianWithdrawConsentView(APIView):
+    """
+    POST /api/auth/guardian/withdraw/
+    Allows lawful parent/guardian to withdraw statutory consent under DPDP Act 2023.
+    """
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [TokenBucketThrottle]
+    token_bucket_scope = 'general_api'
+
+    def post(self, request):
+        from rest_framework.exceptions import ValidationError
+        serializer = GuardianWithdrawConsentSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        token_str = serializer.validated_data.get('token', '').strip()
+        reason = serializer.validated_data.get('reason', '')
+        ip = CustomerLoginSecurityService.get_client_ip(request)
+        ua = request.META.get('HTTP_USER_AGENT', '')
+
+        from .models import GuardianVerificationToken
+        from .guardian_service import GuardianVerificationService
+
+        token = GuardianVerificationToken.objects.filter(token=token_str).first()
+        if not token:
+            return Response({'error': 'Invalid or unrecognised verification token.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        guardian = GuardianVerificationService.withdraw_guardian_consent(
+            guardian=token.guardian,
+            reason=reason,
+            ip_address=ip,
+            user_agent=ua,
+        )
+
+        return Response({
+            'success': True,
+            'message': 'Parental consent has been successfully withdrawn. Minor account checkout has been suspended.',
+            'verification_status': guardian.verification_status,
+            'withdrawn_at': guardian.withdrawn_at,
+        }, status=status.HTTP_200_OK)
+
+
+class GuardianStatusView(APIView):
+    """
+    GET /api/auth/guardian/status/
+    Returns the minor customer's current guardian verification status.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        user = request.user
+        guardian = getattr(user, 'guardian', None)
+        return Response({
+            'age': user.age,
+            'is_under_18': user.is_under_18,
+            'age_category': user.age_category,
+            'is_guardian_verified': user.is_guardian_verified(),
+            'guardian': {
+                'guardian_name': guardian.guardian_name,
+                'guardian_email': guardian.guardian_email,
+                'guardian_phone': guardian.guardian_phone,
+                'relationship': guardian.relationship,
+                'verification_status': guardian.verification_status,
+                'verified_at': guardian.verified_at,
+                'withdrawn_at': guardian.withdrawn_at,
+            } if guardian else None
+        }, status=status.HTTP_200_OK)

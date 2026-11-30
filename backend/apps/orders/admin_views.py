@@ -39,6 +39,14 @@ from .serializers import (
     ReturnRequestReviewSerializer,
 )
 from .services.audit import write_order_audit
+from .services.deletion import (
+    OrderDeletionConflict,
+    OrderDeletionExpired,
+    cancel_order_deletion,
+    finalize_expired_order_deletions,
+    schedule_order_deletion,
+    serialize_pending_deletion,
+)
 from .services.fulfillment import FulfillmentError, update_order_fulfillment
 from .services.documents import (
     get_invoice_data,
@@ -109,11 +117,20 @@ class AdminPortalOrderListView(generics.ListAPIView):
     pagination_class = AdminPortalOrderPagination
 
     def get_queryset(self):
+        finalize_expired_order_deletions()
         qs = (
             Order.objects.select_related('user')
             .prefetch_related('items__poster')
             .order_by('-created_at', '-pk')
         )
+
+        # -- soft deletion filter --
+        include_deleted = self.request.query_params.get('include_deleted', 'false').strip().lower() == 'true'
+        deleted_only = self.request.query_params.get('deleted_only', 'false').strip().lower() == 'true'
+        if deleted_only:
+            qs = qs.filter(is_deleted=True)
+        elif not include_deleted:
+            qs = qs.filter(is_deleted=False, deletion_scheduled_for__isnull=True)
 
         # -- status filter --
         status_filter = self.request.query_params.get('status', '').strip().upper()
@@ -208,6 +225,7 @@ class AdminPortalOrderDetailView(generics.RetrieveAPIView):
     serializer_class = AdminOrderDetailSerializer
 
     def get_queryset(self):
+        finalize_expired_order_deletions()
         return (
             Order.objects.select_related('user')
             .prefetch_related('items__poster', 'status_history')
@@ -296,6 +314,16 @@ class AdminPortalOrderUpdateView(APIView):
                 'Order saved but its audit log entry could not be written to MongoDB. '
                 'Manual reconciliation may be required.'
             )
+        if serializer.validated_data.get('notify_customer'):
+            try:
+                from .services.notifications import send_shipping_notification
+                resp_data['notification'] = send_shipping_notification(
+                    order,
+                    actor_username=request.admin_user['username'],
+                    custom_note=serializer.validated_data.get('status_note') or serializer.validated_data.get('note'),
+                )
+            except Exception as notif_err:
+                resp_data['notification'] = {'success': False, 'error': str(notif_err)}
         return Response(resp_data, status=status.HTTP_200_OK)
 
 
@@ -854,13 +882,14 @@ class AdminPortalReturnRequestReviewView(APIView):
         ret.save()
 
         order = ret.order
+        previous_order_status = order.status
         # When return is received or completed, update order status accordingly
         if new_status == 'ITEMS_RECEIVED' and order.status != 'RETURNED':
             order.status = 'RETURNED'
             order.save(update_fields=['status', 'updated_at'])
             OrderStatusHistory.objects.create(
                 order=order,
-                previous_status=order.status,
+                previous_status=previous_order_status,
                 new_status='RETURNED',
                 actor_type='ADMIN',
                 changed_by=request.admin_user.get('username', 'admin'),
@@ -873,7 +902,7 @@ class AdminPortalReturnRequestReviewView(APIView):
             order.save(update_fields=['status', 'payment_status', 'updated_at'])
             OrderStatusHistory.objects.create(
                 order=order,
-                previous_status=order.status,
+                previous_status=previous_order_status,
                 new_status='REFUNDED',
                 actor_type='ADMIN',
                 changed_by=request.admin_user.get('username', 'admin'),
@@ -950,6 +979,7 @@ class AdminPortalOrderCsvExportView(APIView):
             'Internal Notes',
         ])
 
+        from utils.security_validation import sanitize_csv_cell
         for o in qs:
             items = list(o.items.all())
             items_count = sum(item.quantity for item in items)
@@ -958,28 +988,271 @@ class AdminPortalOrderCsvExportView(APIView):
             writer.writerow([
                 o.id,
                 o.created_at.strftime('%Y-%m-%d %H:%M') if o.created_at else '',
-                o.user.full_name if o.user else o.full_name,
-                o.user.email if o.user else '',
-                o.phone,
-                o.city,
-                o.pincode,
-                o.get_status_display(),
-                o.get_payment_status_display() if hasattr(o, 'get_payment_status_display') else o.payment_status,
-                o.payment_method,
+                sanitize_csv_cell(o.user.full_name if o.user else o.full_name),
+                sanitize_csv_cell(o.user.email if o.user else ''),
+                sanitize_csv_cell(o.phone),
+                sanitize_csv_cell(o.city),
+                sanitize_csv_cell(o.pincode),
+                sanitize_csv_cell(o.get_status_display()),
+                sanitize_csv_cell(o.get_payment_status_display() if hasattr(o, 'get_payment_status_display') else o.payment_status),
+                sanitize_csv_cell(o.payment_method),
                 items_count,
                 f"{subtotal:.2f}",
                 f"{float(o.discount_amount):.2f}",
                 f"{float(o.shipping_charge):.2f}",
                 f"{float(o.tax_amount):.2f}",
                 f"{float(o.total_amount):.2f}",
-                o.courier_name or '',
-                o.tracking_number or '',
-                o.tracking_url or '',
-                (o.delivery_notes or '').replace('\n', ' '),
-                (o.internal_notes or '').replace('\n', ' '),
+                sanitize_csv_cell(o.courier_name or ''),
+                sanitize_csv_cell(o.tracking_number or ''),
+                sanitize_csv_cell(o.tracking_url or ''),
+                sanitize_csv_cell((o.delivery_notes or '').replace('\n', ' ')),
+                sanitize_csv_cell((o.internal_notes or '').replace('\n', ' ')),
             ])
 
         filename = f"orders_export_{timezone.now().strftime('%Y%m%d_%H%M%S')}.csv"
         response = HttpResponse(output.getvalue(), content_type='text/csv; charset=utf-8')
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         return response
+
+
+# ---------------------------------------------------------------------------
+# Scheduled Order Soft-Deletion (15-minute cancellation window)
+# ---------------------------------------------------------------------------
+
+@method_decorator(never_cache, name='dispatch')
+class AdminPortalOrderDeleteView(APIView):
+    """
+    DELETE /api/admin-portal/orders/<pk>/delete/
+    Schedules an eligible order for soft deletion in 15 minutes.
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+
+    def delete(self, request, pk):
+        try:
+            order = schedule_order_deletion(pk, request.admin_user)
+        except Order.DoesNotExist:
+            return Response({'error': 'Order not found.'}, status=status.HTTP_404_NOT_FOUND)
+        except OrderDeletionConflict as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        payload = serialize_pending_deletion(order)
+        payload['message'] = (
+            f'Order #{order.id} scheduled for deletion at {payload["deletion_scheduled_for_ist"]}. '
+            'You have 15 minutes to cancel.'
+        )
+        return Response(payload, status=status.HTTP_200_OK)
+
+
+@method_decorator(never_cache, name='dispatch')
+class AdminPortalOrderCancelDeletionView(APIView):
+    """
+    POST /api/admin-portal/orders/<pk>/cancel-deletion/
+    Cancels a scheduled order deletion within the 15-minute grace window.
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+
+    def post(self, request, pk):
+        try:
+            order = cancel_order_deletion(pk, request.admin_user)
+        except Order.DoesNotExist:
+            return Response({'error': 'Order not found.'}, status=status.HTTP_404_NOT_FOUND)
+        except OrderDeletionExpired as exc:
+            return Response({'error': str(exc), 'code': 'deletion_expired'}, status=status.HTTP_410_GONE)
+        except OrderDeletionConflict as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(
+            {
+                'message': f'Deletion cancelled for Order #{order.id}. The order is active again.',
+                'order_id': order.id,
+                'order': AdminOrderDetailSerializer(order).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+@method_decorator(never_cache, name='dispatch')
+class AdminPortalOrderPendingDeletionsView(APIView):
+    """
+    GET /api/admin-portal/orders/pending-deletions/
+    Finalizes any expired deletions and returns all active pending order deletions
+    with server timestamps for synchronized frontend countdowns.
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+
+    def get(self, request):
+        now = timezone.now()
+        finalize_expired_order_deletions(now=now)
+        pending = (
+            Order.objects.filter(
+                is_deleted=False,
+                deletion_scheduled_for__isnull=False,
+                deletion_scheduled_for__gt=now,
+            )
+            .order_by('deletion_scheduled_for')
+        )
+        return Response(
+            {
+                'server_now': now.isoformat(),
+                'results': [serialize_pending_deletion(order, now=now) for order in pending],
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+@method_decorator(never_cache, name='dispatch')
+class AdminPortalOrderBulkStatusView(APIView):
+    """
+    POST /api/admin-portal/orders/bulk-status/
+    Per-record partial-success bulk order status update reusing update_order_fulfillment.
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+
+    def post(self, request):
+        from django.utils.dateparse import parse_datetime
+        from .services.fulfillment import ALLOWED_STATUS_TRANSITIONS
+
+        raw_orders = request.data.get('orders')
+        raw_ids = request.data.get('ids')
+        target_status = str(request.data.get('status') or '').strip().upper()
+        delivery_notes = str(request.data.get('delivery_notes') or '').strip()
+        cancellation_reason = str(request.data.get('cancellation_reason') or '').strip()
+
+        allowed_statuses = {c[0] for c in Order.STATUS_CHOICES}
+        if target_status not in allowed_statuses:
+            return Response(
+                {'error': f'Invalid order status "{target_status}".'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if target_status == 'CANCELLED' and not cancellation_reason:
+            return Response(
+                {'error': 'A cancellation reason is required when bulk cancelling orders.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        items = []
+        seen_ids = set()
+        if isinstance(raw_orders, list) and raw_orders:
+            for entry in raw_orders:
+                if not isinstance(entry, dict):
+                    return Response({'error': 'Each order entry must be an object.'}, status=status.HTTP_400_BAD_REQUEST)
+                try:
+                    oid = int(entry.get('id'))
+                except (TypeError, ValueError):
+                    return Response({'error': 'Invalid order ID in payload.'}, status=status.HTTP_400_BAD_REQUEST)
+                if oid in seen_ids:
+                    return Response({'error': f'Duplicate order ID #{oid} in bulk request.'}, status=status.HTTP_400_BAD_REQUEST)
+                seen_ids.add(oid)
+                items.append({'id': oid, 'expected_updated_at': entry.get('expected_updated_at')})
+        elif isinstance(raw_ids, list) and raw_ids:
+            for raw_id in raw_ids:
+                try:
+                    oid = int(raw_id)
+                except (TypeError, ValueError):
+                    return Response({'error': 'Invalid order ID in payload.'}, status=status.HTTP_400_BAD_REQUEST)
+                if oid in seen_ids:
+                    return Response({'error': f'Duplicate order ID #{oid} in bulk request.'}, status=status.HTTP_400_BAD_REQUEST)
+                seen_ids.add(oid)
+                items.append({'id': oid, 'expected_updated_at': None})
+        else:
+            return Response({'error': 'Provide a non-empty list of orders to update.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        finalize_expired_order_deletions()
+
+        actor_username = request.admin_user.get('username', 'admin')
+        actor_id = str(request.admin_user.get('_id', ''))
+        results = []
+        succeeded_count = 0
+        failed_count = 0
+
+        for entry in items:
+            oid = entry['id']
+            expected_raw = entry.get('expected_updated_at')
+            try:
+                order_obj = Order.objects.get(pk=oid)
+            except Order.DoesNotExist:
+                failed_count += 1
+                results.append({'id': oid, 'label': f'Order #{oid}', 'status': 'failed', 'message': 'Order not found.'})
+                continue
+
+            if expected_raw:
+                expected_dt = parse_datetime(str(expected_raw))
+                if expected_dt is None:
+                    failed_count += 1
+                    results.append({'id': oid, 'label': f'Order #{oid}', 'status': 'failed', 'message': 'Invalid timestamp format.'})
+                    continue
+                if timezone.is_naive(expected_dt):
+                    expected_dt = timezone.make_aware(expected_dt, dt_timezone.utc)
+            else:
+                expected_dt = order_obj.updated_at
+
+            if order_obj.status == target_status and not order_obj.is_deleted and order_obj.deletion_scheduled_for is None:
+                failed_count += 1
+                results.append({
+                    'id': oid,
+                    'label': f'Order #{oid}',
+                    'status': 'failed',
+                    'message': f'Order is already in status {order_obj.get_status_display()}.',
+                })
+                continue
+
+            values = {
+                'status': target_status,
+                'expected_updated_at': expected_dt,
+            }
+            if delivery_notes:
+                values['delivery_notes'] = delivery_notes
+            if target_status == 'CANCELLED':
+                values['cancellation_reason'] = cancellation_reason
+
+            try:
+                update_result = update_order_fulfillment(oid, actor_username, values, actor_id=actor_id)
+                updated_order = update_result['order']
+                succeeded_count += 1
+                results.append({
+                    'id': oid,
+                    'label': f'Order #{oid}',
+                    'status': 'success',
+                    'new_status': updated_order.status,
+                    'message': f'Updated to {updated_order.get_status_display()}.',
+                })
+            except FulfillmentError as exc:
+                failed_count += 1
+                results.append({
+                    'id': oid,
+                    'label': f'Order #{oid}',
+                    'status': 'failed',
+                    'message': str(exc),
+                })
+
+        try:
+            from apps.admin_auth.mongo import get_admin_logs_collection
+            get_admin_logs_collection().insert_one({
+                'admin': actor_username,
+                'admin_id': actor_id,
+                'action': 'ORDER_BULK_STATUS',
+                'target_status': target_status,
+                'order_ids': [entry['id'] for entry in items],
+                'succeeded_count': succeeded_count,
+                'failed_count': failed_count,
+                'timestamp': timezone.now(),
+            })
+        except Exception:
+            pass
+
+        return Response(
+            {
+                'total': len(items),
+                'succeeded_count': succeeded_count,
+                'failed_count': failed_count,
+                'results': results,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+

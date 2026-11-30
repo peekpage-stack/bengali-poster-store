@@ -11,6 +11,7 @@ import unicodedata
 from rest_framework import serializers
 from .models import Order, OrderItem, OrderStatusHistory, ReturnRequest
 from .services.fulfillment import allowed_next_statuses
+from utils.security_validation import sanitize_text
 
 
 def get_poster_details(obj, context):
@@ -139,6 +140,11 @@ class AdminOrderListSerializer(serializers.ModelSerializer):
             'dispatch_date',
             'items',
             'items_count',
+            'is_deleted',
+            'deleted_at',
+            'deletion_requested_at',
+            'deletion_scheduled_for',
+            'deletion_requested_by',
             'created_at',
             'updated_at',
         ]
@@ -295,7 +301,7 @@ class CreateOrderSerializer(serializers.Serializer):
     items = CreateOrderItemInputSerializer(many=True, allow_empty=False)
 
     def validate_full_name(self, value):
-        value = value.strip()
+        value = sanitize_text(value, max_length=200)
         if not value:
             raise serializers.ValidationError('Full name is required.')
         return value
@@ -306,13 +312,13 @@ class CreateOrderSerializer(serializers.Serializer):
         return value.strip()
 
     def validate_address(self, value):
-        value = value.strip()
+        value = sanitize_text(value, max_length=500)
         if not value:
             raise serializers.ValidationError('Shipping address is required.')
         return value
 
     def validate_city(self, value):
-        value = value.strip()
+        value = sanitize_text(value, max_length=100)
         if not value:
             raise serializers.ValidationError('City is required.')
         return value

@@ -26,6 +26,10 @@ def password_version_matches(token, user):
 class PasswordVersionJWTAuthentication(JWTAuthentication):
     def get_user(self, validated_token):
         user = super().get_user(validated_token)
+        if getattr(user, 'is_deleted', False):
+            raise AuthenticationFailed('Customer account is no longer active.')
+        if getattr(user, 'is_banned', False):
+            raise AuthenticationFailed('Customer account has been suspended.')
         if not password_version_matches(validated_token, user):
             raise AuthenticationFailed('Customer session is no longer valid. Please sign in again.')
         return user
@@ -44,7 +48,12 @@ class PasswordVersionTokenRefreshSerializer(TokenRefreshSerializer):
         except (KeyError, TokenError, get_user_model().DoesNotExist):
             raise InvalidToken('Token is invalid or expired.')
 
-        if not user.is_active or not password_version_matches(refresh, user):
+        if (
+            not user.is_active
+            or getattr(user, 'is_deleted', False)
+            or getattr(user, 'is_banned', False)
+            or not password_version_matches(refresh, user)
+        ):
             raise InvalidToken('Token is invalid or expired.')
 
         return super().validate(attrs)

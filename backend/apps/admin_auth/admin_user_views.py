@@ -11,6 +11,7 @@ from django.utils import timezone
 from django.conf import settings
 import bcrypt
 import jwt
+import re
 import secrets
 from rest_framework import generics, status, serializers
 from rest_framework.response import Response
@@ -109,7 +110,7 @@ class AdminUserListCreateView(generics.ListCreateAPIView):
             is_active_filter = request.query_params.get('is_active')
 
             if username_filter:
-                query['username'] = {'$regex': username_filter, '$options': 'i'}
+                query['username'] = {'$regex': re.escape(username_filter), '$options': 'i'}
             if role_filter:
                 query['admin_role'] = role_filter
             if is_active_filter is not None:
@@ -129,7 +130,8 @@ class AdminUserListCreateView(generics.ListCreateAPIView):
             # Pagination metadata
             total = admin_col.count_documents(query)
             page = max(1, int(request.query_params.get('page', 1)))
-            page_size = min(100, max(1, int(request.query_params.get('page_size', self.page_size))))
+            default_page_size = AdminUserPagination.page_size
+            page_size = min(100, max(1, int(request.query_params.get('page_size', default_page_size))))
             admin_users = list(
                 admin_col.find(query)
                 .sort('created_at', -1)
@@ -147,7 +149,7 @@ class AdminUserListCreateView(generics.ListCreateAPIView):
 
         except PyMongoError as e:
             return Response(
-                {'error': f'Database error: {str(e)}'},
+                {'error': 'Administrator database is temporarily unavailable.'},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE
             )
         except ValueError:
@@ -190,7 +192,7 @@ class AdminUserListCreateView(generics.ListCreateAPIView):
             username_exists = admin_col.find_one({'username': username})
         except PyMongoError as e:
             return Response(
-                {'error': f'Database error: {str(e)}'},
+                {'error': 'Administrator database is temporarily unavailable.'},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE
             )
         if not role:
@@ -233,11 +235,10 @@ class AdminUserListCreateView(generics.ListCreateAPIView):
                 'timestamp': timezone.now(),
             })
 
-            # Return without password
-            admin_user.pop('password', None)
+            # Return sanitized admin user without _id or password
             return Response({
                 'message': 'Admin user created successfully.',
-                'admin_user': admin_user,
+                'admin_user': self.serialize_admin_user(admin_user),
             }, status=status.HTTP_201_CREATED)
 
         except DuplicateKeyError:
@@ -247,7 +248,7 @@ class AdminUserListCreateView(generics.ListCreateAPIView):
             )
         except PyMongoError as e:
             return Response(
-                {'error': f'Database error: {str(e)}'},
+                {'error': 'Administrator database is temporarily unavailable.'},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE
             )
 
@@ -280,7 +281,7 @@ class AdminUserDetailView(generics.GenericAPIView):
 
         except PyMongoError as e:
             return Response(
-                {'error': f'Database error: {str(e)}'},
+                {'error': 'Administrator database is temporarily unavailable.'},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE
             )
 
@@ -301,7 +302,7 @@ class AdminUserDetailView(generics.GenericAPIView):
             existing = admin_col.find_one({'username': pk})
         except PyMongoError as e:
             return Response(
-                {'error': f'Database error: {str(e)}'},
+                {'error': 'Administrator database is temporarily unavailable.'},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE
             )
         if not existing:
@@ -323,7 +324,7 @@ class AdminUserDetailView(generics.GenericAPIView):
                 target_role = get_role(admin_role_id)
             except PyMongoError as e:
                 return Response(
-                    {'error': f'Database error: {str(e)}'},
+                    {'error': 'Administrator database is temporarily unavailable.'},
                     status=status.HTTP_503_SERVICE_UNAVAILABLE
                 )
             if admin_role_id == 'super_admin' or not target_role:
@@ -363,7 +364,7 @@ class AdminUserDetailView(generics.GenericAPIView):
 
         except PyMongoError as e:
             return Response(
-                {'error': f'Database error: {str(e)}'},
+                {'error': 'Administrator database is temporarily unavailable.'},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE
             )
 
@@ -419,7 +420,7 @@ class AdminUserDetailView(generics.GenericAPIView):
 
         except PyMongoError as e:
             return Response(
-                {'error': f'Database error: {str(e)}'},
+                {'error': 'Administrator database is temporarily unavailable.'},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE
             )
 
@@ -454,7 +455,7 @@ class AdminUserPasswordUpdateView(generics.GenericAPIView):
             target = admin_col.find_one({'username': pk})
         except PyMongoError as e:
             return Response(
-                {'error': f'Database error: {str(e)}'},
+                {'error': 'Administrator database is temporarily unavailable.'},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE
             )
         if not target:
@@ -496,6 +497,6 @@ class AdminUserPasswordUpdateView(generics.GenericAPIView):
 
         except PyMongoError as e:
             return Response(
-                {'error': f'Database error: {str(e)}'},
+                {'error': 'Administrator database is temporarily unavailable.'},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE
             )

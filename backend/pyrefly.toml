@@ -1,0 +1,15 @@
+# Pyrefly configuration for PeekPage backend
+# https://pyrefly.dev/docs/configuration/
+
+python_interpreter = ".venv/Scripts/python.exe"
+
+# Source roots — tells Pyrefly that `backend/` is the root so
+# `apps.*` and `utils.*` resolve correctly without a package prefix.
+source_roots = ["."]
+
+# Exclude generated / third-party directories from type-checking
+exclude = [
+    ".venv/**",
+    "**/migrations/**",
+    "**/__pycache__/**",
+]

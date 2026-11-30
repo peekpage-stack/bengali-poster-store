@@ -87,6 +87,7 @@ export function getApiErrorMessage(error, fallback = 'The request could not be c
   const data = error.response?.data;
   if (typeof data?.detail === 'string') return data.detail;
   if (typeof data?.error === 'string') return data.error;
+  if (typeof data?.message === 'string') return data.message;
 
   if (data && typeof data === 'object') {
     const messages = Object.values(data)

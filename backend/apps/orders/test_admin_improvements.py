@@ -521,3 +521,121 @@ class OrderAdminApiViewTests(SimpleTestCase):
             self.assertIn('Chhabi Biswas', content)
             self.assertIn('560.00', content)
             self.assertIn('Special gift packing', content)
+
+    def test_update_view_sends_customer_notification_when_requested(self):
+        from apps.orders.admin_views import AdminPortalOrderUpdateView
+
+        now = timezone.now()
+        fake_order = Mock(
+            id=22,
+            pk=22,
+            updated_at=now,
+            created_at=now,
+            user=Mock(id=1, full_name='Test User', email='test@example.com'),
+            full_name='Test User',
+            phone='9876543210',
+            address='Park Street',
+            city='Kolkata',
+            pincode='700016',
+            billing_address='',
+            total_amount=Decimal('500.00'),
+            discount_amount=Decimal('0.00'),
+            shipping_charge=Decimal('0.00'),
+            tax_amount=Decimal('0.00'),
+            coupon_code='',
+            status='SHIPPED',
+            payment_status='PAID',
+            payment_method='COD',
+            courier_name='Blue Dart',
+            tracking_number='BD12345',
+            tracking_url='',
+            dispatch_date=None,
+            delivery_notes='',
+            internal_notes='',
+            cancellation_reason='',
+            cancelled_at=None,
+            inventory_deducted=True,
+            inventory_restored=False,
+            is_deleted=False,
+            deleted_at=None,
+            deletion_requested_at=None,
+            deletion_scheduled_for=None,
+            deletion_requested_by='',
+            items=Mock(),
+            status_history=Mock(),
+            return_requests=Mock(),
+        )
+        fake_order.get_status_display = Mock(return_value='Shipped')
+        fake_order.get_payment_status_display = Mock(return_value='Paid')
+        fake_order.items = []
+        fake_order.status_history = []
+        fake_order.return_requests = []
+
+        req = self.factory.patch(
+            '/api/admin-portal/orders/22/update/',
+            data={
+                'expected_updated_at': now.isoformat(),
+                'status': 'SHIPPED',
+                'courier_name': 'Blue Dart',
+                'tracking_number': 'BD12345',
+                'notify_customer': True,
+            },
+            format='json',
+        )
+        req.admin_user = self.admin_user
+
+        with patch('apps.orders.admin_views.update_order_fulfillment', return_value={
+            'order': fake_order,
+            'previous_status': 'PACKED',
+            'status_changed': True,
+            'changed_fields': ['status', 'courier_name', 'tracking_number'],
+            'cancelled': False,
+            'undo_action_id': None,
+        }), patch('apps.orders.admin_views._log_order_action', return_value=True), \
+                patch('apps.orders.admin_views.AdminOrderDetailSerializer', return_value=Mock(data={'id': 22, 'status': 'SHIPPED'})), \
+                patch('apps.orders.services.notifications.send_shipping_notification', return_value={
+                    'success': True, 'recipient': 'test@example.com'
+                }) as mock_notify:
+            resp = AdminPortalOrderUpdateView.as_view()(req, pk=22)
+
+        self.assertEqual(resp.status_code, 200)
+        mock_notify.assert_called_once()
+        self.assertEqual(resp.data['notification']['recipient'], 'test@example.com')
+
+    def test_return_review_records_actual_previous_order_status(self):
+        from apps.orders.admin_views import AdminPortalReturnRequestReviewView
+
+        now = timezone.now()
+        fake_order = Mock(id=30, pk=30, status='DELIVERED', payment_status='PAID', save=Mock())
+        fake_ret = Mock(
+            id=5,
+            pk=5,
+            order=fake_order,
+            customer=Mock(full_name='Customer', email='c@example.com'),
+            status='APPROVED',
+            reason='Damaged',
+            admin_notes='',
+            refund_amount=Decimal('250.00'),
+            requested_at=now,
+            updated_at=now,
+            reviewed_by='orders-director',
+            reviewed_at=now,
+            save=Mock(),
+        )
+        fake_ret.get_status_display = Mock(return_value='Items Received')
+
+        req = self.factory.patch(
+            '/api/admin-portal/orders/returns/5/',
+            data={'status': 'ITEMS_RECEIVED'},
+            format='json',
+        )
+        req.admin_user = self.admin_user
+
+        with patch('apps.orders.models.ReturnRequest.objects.select_related') as mock_sel, \
+                patch('apps.orders.models.OrderStatusHistory.objects.create') as mock_hist:
+            mock_sel.return_value.get.return_value = fake_ret
+            resp = AdminPortalReturnRequestReviewView.as_view()(req, pk=5)
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(mock_hist.call_args.kwargs['previous_status'], 'DELIVERED')
+        self.assertEqual(mock_hist.call_args.kwargs['new_status'], 'RETURNED')

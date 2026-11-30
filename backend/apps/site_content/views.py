@@ -11,12 +11,13 @@ from rest_framework.response import Response
 from rest_framework.pagination import PageNumberPagination
 from django.utils import timezone
 
-from .models import SiteContent, SiteSetting, SocialMediaLink
+from .models import SiteContent, SiteSetting, SocialMediaLink, StoreSettings
 from .serializers import (
     SiteContentSerializer,
     SiteContentCreateUpdateSerializer,
     SiteSettingSerializer,
     SocialMediaLinkSerializer,
+    StoreSettingsSerializer,
 )
 from apps.admin_auth.permissions import IsMongoDBAdminAuthenticated
 
@@ -264,3 +265,45 @@ class SocialMediaLinkDetailView(generics.RetrieveUpdateDestroyAPIView):
         except Exception:
             pass
         instance.delete()
+
+
+@method_decorator(never_cache, name='dispatch')
+class StoreSettingsAdminView(generics.RetrieveUpdateAPIView):
+    """
+    GET /api/admin-portal/settings/
+    PUT/PATCH /api/admin-portal/settings/
+    Database-backed singleton store settings endpoint (protected by RBAC admin_users permission).
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+    serializer_class = StoreSettingsSerializer
+
+    def get_object(self):
+        return StoreSettings.get_solo()
+
+    def update(self, request, *args, **kwargs):
+        partial = kwargs.pop('partial', False)
+        instance = self.get_object()
+        serializer = self.get_serializer(instance, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        updated = serializer.save(updated_by=request.admin_user.get('username', 'admin'))
+
+        try:
+            from apps.admin_auth.mongo import get_admin_logs_collection
+            get_admin_logs_collection().insert_one({
+                'admin': request.admin_user.get('username', 'admin'),
+                'admin_id': str(request.admin_user.get('_id', '')),
+                'action': 'STORE_SETTINGS_UPDATED',
+                'updated_fields': sorted(list(serializer.validated_data.keys())),
+                'timestamp': timezone.now(),
+            })
+        except Exception:
+            pass
+
+        return Response(
+            {
+                'message': 'Store settings saved successfully.',
+                'settings': self.get_serializer(updated).data,
+            },
+            status=status.HTTP_200_OK,
+        )

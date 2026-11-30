@@ -8,10 +8,15 @@ import {
   Package,
   RefreshCw,
   Sparkles,
+  MessageSquare,
+  Mail,
+  ShieldCheck,
+  CheckCircle2,
+  AlertCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useWishlist } from '../context/WishlistContext';
-import { ordersApi } from '../services/api';
+import { ordersApi, authApi } from '../services/api';
 import { formatOrderAmount, formatOrderDate, getOrderStatusInfo } from '../utils/orderStatus';
 
 function getOrdersResponse(data) {
@@ -29,16 +34,46 @@ function getOrdersError(error) {
 
 export default function Account() {
   const navigate = useNavigate();
-  const { user, logout } = useAuth();
+  const { user, logout, updateProfile } = useAuth();
   const { count: wishlistCount } = useWishlist();
   const customerId = String(user?.id ?? '');
   const [retryVersion, setRetryVersion] = useState(0);
+  const [prefLoading, setPrefLoading] = useState(false);
+  const [prefMsg, setPrefMsg] = useState('');
+  const [resendingGuardian, setResendingGuardian] = useState(false);
+  const [guardianNoticeMsg, setGuardianNoticeMsg] = useState('');
   const [result, setResult] = useState({
     customerId: '',
     loading: true,
     orders: [],
     error: '',
   });
+
+  const handleResendGuardian = async () => {
+    setResendingGuardian(true);
+    setGuardianNoticeMsg('');
+    try {
+      const res = await authApi.resendGuardianVerification();
+      setGuardianNoticeMsg(res.message || 'Verification link sent to guardian.');
+      setTimeout(() => setGuardianNoticeMsg(''), 5000);
+    } catch (err) {
+      setGuardianNoticeMsg(err.response?.data?.error || 'Unable to resend verification link.');
+    } finally {
+      setResendingGuardian(false);
+    }
+  };
+
+  const handleTogglePreference = async (field, currentValue) => {
+    if (!updateProfile || prefLoading) return;
+    setPrefLoading(true);
+    setPrefMsg('');
+    const res = await updateProfile({ [field]: !currentValue });
+    setPrefLoading(false);
+    if (res?.success) {
+      setPrefMsg('Preferences updated');
+      setTimeout(() => setPrefMsg(''), 3000);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -223,19 +258,165 @@ export default function Account() {
           </section>
 
           <aside className="w-full space-y-6 lg:col-span-4">
-            <section className="space-y-2.5 rounded-3xl border border-surface-container bg-surface-container-low p-5 sm:p-6">
+            <section className="space-y-3 rounded-3xl border border-surface-container bg-surface-container-low p-5 sm:p-6">
               <div className="flex items-center gap-2 font-headline text-base text-on-surface sm:text-lg">
                 <MapPin className="h-4 w-4 text-primary" />
-                <span>Account contact</span>
+                <span>Account Profile</span>
               </div>
-              <div className="space-y-1 break-words text-xs text-on-surface-variant">
+              <div className="space-y-2 break-words text-xs text-on-surface-variant">
                 <p className="font-semibold text-on-surface">{user?.fullName || user?.name}</p>
-                {user?.email && <p>{user.email}</p>}
-                {user?.phone && <p>Phone: {user.phone}</p>}
+                {user?.email && <p className="text-on-surface-variant">{user.email}</p>}
+                <div className="flex items-center justify-between border-t border-surface-container/60 pt-2">
+                  <span className="text-[11px] text-on-surface-variant">Mobile</span>
+                  <span className="font-mono text-[11px] text-on-surface">{user?.phone || 'Not set'}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] text-on-surface-variant">WhatsApp</span>
+                  <span className="font-mono text-[11px] text-on-surface">
+                    {user?.whatsappNumber ? `${user.whatsappCountryCode || '+91'} ${user.whatsappNumber}` : 'Not set'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] text-on-surface-variant">Gender</span>
+                  <span className="text-[11px] capitalize text-on-surface">
+                    {user?.gender ? user.gender.toLowerCase().replace('_', ' ') : 'Not specified'}
+                  </span>
+                </div>
+                {user?.age && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-on-surface-variant">Age</span>
+                    <span className="text-[11px] text-on-surface">
+                      {user.age} yrs {user.isUnder18 ? '(Minor · Under 18)' : '(Adult)'}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Minor Customer Lawful Guardian Section (DPDP Act 2023) */}
+            {(user?.isUnder18 || (user?.age && user.age < 18)) && (
+              <section className="space-y-3 rounded-3xl border border-surface-container bg-surface-container-low p-5 sm:p-6">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 font-headline text-base text-on-surface sm:text-lg">
+                    <ShieldCheck className="h-4 w-4 text-primary" />
+                    <span>Guardian Verification</span>
+                  </div>
+                  <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                    user?.isGuardianVerified
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                      : user?.guardian?.verification_status === 'WITHDRAWN'
+                      ? 'bg-error/20 text-error'
+                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                  }`}>
+                    {user?.isGuardianVerified ? 'Verified' : user?.guardian?.verification_status === 'WITHDRAWN' ? 'Revoked' : 'Pending'}
+                  </span>
+                </div>
+
+                <p className="text-[11px] text-on-surface-variant leading-relaxed">
+                  Under Section 9 of the Digital Personal Data Protection Act, 2023, orders by patrons under 18 require verifiable parental consent.
+                </p>
+
+                {guardianNoticeMsg && (
+                  <div className="flex items-center gap-1.5 text-[11px] text-primary">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>{guardianNoticeMsg}</span>
+                  </div>
+                )}
+
+                {user?.guardian && (
+                  <div className="space-y-1.5 rounded-2xl bg-surface-container-lowest p-3 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-on-surface-variant text-[11px]">Guardian:</span>
+                      <span className="font-semibold text-on-surface">{user.guardian.guardian_name} ({user.guardian.relationship})</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-on-surface-variant text-[11px]">Contact:</span>
+                      <span className="text-on-surface text-[11px] font-mono">{user.guardian.guardian_email}</span>
+                    </div>
+                    {user.guardian.verified_at && (
+                      <div className="flex justify-between text-[11px] text-on-surface-variant">
+                        <span>Verified on:</span>
+                        <span>{new Date(user.guardian.verified_at).toLocaleDateString()}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {!user?.isGuardianVerified && (
+                  <button
+                    type="button"
+                    disabled={resendingGuardian}
+                    onClick={handleResendGuardian}
+                    className="w-full py-2 px-3 rounded-xl bg-primary text-on-primary text-xs font-semibold hover:bg-primary-hover disabled:opacity-50 transition-colors"
+                  >
+                    {resendingGuardian ? 'Sending verification...' : 'Resend Guardian Verification Link'}
+                  </button>
+                )}
+              </section>
+            )}
+
+            <section className="space-y-3 rounded-3xl border border-surface-container bg-surface-container-low p-5 sm:p-6">
+              <div className="flex items-center gap-2 font-headline text-base text-on-surface sm:text-lg">
+                <ShieldCheck className="h-4 w-4 text-primary" />
+                <span>Communication Consents</span>
               </div>
               <p className="text-[11px] text-on-surface-variant">
-                Shipping details are saved separately on each order.
+                Manage notifications and channel preferences.
               </p>
+
+              {prefMsg && (
+                <div className="flex items-center gap-1.5 text-[11px] text-emerald-600 dark:text-emerald-400">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>{prefMsg}</span>
+                </div>
+              )}
+
+              <div className="space-y-2 pt-1">
+                <button
+                  type="button"
+                  disabled={prefLoading}
+                  onClick={() => handleTogglePreference('consentWhatsappTransactional', user?.consentWhatsappTransactional ?? true)}
+                  className="flex w-full items-center justify-between rounded-xl border border-surface-container bg-surface-container-lowest p-2.5 text-left text-xs transition-colors hover:bg-surface-container"
+                >
+                  <div className="flex items-center gap-2">
+                    <MessageSquare className="h-3.5 w-3.5 text-primary" />
+                    <span>WhatsApp Order Updates</span>
+                  </div>
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${user?.consentWhatsappTransactional !== false ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-surface-container-high text-on-surface-variant'}`}>
+                    {user?.consentWhatsappTransactional !== false ? 'Active' : 'Disabled'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={prefLoading}
+                  onClick={() => handleTogglePreference('consentEmailTransactional', user?.consentEmailTransactional ?? true)}
+                  className="flex w-full items-center justify-between rounded-xl border border-surface-container bg-surface-container-lowest p-2.5 text-left text-xs transition-colors hover:bg-surface-container"
+                >
+                  <div className="flex items-center gap-2">
+                    <Mail className="h-3.5 w-3.5 text-primary" />
+                    <span>Email Order Updates</span>
+                  </div>
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${user?.consentEmailTransactional !== false ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-surface-container-high text-on-surface-variant'}`}>
+                    {user?.consentEmailTransactional !== false ? 'Active' : 'Disabled'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={prefLoading}
+                  onClick={() => handleTogglePreference('consentMarketing', user?.consentMarketing ?? false)}
+                  className="flex w-full items-center justify-between rounded-xl border border-surface-container bg-surface-container-lowest p-2.5 text-left text-xs transition-colors hover:bg-surface-container"
+                >
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="h-3.5 w-3.5 text-primary" />
+                    <span>Collector Previews</span>
+                  </div>
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${user?.consentMarketing ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-surface-container-high text-on-surface-variant'}`}>
+                    {user?.consentMarketing ? 'Active' : 'Disabled'}
+                  </span>
+                </button>
+              </div>
             </section>
 
             <section className="space-y-2.5 rounded-3xl border border-surface-container bg-secondary-container/60 p-5 sm:p-6">

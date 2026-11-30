@@ -15,6 +15,7 @@ from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from rest_framework import generics, status, serializers
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.views import APIView
@@ -28,6 +29,7 @@ from .serializers import (
     CollectionCreateUpdateSerializer,
 )
 from apps.admin_auth.permissions import IsMongoDBAdminAuthenticated
+from utils.rate_limiting import TokenBucketThrottle
 
 
 # ============================================================================
@@ -44,8 +46,11 @@ class PublicPosterListView(generics.ListAPIView):
     """
     GET /api/products/ - List public product catalog.
     """
+    permission_classes = [AllowAny]
     serializer_class = PosterSerializer
     pagination_class = PosterPagination
+    throttle_classes = [TokenBucketThrottle]
+    token_bucket_scope = 'product_search'
 
     def get_queryset(self):
         queryset = Poster.objects.filter(is_active=True, is_archived=False).select_related('category_fk').prefetch_related('collection_items')
@@ -69,8 +74,11 @@ class PublicPosterDetailView(generics.RetrieveAPIView):
     """
     GET /api/products/<pk>/ - Product detail view.
     """
+    permission_classes = [AllowAny]
     serializer_class = PosterSerializer
     queryset = Poster.objects.filter(is_active=True, is_archived=False).select_related('category_fk').prefetch_related('collection_items')
+    throttle_classes = [TokenBucketThrottle]
+    token_bucket_scope = 'product_detail'
 
 
 # ============================================================================
@@ -233,12 +241,18 @@ class AdminPosterDetailView(generics.RetrieveUpdateDestroyAPIView):
             'poster_id': instance.id,
             'poster_title': instance.title,
         })
-        instance.is_archived = True
-        instance.is_active = False
-        instance.save(update_fields=['is_archived', 'is_active', 'updated_at'])
+        from django.db.models import ProtectedError
+        try:
+            instance.delete()
+            msg = f'"{instance.title}" was deleted successfully from the database.'
+        except ProtectedError:
+            instance.is_archived = True
+            instance.is_active = False
+            instance.save(update_fields=['is_archived', 'is_active', 'updated_at'])
+            msg = f'"{instance.title}" is linked to existing order items and was archived to protect sales history.'
 
         return Response({
-            'detail': f'"{instance.title}" was archived.',
+            'detail': msg,
             'undo': {'action_id': undo_action_id, 'expires_in_seconds': 5},
         }, status=status.HTTP_200_OK)
 
@@ -395,6 +409,148 @@ class AdminPosterBulkStatusView(APIView):
 
 
 @method_decorator(never_cache, name='dispatch')
+class AdminPosterBulkActionView(APIView):
+    """
+    POST /api/products/manage/bulk-action/
+    Per-record partial-success bulk actions for products:
+    activate, deactivate, archive, change_category, update_flags.
+    Never modifies images, prices, or stock.
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+
+    def post(self, request):
+        action = str(request.data.get('action') or '').strip().lower()
+        raw_ids = request.data.get('ids')
+
+        if action not in {'activate', 'deactivate', 'archive', 'change_category', 'update_flags'}:
+            return Response(
+                {'error': 'Unsupported bulk action.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not isinstance(raw_ids, list) or not raw_ids:
+            return Response(
+                {'error': 'Provide a non-empty list of product IDs.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        ids = []
+        seen = set()
+        for raw_id in raw_ids:
+            try:
+                pid = int(raw_id)
+            except (TypeError, ValueError):
+                return Response({'error': 'Invalid product ID in payload.'}, status=status.HTTP_400_BAD_REQUEST)
+            if pid in seen:
+                return Response({'error': f'Duplicate product ID #{pid} in bulk request.'}, status=status.HTTP_400_BAD_REQUEST)
+            seen.add(pid)
+            ids.append(pid)
+
+        target_category_name = None
+        target_category_obj = None
+        if action == 'change_category':
+            target_category_name = str(request.data.get('category') or '').strip()
+            if not target_category_name:
+                return Response({'error': 'Target category is required.'}, status=status.HTTP_400_BAD_REQUEST)
+            target_category_obj = Category.objects.filter(name_en__iexact=target_category_name).first()
+            if target_category_obj:
+                target_category_name = target_category_obj.name_en
+
+        flag_updates = {}
+        if action == 'update_flags':
+            for flag in ('is_featured', 'is_new_arrival', 'is_best_seller'):
+                if flag in request.data and request.data[flag] is not None:
+                    if not isinstance(request.data[flag], bool):
+                        return Response({'error': f'`{flag}` must be a boolean.'}, status=status.HTTP_400_BAD_REQUEST)
+                    flag_updates[flag] = request.data[flag]
+            if not flag_updates:
+                return Response({'error': 'Provide at least one promotional flag to update.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        results = []
+        succeeded_count = 0
+        failed_count = 0
+
+        for pid in ids:
+            try:
+                with transaction.atomic():
+                    poster = Poster.objects.select_for_update().get(pk=pid)
+                    label = poster.title or f'Poster #{pid}'
+
+                    if action == 'activate':
+                        if poster.is_archived:
+                            failed_count += 1
+                            results.append({'id': pid, 'label': label, 'status': 'failed', 'message': 'Archived products must be unarchived before activation.'})
+                            continue
+                        poster.is_active = True
+                        poster.save(update_fields=['is_active', 'updated_at'])
+                        succeeded_count += 1
+                        results.append({'id': pid, 'label': label, 'status': 'success', 'message': 'Activated.'})
+
+                    elif action == 'deactivate':
+                        poster.is_active = False
+                        poster.save(update_fields=['is_active', 'updated_at'])
+                        succeeded_count += 1
+                        results.append({'id': pid, 'label': label, 'status': 'success', 'message': 'Deactivated.'})
+
+                    elif action == 'archive':
+                        if poster.is_archived:
+                            failed_count += 1
+                            results.append({'id': pid, 'label': label, 'status': 'failed', 'message': 'Product is already archived.'})
+                            continue
+                        poster.is_archived = True
+                        poster.is_active = False
+                        poster.save(update_fields=['is_archived', 'is_active', 'updated_at'])
+                        succeeded_count += 1
+                        results.append({'id': pid, 'label': label, 'status': 'success', 'message': 'Archived.'})
+
+                    elif action == 'change_category':
+                        if poster.is_archived:
+                            failed_count += 1
+                            results.append({'id': pid, 'label': label, 'status': 'failed', 'message': 'Cannot change category of an archived product.'})
+                            continue
+                        poster.category = target_category_name
+                        update_fields = ['category', 'updated_at']
+                        if target_category_obj is not None:
+                            poster.category_fk = target_category_obj
+                            update_fields.append('category_fk')
+                        poster.save(update_fields=update_fields)
+                        succeeded_count += 1
+                        results.append({'id': pid, 'label': label, 'status': 'success', 'message': f'Category changed to {target_category_name}.'})
+
+                    elif action == 'update_flags':
+                        if poster.is_archived:
+                            failed_count += 1
+                            results.append({'id': pid, 'label': label, 'status': 'failed', 'message': 'Cannot update flags on an archived product.'})
+                            continue
+                        for field_name, val in flag_updates.items():
+                            setattr(poster, field_name, val)
+                        poster.save(update_fields=[*flag_updates.keys(), 'updated_at'])
+                        succeeded_count += 1
+                        results.append({'id': pid, 'label': label, 'status': 'success', 'message': 'Promotional flags updated.'})
+            except Poster.DoesNotExist:
+                failed_count += 1
+                results.append({'id': pid, 'label': f'Poster #{pid}', 'status': 'failed', 'message': 'Product not found.'})
+
+        _write_audit(request.admin_user['username'], 'PRODUCT_BULK_ACTION', {
+            'bulk_action': action,
+            'ids': ids,
+            'succeeded_count': succeeded_count,
+            'failed_count': failed_count,
+        })
+
+        return Response(
+            {
+                'total': len(ids),
+                'succeeded_count': succeeded_count,
+                'failed_count': failed_count,
+                'results': results,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+@method_decorator(never_cache, name='dispatch')
 class AdminPosterCsvExportView(APIView):
     """
     GET /api/products/manage/export.csv
@@ -411,12 +567,22 @@ class AdminPosterCsvExportView(APIView):
     ]
 
     def get(self, request):
-        posters = Poster.objects.filter(is_archived=False).order_by('id').values(*self.CSV_FIELDS)
+        posters = Poster.objects.filter(is_archived=False).order_by('id')
+        ids_param = request.query_params.get('ids', '').strip()
+        if ids_param:
+            try:
+                selected_ids = [int(x.strip()) for x in ids_param.split(',') if x.strip()]
+            except ValueError:
+                return Response({'error': 'Invalid product IDs filter.'}, status=status.HTTP_400_BAD_REQUEST)
+            if selected_ids:
+                posters = posters.filter(pk__in=selected_ids)
+        from utils.security_validation import sanitize_csv_cell
+        posters = posters.values(*self.CSV_FIELDS)
         output = StringIO()
         writer = csv.DictWriter(output, fieldnames=self.CSV_FIELDS)
         writer.writeheader()
         for row in posters:
-            writer.writerow(row)
+            writer.writerow({k: sanitize_csv_cell(v) for k, v in row.items()})
         response = HttpResponse(output.getvalue(), content_type='text/csv; charset=utf-8')
         response['Content-Disposition'] = 'attachment; filename="products.csv"'
         return response

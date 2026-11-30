@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Navigate, Outlet, Route, Routes } from 'react-router-dom';
 import { useAdminAuth } from './context/AdminAuthContext';
+import { OrderDeletionProvider } from './context/OrderDeletionContext.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import Header from './components/Header.jsx';
 import AdminLogin from './pages/AdminLogin.jsx';
@@ -16,19 +17,9 @@ import CouponManager from './pages/CouponManager.jsx';
 import ReportsManager from './pages/ReportsManager.jsx';
 import NotificationCenter from './pages/NotificationCenter.jsx';
 import AdminUsers from './pages/AdminUsers.jsx';
-
-// Placeholder page for modules not yet implemented
-function PlaceholderPage({ title, description }) {
-  return (
-    <div className="mx-auto max-w-4xl">
-      <h1 className="text-3xl font-bold text-ink">{title}</h1>
-      <p className="mt-2 text-muted">{description}</p>
-      <div className="mt-6 rounded-lg border border-line bg-paper p-8 text-center">
-        <p className="text-sm text-muted">This module is being developed and will be available soon.</p>
-      </div>
-    </div>
-  );
-}
+import SettingsManager from './pages/SettingsManager.jsx';
+import ActivityLogsManager from './pages/ActivityLogsManager.jsx';
+import ContentManager from './pages/ContentManager.jsx';
 
 function Protected() {
   const { admin, loading } = useAdminAuth();
@@ -37,13 +28,15 @@ function Protected() {
   if (!admin) return <Navigate to="/login" replace />;
 
   return (
-    <div className="min-h-screen lg:grid lg:grid-cols-[260px_1fr]">
-      <Sidebar open={menuOpen} onClose={() => setMenuOpen(false)} />
-      <div className="flex min-w-0 flex-col">
-        <Header onMenu={() => setMenuOpen(true)} />
-        <main className="flex-1 px-5 py-8 md:px-8"><Outlet /></main>
+    <OrderDeletionProvider>
+      <div className="min-h-screen lg:grid lg:grid-cols-[260px_1fr]">
+        <Sidebar open={menuOpen} onClose={() => setMenuOpen(false)} />
+        <div className="flex min-w-0 flex-col">
+          <Header onMenu={() => setMenuOpen(true)} />
+          <main className="flex-1 px-5 py-8 md:px-8"><Outlet /></main>
+        </div>
       </div>
-    </div>
+    </OrderDeletionProvider>
   );
 }
 
@@ -84,13 +77,13 @@ export default function App() {
         <Route path="/payments" element={<RequirePermission permission="accounting"><PaymentManager /></RequirePermission>} />
         <Route path="/shipping" element={<RequirePermission permission="delivery"><ShippingManager /></RequirePermission>} />
         <Route path="/coupons" element={<RequirePermission permission="promotions"><CouponManager /></RequirePermission>} />
-        <Route path="/content" element={<RequirePermission permission="content"><PlaceholderPage title="Website Content Management" description="Manage banners, static pages, and homepage sections." /></RequirePermission>} />
+        <Route path="/content" element={<RequirePermission permission="content"><ContentManager /></RequirePermission>} />
         <Route path="/reports" element={<RequirePermission permission="reports"><ReportsManager /></RequirePermission>} />
         <Route path="/notifications" element={<RequirePermission permission="notifications"><NotificationCenter /></RequirePermission>} />
         <Route path="/admin" element={<RequirePermission permission="admin_users"><AdminUsers /></RequirePermission>} />
         <Route path="/profile" element={<AdminUsers />} />
-        <Route path="/settings" element={<RequirePermission permission="admin_users"><PlaceholderPage title="Store Settings" description="Configure store details, tax, shipping, and business hours." /></RequirePermission>} />
-        <Route path="/logs" element={<RequirePermission permission="activity_logs"><PlaceholderPage title="Activity Logs" description="View system monitoring and audit logs." /></RequirePermission>} />
+        <Route path="/settings" element={<RequirePermission permission="admin_users"><SettingsManager /></RequirePermission>} />
+        <Route path="/logs" element={<RequirePermission permission="activity_logs"><ActivityLogsManager /></RequirePermission>} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

@@ -466,13 +466,26 @@ export const authApi = {
    * Maps frontend `fullName` → backend `full_name`.
    * Errors are propagated — no mock fallback.
    */
-  register: async ({ fullName, email, phone, password }) => {
-    const response = await apiClient.post('/auth/register/', {
-      full_name: fullName,
-      email,
-      phone,
-      password,
-    });
+  register: async (userData) => {
+    const payload = {
+      full_name: userData.fullName || userData.full_name,
+      email: userData.email,
+      phone: userData.phone,
+      password: userData.password,
+      date_of_birth: userData.date_of_birth || userData.dateOfBirth || null,
+      gender: userData.gender || '',
+      whatsapp_number: userData.whatsapp_number || userData.whatsappNumber || '',
+      whatsapp_country_code: userData.whatsapp_country_code || userData.whatsappCountryCode || '+91',
+      same_as_phone: userData.same_as_phone ?? userData.sameAsPhone ?? false,
+      consent_whatsapp_transactional: userData.consent_whatsapp_transactional ?? userData.consentWhatsappTransactional ?? true,
+      consent_email_transactional: userData.consent_email_transactional ?? userData.consentEmailTransactional ?? true,
+      consent_marketing: userData.consent_marketing ?? userData.consentMarketing ?? false,
+      guardian_name: userData.guardian_name || userData.guardianName || '',
+      guardian_email: userData.guardian_email || userData.guardianEmail || '',
+      guardian_phone: userData.guardian_phone || userData.guardianPhone || '',
+      guardian_relationship: userData.guardian_relationship || userData.guardianRelationship || 'LEGAL_GUARDIAN',
+    };
+    const response = await apiClient.post('/auth/register/', payload);
     const { user, tokens } = response.data;
     return {
       user: {
@@ -480,6 +493,18 @@ export const authApi = {
         fullName: user.full_name,
         email: user.email,
         phone: user.phone,
+        dateOfBirth: user.date_of_birth,
+        age: user.age,
+        isUnder18: user.is_under_18,
+        ageCategory: user.age_category,
+        isGuardianVerified: user.is_guardian_verified,
+        guardian: user.guardian,
+        gender: user.gender,
+        whatsappNumber: user.whatsapp_number,
+        whatsappCountryCode: user.whatsapp_country_code,
+        consentWhatsappTransactional: user.consent_whatsapp_transactional,
+        consentEmailTransactional: user.consent_email_transactional,
+        consentMarketing: user.consent_marketing,
         createdAt: user.created_at,
       },
       token: tokens.access,
@@ -500,8 +525,91 @@ export const authApi = {
       fullName: user.full_name,
       email: user.email,
       phone: user.phone,
+      dateOfBirth: user.date_of_birth,
+      age: user.age,
+      isUnder18: user.is_under_18,
+      ageCategory: user.age_category,
+      isGuardianVerified: user.is_guardian_verified,
+      guardian: user.guardian,
+      gender: user.gender,
+      whatsappNumber: user.whatsapp_number,
+      whatsappCountryCode: user.whatsapp_country_code,
+      consentWhatsappTransactional: user.consent_whatsapp_transactional,
+      consentEmailTransactional: user.consent_email_transactional,
+      consentMarketing: user.consent_marketing,
       createdAt: user.created_at,
     };
+  },
+
+  /**
+   * PATCH /api/auth/me/
+   * Updates customer profile fields and tracks consent changes.
+   */
+  updateProfile: async (data) => {
+    const payload = {};
+    if (data.fullName !== undefined) payload.full_name = data.fullName;
+    if (data.full_name !== undefined) payload.full_name = data.full_name;
+    if (data.email !== undefined) payload.email = data.email;
+    if (data.phone !== undefined) payload.phone = data.phone;
+    if (data.dateOfBirth !== undefined) payload.date_of_birth = data.dateOfBirth;
+    if (data.date_of_birth !== undefined) payload.date_of_birth = data.date_of_birth;
+    if (data.gender !== undefined) payload.gender = data.gender;
+    if (data.whatsappNumber !== undefined) payload.whatsapp_number = data.whatsappNumber;
+    if (data.whatsapp_number !== undefined) payload.whatsapp_number = data.whatsapp_number;
+    if (data.whatsappCountryCode !== undefined) payload.whatsapp_country_code = data.whatsappCountryCode;
+    if (data.whatsapp_country_code !== undefined) payload.whatsapp_country_code = data.whatsapp_country_code;
+    if (data.consentWhatsappTransactional !== undefined) payload.consent_whatsapp_transactional = data.consentWhatsappTransactional;
+    if (data.consent_whatsapp_transactional !== undefined) payload.consent_whatsapp_transactional = data.consent_whatsapp_transactional;
+    if (data.consentEmailTransactional !== undefined) payload.consent_email_transactional = data.consentEmailTransactional;
+    if (data.consent_email_transactional !== undefined) payload.consent_email_transactional = data.consent_email_transactional;
+    if (data.consentMarketing !== undefined) payload.consent_marketing = data.consentMarketing;
+    if (data.consent_marketing !== undefined) payload.consent_marketing = data.consent_marketing;
+
+    const response = await apiClient.patch('/auth/me/', payload);
+    const user = response.data;
+    return {
+      id: user.id,
+      fullName: user.full_name,
+      email: user.email,
+      phone: user.phone,
+      dateOfBirth: user.date_of_birth,
+      age: user.age,
+      gender: user.gender,
+      whatsappNumber: user.whatsapp_number,
+      whatsappCountryCode: user.whatsapp_country_code,
+      consentWhatsappTransactional: user.consent_whatsapp_transactional,
+      consentEmailTransactional: user.consent_email_transactional,
+      consentMarketing: user.consent_marketing,
+      createdAt: user.created_at,
+    };
+  },
+
+  // ==========================================
+  // PHASE 6: GUARDIAN VERIFICATION (DPDP ACT 2023)
+  // ==========================================
+  getGuardianTokenInfo: async (token) => {
+    const response = await publicAuthClient.get(`/auth/guardian/verify-info/?token=${encodeURIComponent(token)}`);
+    return response.data;
+  },
+
+  submitGuardianVerification: async (payload) => {
+    const response = await publicAuthClient.post('/auth/guardian/verify/', payload);
+    return response.data;
+  },
+
+  resendGuardianVerification: async () => {
+    const response = await apiClient.post('/auth/guardian/resend/');
+    return response.data;
+  },
+
+  withdrawGuardianConsent: async (payload) => {
+    const response = await publicAuthClient.post('/auth/guardian/withdraw/', payload);
+    return response.data;
+  },
+
+  getGuardianStatus: async () => {
+    const response = await apiClient.get('/auth/guardian/status/');
+    return response.data;
   },
 
   /**

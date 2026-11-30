@@ -39,6 +39,7 @@ from .services.audit import write_order_audit
 from apps.products.models import Poster
 from apps.admin_auth.permissions import IsMongoDBAdminAuthenticated
 from apps.accounts.throttles import CheckoutUserThrottle
+from utils.rate_limiting import TokenBucketThrottle, BotProtectionService
 
 
 class CheckoutPreviewView(APIView):
@@ -57,6 +58,18 @@ class CheckoutPreviewView(APIView):
                 {
                     'error': f'Your account is suspended from placing orders. Reason: {ban.reason if ban else "Suspended by administrator."}',
                     'code': 'account_banned',
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # DPDP Act 2023: Under-18 customer parental verification check
+        if getattr(request.user, 'is_under_18', False) and not request.user.is_guardian_verified():
+            guardian = getattr(request.user, 'guardian', None)
+            return Response(
+                {
+                    'error': 'Parental consent verification is required before placing orders for customers under 18 years of age (DPDP Act 2023 §9).',
+                    'code': 'guardian_verification_required',
+                    'guardian_status': guardian.verification_status if guardian else 'NOT_REGISTERED',
                 },
                 status=status.HTTP_403_FORBIDDEN,
             )
@@ -129,9 +142,15 @@ class CustomerOrderCreateView(APIView):
     verifies stock availability, decrements inventory, and creates the order record[cite: 1].
     """
     permission_classes = [IsAuthenticated]
-    throttle_classes = [CheckoutUserThrottle]
+    throttle_classes = [CheckoutUserThrottle, TokenBucketThrottle]
+    token_bucket_scope = 'order_create'
 
     def post(self, request):
+        # Bot & Honeypot protection check
+        is_clean, bot_error = BotProtectionService.inspect_request(request, request.data)
+        if not is_clean:
+            return Response({'error': bot_error, 'code': 'bot_detected'}, status=status.HTTP_400_BAD_REQUEST)
+
         if settings.APP_ENV == 'production':
             return Response(
                 {
@@ -151,6 +170,18 @@ class CustomerOrderCreateView(APIView):
                 {
                     'error': f'Your account is suspended from placing orders. Reason: {ban.reason if ban else "Suspended by administrator."}',
                     'code': 'account_banned',
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # DPDP Act 2023: Under-18 customer parental verification check
+        if getattr(request.user, 'is_under_18', False) and not request.user.is_guardian_verified():
+            guardian = getattr(request.user, 'guardian', None)
+            return Response(
+                {
+                    'error': 'Parental consent verification is required before placing orders for customers under 18 years of age (DPDP Act 2023 §9).',
+                    'code': 'guardian_verification_required',
+                    'guardian_status': guardian.verification_status if guardian else 'NOT_REGISTERED',
                 },
                 status=status.HTTP_403_FORBIDDEN,
             )
@@ -333,6 +364,13 @@ class CustomerOrderCreateView(APIView):
                 except Exception:
                     pass
 
+                # Phase 6: Notify verified lawful parent/guardian of minor's order
+                try:
+                    from apps.accounts.guardian_service import GuardianNotificationService
+                    GuardianNotificationService.send_order_placed_notification(order)
+                except Exception:
+                    pass
+
                 response_data = CustomerOrderSerializer(order, context={'request': request}).data
         except CheckoutPricingError as error:
             body = {'error': error.detail, 'code': error.code}
@@ -377,8 +415,11 @@ class CustomerOrderListView(generics.ListAPIView):
     serializer_class = CustomerOrderSerializer
 
     def get_queryset(self):
+        from .services.deletion import finalize_expired_order_deletions
+
+        finalize_expired_order_deletions()
         return (
-            Order.objects.filter(user=self.request.user)
+            Order.objects.filter(user=self.request.user, is_deleted=False)
             .prefetch_related('items__poster', 'status_history')
             .order_by('-created_at', '-pk')
         )
@@ -386,14 +427,131 @@ class CustomerOrderListView(generics.ListAPIView):
 
 @method_decorator(never_cache, name='dispatch')
 class CustomerOrderDetailView(generics.RetrieveAPIView):
+    """
+    GET /api/orders/my-orders/<pk>/
+    Returns detailed order information strictly scoped to the requesting authenticated customer.
+    If another customer's pk is accessed, returns 404 (IDOR prevention).
+    """
     permission_classes = [IsAuthenticated]
     serializer_class = CustomerOrderSerializer
 
     def get_queryset(self):
+        from .services.deletion import finalize_expired_order_deletions
+
+        finalize_expired_order_deletions()
         return (
-            Order.objects.filter(user=self.request.user)
+            Order.objects.filter(user=self.request.user, is_deleted=False)
             .prefetch_related('items__poster', 'status_history')
         )
+
+
+@method_decorator(never_cache, name='dispatch')
+class CustomerOrderInvoiceView(APIView):
+    """
+    GET /api/orders/my-orders/<pk>/invoice/
+    Allows customer to download/view their own order invoice.
+    Strictly verifies ownership: returns 404 if the order does not belong to request.user.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        from .services.documents import get_invoice_data, render_invoice_html
+        from django.http import HttpResponse
+
+        order = Order.objects.filter(pk=pk, user=request.user, is_deleted=False).first()
+        if not order:
+            return Response({'error': 'Order not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        invoice_data = get_invoice_data(order)
+        format_param = request.query_params.get('format', 'json').strip().lower()
+
+        if format_param == 'html':
+            html_content = render_invoice_html(invoice_data)
+            return HttpResponse(html_content, content_type='text/html')
+
+        return Response(invoice_data, status=status.HTTP_200_OK)
+
+
+@method_decorator(never_cache, name='dispatch')
+class CustomerOrderCancelView(APIView):
+    """
+    POST /api/orders/my-orders/<pk>/cancel/
+    Allows customer to cancel their own order within permitted states (PENDING/PROCESSING).
+    Strictly verifies ownership: returns 404 if the order does not belong to request.user.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        from django.utils import timezone
+        from utils.security_validation import sanitize_text
+
+        raw_reason = request.data.get('reason', 'Cancelled by customer') if isinstance(request.data, dict) else 'Cancelled by customer'
+        if raw_reason is None:
+            raw_reason = 'Cancelled by customer'
+        if not isinstance(raw_reason, str):
+            return Response({'reason': ['Cancellation reason must be text.']}, status=status.HTTP_400_BAD_REQUEST)
+        reason = sanitize_text(raw_reason, max_length=1000) or 'Cancelled by customer'
+
+        with transaction.atomic():
+            order = (
+                Order.objects.select_for_update()
+                .filter(pk=pk, user=request.user, is_deleted=False)
+                .first()
+            )
+            if not order:
+                return Response({'error': 'Order not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+            if order.status not in ('PENDING', 'PROCESSING'):
+                return Response({
+                    'error': f'Order cannot be cancelled in its current status ({order.get_status_display()}).'
+                }, status=status.HTTP_400_BAD_REQUEST)
+
+            previous_status = order.status
+            order.status = 'CANCELLED'
+            order.cancelled_at = timezone.now()
+            order.cancellation_reason = reason
+            update_fields = ['status', 'cancelled_at', 'cancellation_reason', 'updated_at']
+
+            if order.inventory_deducted and not order.inventory_restored:
+                items = list(order.items.select_related('poster').order_by('poster_id'))
+                poster_ids = sorted({item.poster_id for item in items if item.poster_id})
+                posters_by_id = {
+                    p.pk: p
+                    for p in Poster.objects.select_for_update().filter(pk__in=poster_ids).order_by('pk')
+                }
+                for item in items:
+                    poster = posters_by_id.get(item.poster_id)
+                    if not poster:
+                        continue
+                    poster.stock += item.quantity
+                    poster.save(update_fields=['stock', 'updated_at'])
+                    StockMovement.objects.create(
+                        poster=poster,
+                        movement_type='RETURN',
+                        quantity_change=item.quantity,
+                        running_balance=poster.stock,
+                        reason=f'Customer cancelled order #{order.pk}',
+                        admin='CUSTOMER',
+                        order=order,
+                    )
+                order.inventory_restored = True
+                update_fields.append('inventory_restored')
+
+            order.save(update_fields=update_fields)
+
+            OrderStatusHistory.objects.create(
+                order=order,
+                previous_status=previous_status,
+                new_status='CANCELLED',
+                actor_type='CUSTOMER',
+                changed_by=request.user.email or request.user.phone or 'Customer',
+                customer_visible_note='Order cancelled by customer.'
+            )
+
+        return Response({
+            'message': 'Your order has been cancelled successfully.',
+            'order': CustomerOrderSerializer(order, context={'request': request}).data
+        }, status=status.HTTP_200_OK)
 
 
 class AdminOrderPagination(PageNumberPagination):

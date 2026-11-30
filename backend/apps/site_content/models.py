@@ -8,6 +8,7 @@ Stores editable content for the public website including:
 - Payment/return policies
 """
 
+from decimal import Decimal
 from django.db import models
 
 
@@ -73,3 +74,78 @@ class SocialMediaLink(models.Model):
 
     def __str__(self):
         return f"{self.platform}: {self.url}"
+
+
+class StoreSettings(models.Model):
+    """
+    Singleton database-backed store configuration for commerce, regional,
+    tax/GST, shipping, COD, invoice, and non-secret email metadata.
+    """
+    # Store Information
+    store_name = models.CharField(max_length=150, default='PeekPage — Bengali Poster Store')
+    store_tagline = models.CharField(max_length=200, blank=True, default='Curated Bengali Art & Cinema Prints')
+    store_description = models.TextField(blank=True, default='Independent Bengali art prints and cinema posters curated in Kolkata.')
+    logo_url = models.CharField(max_length=500, blank=True, default='')
+
+    # Contact & Address
+    contact_email = models.EmailField(default='support@peekpage.in')
+    contact_phone = models.CharField(max_length=30, default='+91 98300 00000')
+    whatsapp_number = models.CharField(max_length=30, blank=True, default='')
+    store_address = models.TextField(default='College Street, Kolkata, West Bengal 700073, India')
+    business_hours = models.CharField(max_length=150, blank=True, default='Mon–Sat, 10:00 AM – 7:00 PM IST')
+
+    # Regional
+    currency_code = models.CharField(max_length=10, default='INR')
+    currency_symbol = models.CharField(max_length=5, default='₹')
+    timezone_name = models.CharField(max_length=64, default='Asia/Kolkata')
+    date_format = models.CharField(max_length=32, default='DD MMM YYYY')
+
+    # Tax / GST & Invoice
+    gst_enabled = models.BooleanField(default=False)
+    gst_number = models.CharField(max_length=32, blank=True, default='')
+    tax_percentage = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('0.00'))
+    tax_inclusive = models.BooleanField(default=True)
+    invoice_prefix = models.CharField(max_length=20, default='INV-')
+    invoice_footer_note = models.CharField(
+        max_length=255,
+        blank=True,
+        default='Thank you for supporting independent Bengali art.',
+    )
+
+    # Shipping & Delivery
+    default_shipping_charge = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal('49.00'))
+    free_shipping_threshold = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal('299.00'))
+    estimated_delivery_days = models.CharField(max_length=60, default='3–5 business days')
+
+    # Order & COD Configuration
+    order_id_prefix = models.CharField(max_length=20, default='ORD-')
+    minimum_order_amount = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal('0.00'))
+    cod_enabled = models.BooleanField(default=True)
+    cod_max_order_amount = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('5000.00'))
+    cancellation_window_hours = models.PositiveIntegerField(default=24)
+
+    # Safe Email Metadata (never stores/exposes SMTP passwords or API secrets)
+    email_sender_name = models.CharField(max_length=120, default='PeekPage Studio')
+    email_sender_address = models.EmailField(default='noreply@peekpage.in')
+    email_notifications_enabled = models.BooleanField(default=True)
+
+    # Audit
+    updated_by = models.CharField(max_length=255, blank=True, default='')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'store_settings'
+        verbose_name = 'Store Settings'
+        verbose_name_plural = 'Store Settings'
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def get_solo(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+    def __str__(self):
+        return f"StoreSettings ({self.store_name})"

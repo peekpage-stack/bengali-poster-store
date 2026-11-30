@@ -43,9 +43,18 @@ export const inventoryApi = {
     return response.data;
   },
 
-  async downloadCsv(type = 'stock') {
+  async bulkAdjustStock(payload) {
+    const response = await api.post('/admin-portal/inventory/bulk-adjust/', payload);
+    return response.data;
+  },
+
+  async downloadCsv(type = 'stock', ids = null) {
+    const params = { type };
+    if (Array.isArray(ids) && ids.length > 0) {
+      params.ids = ids.join(',');
+    }
     const response = await api.get('/admin-portal/inventory/export.csv', {
-      params: { type },
+      params,
       responseType: 'blob',
     });
     const blob = new Blob([response.data], { type: 'text/csv;charset=utf-8;' });

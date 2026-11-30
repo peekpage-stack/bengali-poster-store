@@ -28,6 +28,7 @@ import Wishlist from './pages/Wishlist';
 import OurStory from './pages/OurStory';
 import FAQs from './pages/FAQs';
 import Contact from './pages/Contact';
+import GuardianVerification from './pages/GuardianVerification';
 
 // Scroll to top on route change
 function ScrollToTop() {
@@ -71,6 +72,8 @@ export default function App() {
                   <Route path="/about" element={<OurStory />} />
                   <Route path="/faqs" element={<FAQs />} />
                   <Route path="/contact" element={<Contact />} />
+                  <Route path="/guardian-verify" element={<GuardianVerification />} />
+                  <Route path="/guardian-verification" element={<GuardianVerification />} />
                 </Routes>
               </main>
 

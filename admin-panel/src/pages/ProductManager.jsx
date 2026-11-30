@@ -18,6 +18,12 @@ import {
 } from 'lucide-react';
 import { adminProductsApi } from '../services/productManagementApi';
 import { getApiErrorMessage } from '../services/api';
+import { useBulkSelection } from '../hooks/useBulkSelection.js';
+import {
+  BulkActionToolbar,
+  BulkResultSummary,
+  SelectAllCheckbox,
+} from '../components/BulkActionToolbar.jsx';
 import ProductModal from '../components/ProductModal.jsx';
 
 const formatUpdatedAt = (value) => {
@@ -116,6 +122,71 @@ export default function ProductManager() {
       return true;
     });
   }, [products, q, statusFilter, categoryFilter, stockFilter, badgeFilter, lowStockThreshold]);
+
+  const {
+    selectedIds,
+    selectedCount,
+    isSelected,
+    toggleOne,
+    allOnPageSelected,
+    someOnPageSelected,
+    toggleSelectAllOnPage,
+    clearSelection,
+  } = useBulkSelection(filtered);
+
+  const [bulkResult, setBulkResult] = useState(null);
+  const [bulkConfirm, setBulkConfirm] = useState(null);
+  const [bulkLoading, setBulkLoading] = useState(false);
+  const [bulkCategoryModalOpen, setBulkCategoryModalOpen] = useState(false);
+  const [bulkCategoryValue, setBulkCategoryValue] = useState('');
+  const [bulkFlagsModalOpen, setBulkFlagsModalOpen] = useState(false);
+  const [bulkFlags, setBulkFlags] = useState({
+    is_featured: null,
+    is_new_arrival: null,
+    is_best_seller: null,
+  });
+
+  const runBulkProductAction = async (payload) => {
+    setBulkLoading(true);
+    setBulkResult(null);
+    setNotice(null);
+    try {
+      const resp = await adminProductsApi.bulkAction(payload);
+      setBulkResult(resp);
+      clearSelection();
+      await loadProducts();
+    } catch (error) {
+      setNotice({ type: 'error', text: getApiErrorMessage(error, 'Bulk product action failed.') });
+    } finally {
+      setBulkLoading(false);
+      setBulkConfirm(null);
+      setBulkCategoryModalOpen(false);
+      setBulkFlagsModalOpen(false);
+    }
+  };
+
+  const promptBulkStatus = (action, label) => {
+    if (!selectedIds.length) return;
+    setBulkConfirm({
+      action,
+      title: `${label} ${selectedCount} Product${selectedCount === 1 ? '' : 's'}`,
+      message: `Apply "${label}" to ${selectedCount} selected product${selectedCount === 1 ? '' : 's'}? Existing images, prices, and stock levels will not be altered.`,
+      confirmText: label,
+      variant: action === 'archive' ? 'danger' : 'primary',
+    });
+  };
+
+  const exportSelectedCsv = async () => {
+    if (!selectedIds.length) return;
+    setExportingCsv(true);
+    try {
+      await adminProductsApi.downloadCsv({ ids: selectedIds.join(',') });
+    } catch (error) {
+      setNotice({ type: 'error', text: getApiErrorMessage(error, 'Could not export selected products.') });
+    } finally {
+      setExportingCsv(false);
+    }
+  };
 
   const openNew = () => {
     setEditingProduct(null);
@@ -359,11 +430,83 @@ export default function ProductManager() {
         </div>
       </div>
 
+      <div className="mt-4 space-y-3">
+        <BulkResultSummary
+          result={bulkResult}
+          itemLabel="product"
+          onDismiss={() => setBulkResult(null)}
+        />
+
+        <BulkActionToolbar
+          selectedCount={selectedCount}
+          onClear={clearSelection}
+          itemLabel="product"
+        >
+          <button
+            type="button"
+            onClick={() => promptBulkStatus('activate', 'Activate')}
+            className="btn btn-outline btn-sm border-emerald-400 text-emerald-800 hover:bg-emerald-50"
+          >
+            Activate
+          </button>
+          <button
+            type="button"
+            onClick={() => promptBulkStatus('deactivate', 'Deactivate')}
+            className="btn btn-outline btn-sm"
+          >
+            Deactivate
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setBulkCategoryValue(categories[0] || 'Cinema');
+              setBulkCategoryModalOpen(true);
+            }}
+            className="btn btn-outline btn-sm"
+          >
+            Change Category
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setBulkFlags({ is_featured: null, is_new_arrival: null, is_best_seller: null });
+              setBulkFlagsModalOpen(true);
+            }}
+            className="btn btn-outline btn-sm"
+          >
+            Update Flags
+          </button>
+          <button
+            type="button"
+            onClick={exportSelectedCsv}
+            disabled={exportingCsv}
+            className="btn btn-outline btn-sm"
+          >
+            <Download size={14} /> Export Selected
+          </button>
+          <button
+            type="button"
+            onClick={() => promptBulkStatus('archive', 'Archive')}
+            className="btn btn-sm bg-danger text-white hover:bg-red-700"
+          >
+            <Archive size={14} /> Archive
+          </button>
+        </BulkActionToolbar>
+      </div>
+
       {/* PRODUCTS TABLE */}
       <div className="card mt-4 overflow-x-auto shadow-xs">
         <table className="w-full text-left text-sm">
           <thead className="bg-paper text-xs text-muted border-b border-line">
             <tr>
+              <th className="w-10 px-4 py-3">
+                <SelectAllCheckbox
+                  checked={allOnPageSelected}
+                  indeterminate={someOnPageSelected}
+                  onChange={toggleSelectAllOnPage}
+                  label="Select all displayed products"
+                />
+              </th>
               {['Poster & Details', 'SKU', 'Category', 'Price & Margins', 'Stock', 'Status', 'Updated', 'Actions'].map(
                 (heading) => (
                   <th key={heading} className="px-4 py-3 font-semibold whitespace-nowrap">
@@ -376,7 +519,7 @@ export default function ProductManager() {
           <tbody className="divide-y divide-line/70">
             {listLoading ? (
               <tr>
-                <td colSpan={8} className="px-4 py-12 text-center text-muted">
+                <td colSpan={9} className="px-4 py-12 text-center text-muted">
                   Loading catalog products…
                 </td>
               </tr>
@@ -395,7 +538,21 @@ export default function ProductManager() {
               const isOut = product.stock === 0;
 
               return (
-                <tr key={product.id} className={`hover:bg-sand/30 transition-colors ${product.isArchived ? 'opacity-65 bg-sand/15' : ''}`}>
+                <tr
+                  key={product.id}
+                  className={`transition-colors ${
+                    isSelected(product.id) ? 'bg-terracotta-tint/25' : 'hover:bg-sand/30'
+                  } ${product.isArchived ? 'opacity-65 bg-sand/15' : ''}`}
+                >
+                  <td className="w-10 px-4 py-3.5">
+                    <input
+                      type="checkbox"
+                      checked={isSelected(product.id)}
+                      onChange={() => toggleOne(product.id)}
+                      aria-label={`Select product ${product.title}`}
+                      className="h-4 w-4 rounded border-line text-terracotta focus:ring-terracotta cursor-pointer accent-terracotta"
+                    />
+                  </td>
                   {/* Poster details with EXACTLY ONE image */}
                   <td className="px-4 py-3.5">
                     <div className="flex items-center gap-3">
@@ -570,7 +727,7 @@ export default function ProductManager() {
             })}
             {!listLoading && !listError && filtered.length === 0 && (
               <tr>
-                <td colSpan={8} className="px-4 py-12 text-center text-muted">
+                <td colSpan={9} className="px-4 py-12 text-center text-muted">
                   {products.length === 0
                     ? 'No products yet. Click "Add poster" to get started.'
                     : `No products match your current filters.`}
@@ -598,6 +755,172 @@ export default function ProductManager() {
             setEditingProduct(null);
           }}
         />
+      )}
+
+      {/* BULK CONFIRMATION MODAL */}
+      {bulkConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-xl border border-line bg-paper p-6 shadow-xl">
+            <h3 className="font-serif text-lg font-semibold text-ink">{bulkConfirm.title}</h3>
+            <p className="mt-2 text-xs leading-relaxed text-muted">{bulkConfirm.message}</p>
+            <div className="mt-5 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setBulkConfirm(null)}
+                disabled={bulkLoading}
+                className="btn btn-outline btn-sm"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => runBulkProductAction({ action: bulkConfirm.action, ids: selectedIds })}
+                disabled={bulkLoading}
+                className={`btn btn-sm ${
+                  bulkConfirm.variant === 'danger'
+                    ? 'bg-danger text-white hover:bg-red-700'
+                    : 'btn-primary'
+                }`}
+              >
+                {bulkLoading ? 'Applying…' : bulkConfirm.confirmText}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* BULK CHANGE CATEGORY MODAL */}
+      {bulkCategoryModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              runBulkProductAction({
+                action: 'change_category',
+                ids: selectedIds,
+                category: bulkCategoryValue,
+              });
+            }}
+            className="w-full max-w-md rounded-xl border border-line bg-paper p-6 shadow-xl space-y-4"
+          >
+            <div>
+              <h3 className="font-serif text-lg font-semibold text-ink">
+                Change Category ({selectedCount} Product{selectedCount === 1 ? '' : 's'})
+              </h3>
+              <p className="mt-1 text-xs text-muted">
+                Images, prices, and stock quantities will remain unchanged.
+              </p>
+            </div>
+            <div>
+              <label htmlFor="bulk-product-category" className="label">Target Category</label>
+              <select
+                id="bulk-product-category"
+                className="field"
+                value={bulkCategoryValue}
+                onChange={(e) => setBulkCategoryValue(e.target.value)}
+                required
+              >
+                {(categories.length ? categories : ['Cinema', 'Literature', 'Music', 'Art', 'Typography']).map((cat) => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
+              </select>
+            </div>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setBulkCategoryModalOpen(false)}
+                disabled={bulkLoading}
+                className="btn btn-outline btn-sm"
+              >
+                Cancel
+              </button>
+              <button type="submit" disabled={bulkLoading} className="btn btn-primary btn-sm">
+                {bulkLoading ? 'Updating…' : 'Apply Category'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* BULK UPDATE FLAGS MODAL */}
+      {bulkFlagsModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const payload = { action: 'update_flags', ids: selectedIds };
+              Object.entries(bulkFlags).forEach(([k, v]) => {
+                if (v !== null) payload[k] = v;
+              });
+              runBulkProductAction(payload);
+            }}
+            className="w-full max-w-md rounded-xl border border-line bg-paper p-6 shadow-xl space-y-4"
+          >
+            <div>
+              <h3 className="font-serif text-lg font-semibold text-ink">
+                Update Promotional Flags ({selectedCount})
+              </h3>
+              <p className="mt-1 text-xs text-muted">
+                Choose which promotional flags to set or leave unchanged.
+              </p>
+            </div>
+            <div className="space-y-3 text-xs">
+              {[
+                ['is_featured', 'Featured Product'],
+                ['is_new_arrival', 'New Arrival'],
+                ['is_best_seller', 'Best Seller'],
+              ].map(([key, label]) => (
+                <div key={key} className="flex items-center justify-between gap-3">
+                  <span className="font-semibold text-ink">{label}</span>
+                  <select
+                    className="field !h-9 !w-40 text-xs"
+                    value={bulkFlags[key] === null ? 'unchanged' : String(bulkFlags[key])}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setBulkFlags((prev) => ({
+                        ...prev,
+                        [key]: val === 'unchanged' ? null : val === 'true',
+                      }));
+                    }}
+                  >
+                    <option value="unchanged">Leave unchanged</option>
+                    <option value="true">Enable</option>
+                    <option value="false">Disable</option>
+                  </select>
+                </div>
+              ))}
+            </div>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setBulkFlagsModalOpen(false)}
+                disabled={bulkLoading}
+                className="btn btn-outline btn-sm"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={bulkLoading || Object.values(bulkFlags).every((v) => v === null)}
+                className="btn btn-primary btn-sm"
+              >
+                {bulkLoading ? 'Updating…' : 'Apply Flags'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

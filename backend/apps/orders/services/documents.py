@@ -7,6 +7,7 @@ documents for Customer Invoices and Warehouse Packing Slips.
 
 from decimal import Decimal
 from django.utils import timezone
+from django.utils.html import escape as e
 
 
 def get_invoice_data(order):
@@ -14,7 +15,15 @@ def get_invoice_data(order):
     Constructs comprehensive invoice data for an order.
     """
     created_date = order.created_at or timezone.now()
-    invoice_number = f"INV-{order.id}-{created_date.strftime('%Y%m%d')}"
+    store_cfg = None
+    try:
+        from apps.site_content.models import StoreSettings
+        store_cfg = StoreSettings.get_solo()
+    except Exception:
+        pass
+
+    invoice_prefix = (store_cfg.invoice_prefix if store_cfg else None) or 'INV-'
+    invoice_number = f"{invoice_prefix}{order.id}-{created_date.strftime('%Y%m%d')}"
 
     items_list = []
     items_subtotal = Decimal('0.00')
@@ -61,12 +70,12 @@ def get_invoice_data(order):
         'courier_name': order.courier_name or '',
         'tracking_number': order.tracking_number or '',
         'seller': {
-            'name': 'PeekPage Atelier (পিকপেজ অ্যাটেলিয়ার)',
-            'tagline': 'Authentic Bengali Art & Literary Cinema Posters',
-            'address': 'College Street, Boi Para, Kolkata - 700073, West Bengal',
-            'support_email': 'support@peekpage.in',
-            'phone': '+91 98765 43210',
-            'gstin': '19AABCP1234F1Z8',
+            'name': (store_cfg.store_name if store_cfg and store_cfg.store_name else 'PeekPage Atelier (পিকপেজ অ্যাটেলিয়ার)'),
+            'tagline': (store_cfg.store_tagline if store_cfg and store_cfg.store_tagline else 'Authentic Bengali Art & Literary Cinema Posters'),
+            'address': (store_cfg.store_address if store_cfg and store_cfg.store_address else 'College Street, Boi Para, Kolkata - 700073, West Bengal'),
+            'support_email': (store_cfg.contact_email if store_cfg and store_cfg.contact_email else 'support@peekpage.in'),
+            'phone': (store_cfg.contact_phone if store_cfg and store_cfg.contact_phone else '+91 98765 43210'),
+            'gstin': (store_cfg.gst_number if store_cfg and store_cfg.gst_enabled else ''),
         },
         'customer': {
             'customer_id': customer_user.id if customer_user else None,
@@ -104,21 +113,21 @@ def get_invoice_data(order):
 
 def render_invoice_html(data):
     """
-    Renders a print-ready, high-resolution HTML invoice.
+    Renders a print-ready, high-resolution HTML invoice with strict HTML escaping.
     """
     items_rows = "".join(
         f"""
         <tr style="border-bottom: 1px solid #e5e0d8;">
             <td style="padding: 10px 12px; font-size: 13px;">
-                <div style="font-weight: 600; color: #1e1915;">{item['title']}</div>
-                {f'<div style="font-size: 11px; color: #c2652a; font-family: sans-serif;">{item["bengali_title"]}</div>' if item['bengali_title'] else ''}
+                <div style="font-weight: 600; color: #1e1915;">{e(item['title'])}</div>
+                {f'<div style="font-size: 11px; color: #c2652a; font-family: sans-serif;">{e(item["bengali_title"])}</div>' if item['bengali_title'] else ''}
                 <div style="font-size: 11px; color: #78716c; margin-top: 2px;">
-                    SKU: {item['sku']} • Size: {item['size']} • Frame: {item['frame_type']}
+                    SKU: {e(item['sku'])} • Size: {e(item['size'])} • Frame: {e(item['frame_type'])}
                 </div>
             </td>
-            <td style="padding: 10px 12px; text-align: center; font-size: 13px;">{item['quantity']}</td>
-            <td style="padding: 10px 12px; text-align: right; font-size: 13px;">₹{item['unit_price']:.2f}</td>
-            <td style="padding: 10px 12px; text-align: right; font-weight: 600; font-size: 13px;">₹{item['line_total']:.2f}</td>
+            <td style="padding: 10px 12px; text-align: center; font-size: 13px;">{int(item['quantity'])}</td>
+            <td style="padding: 10px 12px; text-align: right; font-size: 13px;">₹{float(item['unit_price']):.2f}</td>
+            <td style="padding: 10px 12px; text-align: right; font-weight: 600; font-size: 13px;">₹{float(item['line_total']):.2f}</td>
         </tr>
         """
         for item in data['items']
@@ -131,7 +140,7 @@ def render_invoice_html(data):
 <html lang="en">
 <head>
     <meta charset="utf-8">
-    <title>Invoice {data['invoice_number']} - PeekPage Atelier</title>
+    <title>Invoice {e(data['invoice_number'])} - PeekPage Atelier</title>
     <style>
         body {{
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -178,25 +187,25 @@ def render_invoice_html(data):
     <div class="invoice-box">
         <div class="header">
             <div>
-                <h1 class="brand-title">{data['seller']['name']}</h1>
-                <div class="brand-sub">{data['seller']['tagline']}</div>
+                <h1 class="brand-title">{e(data['seller']['name'])}</h1>
+                <div class="brand-sub">{e(data['seller']['tagline'])}</div>
                 <div style="font-size: 12px; color: #78716c; margin-top: 8px; line-height: 1.4;">
-                    {data['seller']['address']}<br>
-                    Email: {data['seller']['support_email']} | Phone: {data['seller']['phone']}<br>
-                    GSTIN: {data['seller']['gstin']}
+                    {e(data['seller']['address'])}<br>
+                    Email: {e(data['seller']['support_email'])} | Phone: {e(data['seller']['phone'])}<br>
+                    GSTIN: {e(data['seller']['gstin'])}
                 </div>
             </div>
             <div style="text-align: right;">
                 <div style="font-size: 18px; font-weight: bold; color: #1e1915;">TAX INVOICE</div>
-                <div style="font-size: 13px; font-weight: 600; margin-top: 4px; color: #57534e;">#{data['invoice_number']}</div>
-                <div style="font-size: 12px; color: #78716c; margin-top: 4px;">Date: {data['created_at_formatted']}</div>
+                <div style="font-size: 13px; font-weight: 600; margin-top: 4px; color: #57534e;">#{e(data['invoice_number'])}</div>
+                <div style="font-size: 12px; color: #78716c; margin-top: 4px;">Date: {e(data['created_at_formatted'])}</div>
                 <div style="margin-top: 8px;">
                     <span class="badge" style="background: {payment_color}20; color: {payment_color}; border: 1px solid {payment_color}40;">
-                        Payment: {data['payment_status_display']} ({data['payment_method']})
+                        Payment: {e(data['payment_status_display'])} ({e(data['payment_method'])})
                     </span>
                 </div>
                 <div style="font-size: 11px; color: #78716c; margin-top: 4px;">
-                    Order Status: <strong>{data['order_status_display']}</strong>
+                    Order Status: <strong>{e(data['order_status_display'])}</strong>
                 </div>
             </div>
         </div>
@@ -204,20 +213,20 @@ def render_invoice_html(data):
         <div style="display: flex; justify-content: space-between; margin-top: 24px; font-size: 12px; line-height: 1.5;">
             <div style="width: 48%; background: #faf7f2; padding: 14px; border-radius: 6px; border: 1px solid #e5e0d8;">
                 <div style="font-weight: bold; text-transform: uppercase; color: #78716c; margin-bottom: 6px; font-size: 11px;">Billed To</div>
-                <div style="font-weight: 600; font-size: 13px; color: #1e1915;">{data['billing_address']['recipient']}</div>
-                <div>{data['billing_address']['address']}</div>
-                <div>{data['billing_address']['city']} - {data['billing_address']['pincode']}</div>
-                <div style="margin-top: 4px; color: #78716c;">Phone: {data['billing_address']['phone']}</div>
-                {f'<div style="color: #78716c;">Email: {data["customer"]["email"]}</div>' if data['customer']['email'] else ''}
+                <div style="font-weight: 600; font-size: 13px; color: #1e1915;">{e(data['billing_address']['recipient'])}</div>
+                <div>{e(data['billing_address']['address'])}</div>
+                <div>{e(data['billing_address']['city'])} - {e(data['billing_address']['pincode'])}</div>
+                <div style="margin-top: 4px; color: #78716c;">Phone: {e(data['billing_address']['phone'])}</div>
+                {f'<div style="color: #78716c;">Email: {e(data["customer"]["email"])}</div>' if data['customer']['email'] else ''}
             </div>
 
             <div style="width: 48%; background: #faf7f2; padding: 14px; border-radius: 6px; border: 1px solid #e5e0d8;">
                 <div style="font-weight: bold; text-transform: uppercase; color: #78716c; margin-bottom: 6px; font-size: 11px;">Shipped To</div>
-                <div style="font-weight: 600; font-size: 13px; color: #1e1915;">{data['shipping_address']['recipient']}</div>
-                <div>{data['shipping_address']['address']}</div>
-                <div>{data['shipping_address']['city']} - {data['shipping_address']['pincode']}</div>
-                <div style="margin-top: 4px; color: #78716c;">Phone: {data['shipping_address']['phone']}</div>
-                {f'<div style="color: #c2652a; font-weight: 500; margin-top: 4px;">Courier: {data["courier_name"]} (AWB: {data["tracking_number"]})</div>' if data['tracking_number'] else ''}
+                <div style="font-weight: 600; font-size: 13px; color: #1e1915;">{e(data['shipping_address']['recipient'])}</div>
+                <div>{e(data['shipping_address']['address'])}</div>
+                <div>{e(data['shipping_address']['city'])} - {e(data['shipping_address']['pincode'])}</div>
+                <div style="margin-top: 4px; color: #78716c;">Phone: {e(data['shipping_address']['phone'])}</div>
+                {f'<div style="color: #c2652a; font-weight: 500; margin-top: 4px;">Courier: {e(data["courier_name"])} (AWB: {e(data["tracking_number"])})</div>' if data['tracking_number'] else ''}
             </div>
         </div>
 
@@ -239,29 +248,29 @@ def render_invoice_html(data):
             <div style="width: 280px; font-size: 13px; line-height: 1.8;">
                 <div style="display: flex; justify-content: space-between; border-bottom: 1px solid #e5e0d8; padding-bottom: 4px;">
                     <span style="color: #78716c;">Items Subtotal:</span>
-                    <span>₹{f['subtotal']:.2f}</span>
+                    <span>₹{float(f['subtotal']):.2f}</span>
                 </div>
                 {f'''<div style="display: flex; justify-content: space-between; border-bottom: 1px solid #e5e0d8; padding-bottom: 4px; color: #15803d;">
-                    <span>Discount ({f["coupon_code"] or "Promotional"}):</span>
-                    <span>-₹{f["discount_amount"]:.2f}</span>
+                    <span>Discount ({e(f["coupon_code"]) or "Promotional"}):</span>
+                    <span>-₹{float(f["discount_amount"]):.2f}</span>
                 </div>''' if f['discount_amount'] > 0 else ''}
                 <div style="display: flex; justify-content: space-between; border-bottom: 1px solid #e5e0d8; padding-bottom: 4px;">
                     <span style="color: #78716c;">Shipping Fee:</span>
-                    <span>{f"₹{f['shipping_charge']:.2f}" if f['shipping_charge'] > 0 else "Free"}</span>
+                    <span>{f"₹{float(f['shipping_charge']):.2f}" if f['shipping_charge'] > 0 else "Free"}</span>
                 </div>
                 {f'''<div style="display: flex; justify-content: space-between; border-bottom: 1px solid #e5e0d8; padding-bottom: 4px;">
                     <span style="color: #78716c;">Tax / GST:</span>
-                    <span>₹{f["tax_amount"]:.2f}</span>
+                    <span>₹{float(f["tax_amount"]):.2f}</span>
                 </div>''' if f['tax_amount'] > 0 else ''}
                 <div style="display: flex; justify-content: space-between; padding-top: 8px; font-weight: bold; font-size: 16px; color: #1e1915;">
                     <span>Grand Total:</span>
-                    <span>₹{f['grand_total']:.2f}</span>
+                    <span>₹{float(f['grand_total']):.2f}</span>
                 </div>
             </div>
         </div>
 
         <div style="margin-top: 40px; padding-top: 16px; border-top: 1px dashed #e5e0d8; text-align: center; font-size: 11px; color: #a8a29e;">
-            Thank you for supporting Bengali cultural art and literature! • For queries, email us at {data['seller']['support_email']}<br>
+            Thank you for supporting Bengali cultural art and literature! • For queries, email us at {e(data['seller']['support_email'])}<br>
             This is a computer-generated invoice and requires no physical signature.
         </div>
     </div>
@@ -318,7 +327,7 @@ def get_packing_slip_data(order):
 
 def render_packing_slip_html(data):
     """
-    Renders a warehouse dispatch packing slip with checklist checkboxes.
+    Renders a warehouse dispatch packing slip with checklist checkboxes and strict HTML escaping.
     """
     rows = "".join(
         f"""
@@ -327,14 +336,14 @@ def render_packing_slip_html(data):
                 <div style="width: 18px; height: 18px; border: 2px solid #44403c; border-radius: 3px; margin: auto;"></div>
             </td>
             <td style="padding: 12px; font-size: 13px;">
-                <div style="font-weight: 600; color: #1c1917;">{item['title']}</div>
-                {f'<div style="font-size: 11px; color: #78716c;">{item["bengali_title"]}</div>' if item['bengali_title'] else ''}
+                <div style="font-weight: 600; color: #1c1917;">{e(item['title'])}</div>
+                {f'<div style="font-size: 11px; color: #78716c;">{e(item["bengali_title"])}</div>' if item['bengali_title'] else ''}
                 <div style="font-size: 11px; color: #44403c; margin-top: 3px;">
-                    <strong>SKU:</strong> {item['sku']} • <strong>Size:</strong> {item['size']} • <strong>Frame:</strong> {item['frame_type']}
+                    <strong>SKU:</strong> {e(item['sku'])} • <strong>Size:</strong> {e(item['size'])} • <strong>Frame:</strong> {e(item['frame_type'])}
                 </div>
             </td>
             <td style="padding: 12px; text-align: center; font-size: 15px; font-weight: bold; width: 70px;">
-                {item['quantity']}
+                {int(item['quantity'])}
             </td>
         </tr>
         """
@@ -345,7 +354,7 @@ def render_packing_slip_html(data):
 <html lang="en">
 <head>
     <meta charset="utf-8">
-    <title>Packing Slip {data['slip_number']} - Order #{data['order_id']}</title>
+    <title>Packing Slip {e(data['slip_number'])} - Order #{int(data['order_id'])}</title>
     <style>
         body {{
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
@@ -385,32 +394,32 @@ def render_packing_slip_html(data):
                 <div style="font-size: 12px; color: #78716c; margin-top: 4px;">PeekPage Atelier Fulfillment Center</div>
             </div>
             <div style="text-align: right;">
-                <div style="font-size: 18px; font-weight: bold;">Order #{data['order_id']}</div>
-                <div style="font-size: 12px; color: #57534e; margin-top: 2px;">Slip: {data['slip_number']}</div>
-                <div style="font-size: 11px; color: #78716c; margin-top: 2px;">Print Time: {data['print_date']}</div>
+                <div style="font-size: 18px; font-weight: bold;">Order #{int(data['order_id'])}</div>
+                <div style="font-size: 12px; color: #57534e; margin-top: 2px;">Slip: {e(data['slip_number'])}</div>
+                <div style="font-size: 11px; color: #78716c; margin-top: 2px;">Print Time: {e(data['print_date'])}</div>
             </div>
         </div>
 
         <div style="display: flex; justify-content: space-between; margin-top: 20px; font-size: 13px; line-height: 1.5;">
             <div style="width: 55%; border: 1px solid #d6d3d1; padding: 12px; border-radius: 4px; background: #fafaf9;">
                 <div style="font-size: 10px; font-weight: bold; text-transform: uppercase; color: #78716c; margin-bottom: 4px;">Deliver To</div>
-                <div style="font-size: 15px; font-weight: bold;">{data['recipient']['name']}</div>
-                <div>{data['recipient']['address']}</div>
-                <div>{data['recipient']['city']} - {data['recipient']['pincode']}</div>
-                <div style="margin-top: 4px; font-weight: 600;">Phone: {data['recipient']['phone']}</div>
+                <div style="font-size: 15px; font-weight: bold;">{e(data['recipient']['name'])}</div>
+                <div>{e(data['recipient']['address'])}</div>
+                <div>{e(data['recipient']['city'])} - {e(data['recipient']['pincode'])}</div>
+                <div style="margin-top: 4px; font-weight: 600;">Phone: {e(data['recipient']['phone'])}</div>
             </div>
 
             <div style="width: 40%; border: 1px solid #d6d3d1; padding: 12px; border-radius: 4px; background: #fafaf9;">
                 <div style="font-size: 10px; font-weight: bold; text-transform: uppercase; color: #78716c; margin-bottom: 4px;">Shipment Details</div>
-                <div><strong>Courier:</strong> {data['courier_name']}</div>
-                <div><strong>AWB / Tracking:</strong> {data['tracking_number']}</div>
-                <div style="margin-top: 6px; font-size: 12px;"><strong>Total Units:</strong> {data['total_items_count']} items</div>
-                {f'<div style="margin-top: 4px; font-size: 11px; color: #b45309;"><strong>Customer Note:</strong> {data["delivery_notes"]}</div>' if data['delivery_notes'] else ''}
+                <div><strong>Courier:</strong> {e(data['courier_name'])}</div>
+                <div><strong>AWB / Tracking:</strong> {e(data['tracking_number'])}</div>
+                <div style="margin-top: 6px; font-size: 12px;"><strong>Total Units:</strong> {int(data['total_items_count'])} items</div>
+                {f'<div style="margin-top: 4px; font-size: 11px; color: #b45309;"><strong>Customer Note:</strong> {e(data["delivery_notes"])}</div>' if data['delivery_notes'] else ''}
             </div>
         </div>
 
         {f'''<div style="margin-top: 12px; border: 1px dashed #d6d3d1; padding: 8px 12px; font-size: 11px; color: #57534e; background: #fffbeb;">
-            <strong>Internal Fulfillment Note:</strong> {data['internal_notes']}
+            <strong>Internal Fulfillment Note:</strong> {e(data['internal_notes'])}
         </div>''' if data['internal_notes'] else ''}
 
         <table class="table">

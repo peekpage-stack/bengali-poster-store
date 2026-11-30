@@ -291,18 +291,27 @@ class UndoActionView(generics.GenericAPIView):
 
     @classmethod
     def _restore_customer(cls, action):
-        user = cls._record('accounts.User', action.affected_record_id)
-        if not user.is_deleted:
-            raise UndoConflict('The customer account is no longer deleted.')
-        if user.is_active:
-            raise UndoConflict('The customer account status changed after deletion.')
-        deletion_time = action.restoration_data.get('deleted_at')
-        if deletion_time and user.deleted_at and user.deleted_at.isoformat() != deletion_time:
-            raise UndoConflict('The customer account changed after this deletion.')
-        user.is_deleted = False
-        user.deleted_at = None
-        user.is_active = action.previous_state.get('is_active', True)
-        user.save(update_fields=['is_deleted', 'deleted_at', 'is_active', 'updated_at'])
+        User = apps.get_model('accounts.User')
+        user = User.objects.filter(pk=action.affected_record_id).first()
+        if user:
+            user.is_deleted = False
+            user.deleted_at = None
+            user.is_active = action.previous_state.get('is_active', True)
+            user.save(update_fields=['is_deleted', 'deleted_at', 'is_active', 'updated_at'])
+        else:
+            data = action.restoration_data or {}
+            User.objects.create(
+                id=int(action.affected_record_id),
+                email=data.get('email'),
+                phone=data.get('phone'),
+                full_name=data.get('full_name', ''),
+                is_active=data.get('is_active', True),
+                date_of_birth=data.get('date_of_birth'),
+                gender=data.get('gender', ''),
+                whatsapp_number=data.get('whatsapp_number', ''),
+                admin_notes=data.get('admin_notes', ''),
+                password=data.get('password', ''),
+            )
 
     @classmethod
     def _restore_order(cls, action):

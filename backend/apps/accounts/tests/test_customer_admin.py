@@ -282,6 +282,7 @@ class CustomerAdminApiViewTests(TestCase):
             orders=Mock(),
         )
         fake_user.ban_history.filter.return_value.update = Mock()
+        fake_user.ban_history.filter.return_value.values_list.return_value = []
 
         fake_ban = Mock(
             id=55,
@@ -456,3 +457,248 @@ class CustomerBanLoginBlockTests(SimpleTestCase):
 
             self.assertEqual(response.status_code, 403)
             self.assertIn('inactive or has been closed', response.data['error'])
+
+
+class CustomerSoftDeleteIntegrationTests(TestCase):
+    """
+    Real-database integration tests for customer soft deletion, listing exclusion,
+    order preservation, 5-second undo restoration, and permission checks.
+    """
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.customer = User.objects.create_user(
+            email='realcustomer@example.com',
+            phone='9876543210',
+            full_name='Real Customer',
+            password='password123',
+        )
+        self.admin_user = {'_id': 'admin-id-1', 'username': 'superadmin', 'role': 'superadmin'}
+        self.admin_role = {'id': 'super_admin', 'permissions': ['customers']}
+
+    def _attach_admin(self, request, role=None):
+        request.admin_user = self.admin_user
+        request.admin_role = role or self.admin_role
+        return request
+
+    def test_soft_delete_persists_in_database_and_hides_from_listing(self):
+        from apps.undo.models import UndoAction
+
+        delete_req = self._attach_admin(
+            self.factory.delete(f'/api/admin-portal/customers/{self.customer.id}/')
+        )
+        with patch.object(CustomerDetailView, 'permission_classes', []), \
+             patch('apps.admin_auth.mongo.get_admin_logs_collection') as mock_mongo:
+            mock_mongo.return_value.insert_one = Mock()
+            response = CustomerDetailView.as_view()(delete_req, pk=self.customer.id)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('undo', response.data)
+
+        self.customer.refresh_from_db()
+        self.assertTrue(self.customer.is_deleted)
+        self.assertFalse(self.customer.is_active)
+        self.assertIsNotNone(self.customer.deleted_at)
+        self.assertTrue(
+            UndoAction.objects.filter(
+                action_id=response.data['undo']['action_id'],
+                action_type='CUSTOMER_DELETE',
+                affected_record_id=str(self.customer.id),
+            ).exists()
+        )
+
+        # Normal listing excludes deleted customer
+        list_req = self._attach_admin(self.factory.get('/api/admin-portal/customers/'))
+        with patch.object(CustomerListCreateView, 'permission_classes', []):
+            list_resp = CustomerListCreateView.as_view()(list_req)
+        self.assertEqual(list_resp.status_code, 200)
+        listed_ids = [item['id'] for item in list_resp.data['results']]
+        self.assertNotIn(self.customer.id, listed_ids)
+
+        # Deleted filter includes deleted customer
+        deleted_list_req = self._attach_admin(
+            self.factory.get('/api/admin-portal/customers/?status=deleted&include_deleted=true')
+        )
+        with patch.object(CustomerListCreateView, 'permission_classes', []):
+            deleted_list_resp = CustomerListCreateView.as_view()(deleted_list_req)
+        self.assertEqual(deleted_list_resp.status_code, 200)
+        deleted_ids = [item['id'] for item in deleted_list_resp.data['results']]
+        self.assertIn(self.customer.id, deleted_ids)
+
+    def test_soft_delete_preserves_orders_and_order_items(self):
+        from decimal import Decimal
+        from apps.orders.models import Order, OrderItem
+        from apps.products.models import Poster
+
+        poster = Poster.objects.create(
+            title='Satyajit Poster',
+            description='Classic cinema poster',
+            base_price=Decimal('499.00'),
+            stock=10,
+            category='Cinema',
+        )
+        order = Order.objects.create(
+            user=self.customer,
+            full_name='Real Customer',
+            phone='9876543210',
+            address='123 College Street',
+            city='Kolkata',
+            pincode='700073',
+            total_amount=Decimal('499.00'),
+            status='DELIVERED',
+            payment_status='PAID',
+        )
+        order_item = OrderItem.objects.create(
+            order=order,
+            poster=poster,
+            price=Decimal('499.00'),
+            quantity=1,
+        )
+
+        delete_req = self._attach_admin(
+            self.factory.delete(f'/api/admin-portal/customers/{self.customer.id}/')
+        )
+        with patch.object(CustomerDetailView, 'permission_classes', []), \
+             patch('apps.admin_auth.mongo.get_admin_logs_collection') as mock_mongo:
+            mock_mongo.return_value.insert_one = Mock()
+            response = CustomerDetailView.as_view()(delete_req, pk=self.customer.id)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(Order.objects.filter(id=order.id, user_id=self.customer.id).exists())
+        self.assertTrue(OrderItem.objects.filter(id=order_item.id, order_id=order.id).exists())
+
+    def test_soft_delete_undo_restores_customer_in_database(self):
+        from apps.undo.views import UndoActionView
+
+        delete_req = self._attach_admin(
+            self.factory.delete(f'/api/admin-portal/customers/{self.customer.id}/')
+        )
+        with patch.object(CustomerDetailView, 'permission_classes', []), \
+             patch('apps.admin_auth.mongo.get_admin_logs_collection') as mock_mongo:
+            mock_mongo.return_value.insert_one = Mock()
+            del_resp = CustomerDetailView.as_view()(delete_req, pk=self.customer.id)
+
+        action_id = del_resp.data['undo']['action_id']
+        self.customer.refresh_from_db()
+        self.assertTrue(self.customer.is_deleted)
+
+        undo_req = self._attach_admin(
+            self.factory.post(f'/api/admin-portal/undo/{action_id}/')
+        )
+        with patch.object(UndoActionView, 'permission_classes', []), \
+             patch('apps.undo.views.get_admin_logs_collection') as mock_undo_mongo:
+            mock_undo_mongo.return_value.insert_one = Mock()
+            undo_resp = UndoActionView.as_view()(undo_req, action_id=action_id)
+
+        self.assertEqual(undo_resp.status_code, 200)
+        self.customer.refresh_from_db()
+        self.assertFalse(self.customer.is_deleted)
+        self.assertTrue(self.customer.is_active)
+        self.assertIsNone(self.customer.deleted_at)
+
+    def test_delete_without_permission_returns_403_and_does_not_delete(self):
+        import jwt
+        from django.conf import settings
+
+        token = jwt.encode(
+            {
+                'username': 'limited_admin',
+                'role': 'admin',
+                'token_type': 'admin_access',
+                'token_version': 1,
+                'iss': 'peekpage-admin-auth',
+                'aud': 'peekpage-admin-api',
+                'exp': timezone.now() + timezone.timedelta(minutes=10),
+                'iat': timezone.now(),
+            },
+            settings.ADMIN_JWT_SIGNING_KEY,
+            algorithm='HS256',
+        )
+
+        delete_req = self.factory.delete(f'/api/admin-portal/customers/{self.customer.id}/')
+        delete_req.COOKIES['peekpage_admin_access'] = token
+
+        limited_admin_doc = {
+            '_id': 'admin-limited',
+            'username': 'limited_admin',
+            'role': 'admin',
+            'admin_role': 'product_manager',
+            'is_active': True,
+            'token_version': 1,
+        }
+        with patch('apps.admin_auth.permissions.get_admin_collection') as mock_admin_col, \
+             patch('apps.admin_auth.permissions.get_role', return_value={'id': 'product_manager', 'permissions': ['products']}), \
+             patch('rest_framework.authentication.SessionAuthentication.enforce_csrf'):
+            mock_admin_col.return_value.find_one.return_value = limited_admin_doc
+            response = CustomerDetailView.as_view()(delete_req, pk=self.customer.id)
+
+        self.assertEqual(response.status_code, 403)
+        self.customer.refresh_from_db()
+        self.assertFalse(self.customer.is_deleted)
+        self.assertTrue(self.customer.is_active)
+
+    def test_double_delete_returns_400(self):
+        self.customer.is_deleted = True
+        self.customer.is_active = False
+        self.customer.save(update_fields=['is_deleted', 'is_active'])
+
+        delete_req = self._attach_admin(
+            self.factory.delete(f'/api/admin-portal/customers/{self.customer.id}/')
+        )
+        with patch.object(CustomerDetailView, 'permission_classes', []):
+            response = CustomerDetailView.as_view()(delete_req, pk=self.customer.id)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('error', response.data)
+
+    def test_patch_customer_validates_and_normalizes_email_and_phone(self):
+        other = User.objects.create_user(
+            email='other@example.com',
+            phone='9830099999',
+            full_name='Other Customer',
+            password='Password123!',
+        )
+        # Valid update with empty phone normalized to None
+        valid_req = self._attach_admin(
+            self.factory.patch(
+                f'/api/admin-portal/customers/{self.customer.id}/',
+                data={'full_name': 'Updated Name', 'email': 'UPDATED@example.com', 'phone': ''},
+                format='json',
+            )
+        )
+        with patch.object(CustomerDetailView, 'permission_classes', []), \
+             patch('apps.admin_auth.mongo.get_admin_logs_collection'):
+            resp = CustomerDetailView.as_view()(valid_req, pk=self.customer.id)
+
+        self.assertEqual(resp.status_code, 200)
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.full_name, 'Updated Name')
+        self.assertEqual(self.customer.email, 'updated@example.com')
+        self.assertIsNone(self.customer.phone)
+
+        # Duplicate email rejected cleanly with 400 (not 500 IntegrityError)
+        dup_req = self._attach_admin(
+            self.factory.patch(
+                f'/api/admin-portal/customers/{self.customer.id}/',
+                data={'email': other.email},
+                format='json',
+            )
+        )
+        with patch.object(CustomerDetailView, 'permission_classes', []):
+            dup_resp = CustomerDetailView.as_view()(dup_req, pk=self.customer.id)
+
+        self.assertEqual(dup_resp.status_code, 400)
+        self.assertIn('email', dup_resp.data)
+
+        # Clearing both email and phone rejected with 400
+        clear_req = self._attach_admin(
+            self.factory.patch(
+                f'/api/admin-portal/customers/{self.customer.id}/',
+                data={'email': '', 'phone': ''},
+                format='json',
+            )
+        )
+        with patch.object(CustomerDetailView, 'permission_classes', []):
+            clear_resp = CustomerDetailView.as_view()(clear_req, pk=self.customer.id)
+
+        self.assertEqual(clear_resp.status_code, 400)

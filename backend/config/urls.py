@@ -70,7 +70,10 @@ urlpatterns = [
     path('api/admin-portal/admin-users/', include('apps.admin_auth.admin_user_urls')),
 
     # Admin Portal - Site Content
-    path('api/admin-portal/site-content/', include('apps.site_content.urls')),
+    path('api/admin-portal/site-content/', include('apps.site_content.admin_urls')),
+
+    # Admin Portal - Store Settings
+    path('api/admin-portal/settings/', __import__('apps.site_content.views', fromlist=['StoreSettingsAdminView']).StoreSettingsAdminView.as_view(), name='admin_portal_store_settings'),
 
     # Admin Portal - Orders Management
     path('api/admin-portal/orders/', include('apps.orders.admin_urls')),

@@ -234,10 +234,20 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
                 code='unsupported_coupon',
             )
 
+    free_threshold = FREE_SHIPPING_THRESHOLD
+    std_shipping = STANDARD_SHIPPING_CHARGE
+    try:
+        from apps.site_content.models import StoreSettings
+        store_cfg = StoreSettings.get_solo()
+        free_threshold = store_cfg.free_shipping_threshold
+        std_shipping = store_cfg.default_shipping_charge
+    except Exception:
+        pass
+
     shipping_charge = (
         Decimal('0.00')
-        if (is_free_shipping_coupon or subtotal >= FREE_SHIPPING_THRESHOLD)
-        else STANDARD_SHIPPING_CHARGE
+        if (is_free_shipping_coupon or subtotal >= free_threshold)
+        else std_shipping
     )
     total_amount = _money(max(Decimal('0.00'), subtotal - discount) + shipping_charge)
 

@@ -4,12 +4,63 @@ Public Site Content API Views
 Provides read-only access to website content for the public storefront.
 """
 
-from rest_framework import generics
+from rest_framework import generics, status
 from rest_framework.response import Response
 from rest_framework.permissions import AllowAny
+from rest_framework.views import APIView
 
 from .models import SiteContent, SiteSetting, SocialMediaLink
 from .serializers import SiteContentSerializer, SiteSettingSerializer, SocialMediaLinkSerializer
+from utils.rate_limiting import TokenBucketThrottle, BotProtectionService
+
+
+class PublicContactFormView(APIView):
+    """
+    POST /api/site-content/contact/ - Customer contact and feedback form submission.
+    Protected with TokenBucket rate limiting, honeypot detection, and duplicate submission guard.
+    """
+    permission_classes = [AllowAny]
+    throttle_classes = [TokenBucketThrottle]
+    token_bucket_scope = 'contact_form'
+
+    def post(self, request, *args, **kwargs):
+        # 1. Honeypot & bot inspection
+        is_clean, bot_error = BotProtectionService.inspect_request(request, request.data)
+        if not is_clean:
+            return Response({'error': bot_error, 'code': 'bot_detected'}, status=status.HTTP_400_BAD_REQUEST)
+
+        # 2. Duplicate submission protection (cooldown 10s)
+        is_dup, dup_err = BotProtectionService.check_duplicate_submission(request, scope='contact', data=request.data, ttl_seconds=10)
+        if is_dup:
+            return Response({'error': dup_err, 'code': 'duplicate_submission'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+
+        # 3. Strict validation & sanitization
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from django.core.validators import validate_email
+        from utils.security_validation import sanitize_text
+
+        if not isinstance(request.data, dict):
+            return Response({'error': 'Invalid request payload.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        raw_name = request.data.get('name', '')
+        raw_email = request.data.get('email', '')
+        raw_message = request.data.get('message', '')
+        if not all(isinstance(v, str) for v in (raw_name, raw_email, raw_message)):
+            return Response({'error': 'Name, email, and message must be strings.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        name = sanitize_text(raw_name, max_length=150)
+        email = raw_email.strip().lower()
+        message = sanitize_text(raw_message, max_length=2000)
+        if not name or not email or not message:
+            return Response({'error': 'Name, email, and message are required.'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            validate_email(email)
+        except DjangoValidationError:
+            return Response({'error': 'Please enter a valid email address.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response({
+            'message': 'Thank you for reaching out. We have received your inquiry.'
+        }, status=status.HTTP_200_OK)
 
 
 class PublicSiteContentView(generics.ListAPIView):

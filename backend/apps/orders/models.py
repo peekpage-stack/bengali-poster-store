@@ -149,6 +149,35 @@ class Order(models.Model):
         help_text="Prevents restoring inventory more than once for an order."
     )
 
+    # Soft deletion with 15-minute cancellation window
+    is_deleted = models.BooleanField(
+        default=False,
+        db_index=True,
+        help_text="True once the 15-minute scheduled deletion window expires and deletion is finalized."
+    )
+    deleted_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Timestamp when order deletion was finalized."
+    )
+    deletion_requested_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Timestamp when admin requested order deletion."
+    )
+    deletion_scheduled_for = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="Scheduled deletion timestamp (15 minutes after deletion_requested_at)."
+    )
+    deletion_requested_by = models.CharField(
+        max_length=255,
+        blank=True,
+        default='',
+        help_text="Admin identity who requested order deletion."
+    )
+
     # Timestamps[cite: 1]
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -166,6 +195,7 @@ class Order(models.Model):
         ]
         indexes = [
             models.Index(fields=['created_at', 'status'], name='order_created_status_idx'),
+            models.Index(fields=['is_deleted', 'deletion_scheduled_for'], name='order_del_sched_idx'),
         ]
 
     def __str__(self):

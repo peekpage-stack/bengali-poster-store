@@ -127,6 +127,11 @@ export const adminProductsApi = {
     return response.data;
   },
 
+  async bulkAction(payload) {
+    const response = await api.post('/products/manage/bulk-action/', payload);
+    return response.data;
+  },
+
   async getCategories() {
     try {
       const response = await api.get('/products/categories/');
@@ -142,8 +147,9 @@ export const adminProductsApi = {
     return `${baseURL}/products/manage/export.csv`;
   },
 
-  async downloadCsv() {
+  async downloadCsv(params = {}) {
     const response = await api.get('/products/manage/export.csv', {
+      params,
       responseType: 'blob',
     });
     const blob = new Blob([response.data], { type: 'text/csv;charset=utf-8;' });

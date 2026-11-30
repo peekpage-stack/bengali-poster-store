@@ -220,3 +220,101 @@ SELECT id, title, stock FROM products_poster WHERE id = 1;
 -- Check the newly created order and line items
 SELECT * FROM orders_order;
 SELECT * FROM orders_orderitem;
+
+
+
+
+
+-- ====================================================================
+-- Phase 5 Migration: Customer Demographics & Communication Consents
+-- Run directly in your PostgreSQL database (bengali_poster_db)
+-- ====================================================================
+
+-- 1. Add demographic and consent preference columns to accounts_user
+ALTER TABLE accounts_user
+    ADD COLUMN IF NOT EXISTS date_of_birth DATE NULL,
+    ADD COLUMN IF NOT EXISTS gender VARCHAR(20) NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS whatsapp_number VARCHAR(20) NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS whatsapp_country_code VARCHAR(10) NOT NULL DEFAULT '+91',
+    ADD COLUMN IF NOT EXISTS consent_whatsapp_transactional BOOLEAN NOT NULL DEFAULT TRUE,
+    ADD COLUMN IF NOT EXISTS consent_email_transactional BOOLEAN NOT NULL DEFAULT TRUE,
+    ADD COLUMN IF NOT EXISTS consent_marketing BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- 2. Create dedicated audit table for customer communication consents
+CREATE TABLE IF NOT EXISTS accounts_customercommunicationconsent (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES accounts_user(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    purpose VARCHAR(50) NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'GRANTED',
+    source VARCHAR(100) NOT NULL DEFAULT 'REGISTRATION_FORM',
+    ip_address INET NULL,
+    user_agent VARCHAR(500) NOT NULL DEFAULT '',
+    granted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    withdrawn_at TIMESTAMPTZ NULL
+);
+
+-- 3. Create high-performance query indexes
+CREATE INDEX IF NOT EXISTS idx_customer_consent_user_purpose
+    ON accounts_customercommunicationconsent(user_id, purpose, status);
+
+CREATE INDEX IF NOT EXISTS idx_customer_consent_granted_at
+    ON accounts_customercommunicationconsent(granted_at DESC);
+
+
+
+
+
+
+-- ============================================================================
+-- PHASE 6: Lawful Guardian & Verifiable Parental Consent Schema (DPDP Act 2023)
+-- Run directly in your PostgreSQL database (bengali_poster_db)
+-- ============================================================================
+
+-- 1. Create table for Lawful Customer Guardians
+CREATE TABLE IF NOT EXISTS accounts_customerguardian (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT UNIQUE NOT NULL REFERENCES accounts_user(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    guardian_name VARCHAR(150) NOT NULL,
+    guardian_email VARCHAR(254) NOT NULL,
+    guardian_phone VARCHAR(20) NOT NULL,
+    relationship VARCHAR(30) NOT NULL DEFAULT 'LEGAL_GUARDIAN',
+    verification_status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+    verification_method VARCHAR(50) NOT NULL DEFAULT 'VERIFIABLE_PARENTAL_CONSENT',
+    verified_at TIMESTAMPTZ NULL,
+    consent_version VARCHAR(30) NOT NULL DEFAULT 'DPDP-2023-V1',
+    consent_ip_address INET NULL,
+    consent_user_agent VARCHAR(500) NOT NULL DEFAULT '',
+    withdrawn_at TIMESTAMPTZ NULL,
+    withdrawal_reason TEXT NOT NULL DEFAULT '',
+    notify_order_placed BOOLEAN NOT NULL DEFAULT TRUE,
+    notify_order_status BOOLEAN NOT NULL DEFAULT TRUE,
+    notify_payment BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 2. Create table for Single-Use Cryptographic Verification Tokens & OTPs
+CREATE TABLE IF NOT EXISTS accounts_guardianverificationtoken (
+    id BIGSERIAL PRIMARY KEY,
+    guardian_id BIGINT NOT NULL REFERENCES accounts_customerguardian(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    token VARCHAR(64) UNIQUE NOT NULL,
+    otp_code VARCHAR(6) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMPTZ NOT NULL,
+    otp_expires_at TIMESTAMPTZ NOT NULL,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    is_used BOOLEAN NOT NULL DEFAULT FALSE,
+    used_at TIMESTAMPTZ NULL,
+    ip_address INET NULL
+);
+
+-- 3. High-Performance Query Indexes
+CREATE INDEX IF NOT EXISTS idx_customerguardian_status ON accounts_customerguardian(verification_status);
+CREATE INDEX IF NOT EXISTS idx_customerguardian_email ON accounts_customerguardian(guardian_email);
+CREATE INDEX IF NOT EXISTS idx_customerguardian_phone ON accounts_customerguardian(guardian_phone);
+
+CREATE INDEX IF NOT EXISTS idx_guardiantoken_token ON accounts_guardianverificationtoken(token);
+CREATE INDEX IF NOT EXISTS idx_guardiantoken_expires_at ON accounts_guardianverificationtoken(expires_at);
+
+
+

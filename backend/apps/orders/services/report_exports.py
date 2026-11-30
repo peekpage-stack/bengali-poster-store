@@ -25,21 +25,22 @@ def export_report_csv(*, report_type, title, subtitle, summary_items, columns, r
     buf.write('\ufeff')
     writer = csv.writer(buf)
 
-    writer.writerow([title])
-    writer.writerow([subtitle])
+    from utils.security_validation import sanitize_csv_cell
+    writer.writerow([sanitize_csv_cell(title)])
+    writer.writerow([sanitize_csv_cell(subtitle)])
     if disclaimer:
-        writer.writerow(['Note:', disclaimer])
+        writer.writerow(['Note:', sanitize_csv_cell(disclaimer)])
     writer.writerow([])
 
     if summary_items:
         writer.writerow(['Summary Metric', 'Value'])
         for label, value in summary_items:
-            writer.writerow([label, value])
+            writer.writerow([sanitize_csv_cell(label), sanitize_csv_cell(value)])
         writer.writerow([])
 
-    writer.writerow([header for _key, header in columns])
+    writer.writerow([sanitize_csv_cell(header) for _key, header in columns])
     for row in rows:
-        writer.writerow([row.get(key, '') for key, _header in columns])
+        writer.writerow([sanitize_csv_cell(row.get(key, '')) for key, _header in columns])
 
     response = HttpResponse(buf.getvalue(), content_type='text/csv; charset=utf-8')
     response['Content-Disposition'] = f'attachment; filename="{_safe_filename(report_type, "csv")}"'

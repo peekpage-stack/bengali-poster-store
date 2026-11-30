@@ -157,6 +157,8 @@ class IsMongoDBAdminAuthenticated(BasePermission):
             return 'content'
         if path.startswith('/api/admin-portal/site-content'):
             return 'content'
+        if path.startswith('/api/admin-portal/settings'):
+            return 'admin_users'
         if path.startswith('/api/admin-portal/categories') or path.startswith('/api/admin-portal/collections'):
             return 'products'
         if path.startswith('/api/admin-portal/orders'):

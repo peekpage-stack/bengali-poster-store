@@ -37,11 +37,17 @@ from .admin_views import (
     AdminPortalReturnRequestReviewView,
     AdminPortalOrderCsvExportView,
     AdminPortalOrderNotifyCustomerView,
+    AdminPortalOrderDeleteView,
+    AdminPortalOrderCancelDeletionView,
+    AdminPortalOrderPendingDeletionsView,
+    AdminPortalOrderBulkStatusView,
 )
 
 urlpatterns = [
     # Collection & Global utilities
     path('', AdminPortalOrderListView.as_view(), name='admin_portal_order_list'),
+    path('pending-deletions/', AdminPortalOrderPendingDeletionsView.as_view(), name='admin_portal_order_pending_deletions'),
+    path('bulk-status/', AdminPortalOrderBulkStatusView.as_view(), name='admin_portal_order_bulk_status'),
     path('export.csv', AdminPortalOrderCsvExportView.as_view(), name='admin_portal_order_export_csv'),
     path('returns/', AdminPortalReturnRequestListView.as_view(), name='admin_portal_order_returns_list'),
     path('returns/<int:pk>/', AdminPortalReturnRequestReviewView.as_view(), name='admin_portal_order_returns_review'),
@@ -56,6 +62,8 @@ urlpatterns = [
     path('<int:pk>/courier/', AdminPortalOrderCourierView.as_view(), name='admin_portal_order_courier'),
     path('<int:pk>/notify-customer/', AdminPortalOrderNotifyCustomerView.as_view(), name='admin_portal_order_notify_customer'),
     path('<int:pk>/cancel/', AdminPortalOrderCancelView.as_view(), name='admin_portal_order_cancel'),
+    path('<int:pk>/delete/', AdminPortalOrderDeleteView.as_view(), name='admin_portal_order_delete'),
+    path('<int:pk>/cancel-deletion/', AdminPortalOrderCancelDeletionView.as_view(), name='admin_portal_order_cancel_deletion'),
     path('<int:pk>/history/', AdminPortalOrderStatusHistoryView.as_view(), name='admin_portal_order_history'),
     path('<int:pk>/invoice/', AdminPortalOrderInvoiceView.as_view(), name='admin_portal_order_invoice'),
     path('<int:pk>/packing-slip/', AdminPortalOrderPackingSlipView.as_view(), name='admin_portal_order_packing_slip'),

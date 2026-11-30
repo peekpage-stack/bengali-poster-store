@@ -11,6 +11,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils import timezone
 
 from .models import User, CustomerBanHistory
+from utils.security_validation import sanitize_text
 
 
 class PasswordResetRequestSerializer(serializers.Serializer):
@@ -45,7 +46,8 @@ class CustomerLogoutSerializer(serializers.Serializer):
 class CustomerRegisterSerializer(serializers.ModelSerializer):
     """
     Validates new customer registration payloads from the React storefront[cite: 1].
-    Expects: full_name, email (and/or phone), and password.
+    Includes demographics (date_of_birth, gender), WhatsApp number, communication preferences,
+    and verifiable parental guardian details for minors under India's DPDP Act, 2023.
     """
     password = serializers.CharField(
         write_only=True,
@@ -53,10 +55,45 @@ class CustomerRegisterSerializer(serializers.ModelSerializer):
         style={'input_type': 'password'},
         help_text="Password must be at least 6 characters long."
     )
+    same_as_phone = serializers.BooleanField(required=False, default=False, write_only=True)
+
+    # Lawful guardian fields for minors (DPDP Act 2023 §9)
+    guardian_name = serializers.CharField(required=False, allow_blank=True, max_length=150)
+    guardian_email = serializers.EmailField(required=False, allow_blank=True)
+    guardian_phone = serializers.CharField(required=False, allow_blank=True, max_length=20)
+    guardian_relationship = serializers.ChoiceField(
+        choices=[('FATHER', 'Father'), ('MOTHER', 'Mother'), ('LEGAL_GUARDIAN', 'Legal Guardian')],
+        required=False,
+        default='LEGAL_GUARDIAN'
+    )
 
     class Meta:
         model = User
-        fields = ['id', 'full_name', 'email', 'phone', 'password']
+        fields = [
+            'id',
+            'full_name',
+            'email',
+            'phone',
+            'password',
+            'date_of_birth',
+            'gender',
+            'whatsapp_number',
+            'whatsapp_country_code',
+            'same_as_phone',
+            'consent_whatsapp_transactional',
+            'consent_email_transactional',
+            'consent_marketing',
+            'guardian_name',
+            'guardian_email',
+            'guardian_phone',
+            'guardian_relationship',
+        ]
+
+    def validate_full_name(self, value):
+        cleaned = sanitize_text(value, max_length=150)
+        if not cleaned:
+            raise serializers.ValidationError("Full name is required.")
+        return cleaned
 
     def validate_password(self, value):
         try:
@@ -65,13 +102,44 @@ class CustomerRegisterSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(error.messages) from error
         return value
 
+    def validate_date_of_birth(self, value):
+        if value:
+            from django.utils import timezone
+            today = timezone.now().date()
+            if value >= today:
+                raise serializers.ValidationError("Date of birth must be in the past.")
+            age = today.year - value.year - ((today.month, today.day) < (value.month, value.day))
+            if age < 13:
+                raise serializers.ValidationError("Customers must be at least 13 years of age.")
+            if age > 125:
+                raise serializers.ValidationError("Please provide a valid date of birth.")
+        return value
+
+    def validate_phone(self, value):
+        if value:
+            import re
+            cleaned = value.strip().replace(' ', '').replace('-', '')
+            if not re.fullmatch(r'^\+?[0-9]{7,15}$', cleaned):
+                raise serializers.ValidationError("Please enter a valid phone number.")
+            return cleaned
+        return value
+
+    def validate_whatsapp_number(self, value):
+        if value:
+            import re
+            cleaned = value.strip().replace(' ', '').replace('-', '')
+            if not re.fullmatch(r'^\+?[0-9]{7,15}$', cleaned):
+                raise serializers.ValidationError("Please enter a valid WhatsApp number.")
+            return cleaned
+        return value
+
     def validate(self, data):
         """
-        Cross-field validation for dual email/phone requirements.
+        Cross-field validation for dual email/phone requirements and WhatsApp sync.
         """
-        # Clean empty strings into None so unique constraints in Postgres don't collide on ''
         email = data.get('email')
         phone = data.get('phone')
+        same_as_phone = data.get('same_as_phone', False)
 
         if email == '':
             data['email'] = None
@@ -82,6 +150,9 @@ class CustomerRegisterSerializer(serializers.ModelSerializer):
         if phone == '':
             data['phone'] = None
             phone = None
+
+        if same_as_phone and phone:
+            data['whatsapp_number'] = phone
 
         # 1. Ensure at least one contact identifier is provided
         if not email and not phone:
@@ -96,13 +167,88 @@ class CustomerRegisterSerializer(serializers.ModelSerializer):
         if phone and User.objects.filter(phone=phone).exists():
             raise serializers.ValidationError({'phone': 'A customer with this phone number already exists.'})
 
+        # 3. DPDP Act 2023 §9 check: if minor (age < 18), require lawful parent/guardian information
+        dob = data.get('date_of_birth')
+        if dob:
+            from django.utils import timezone
+            today = timezone.now().date()
+            age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+            if age < 18:
+                errors = {}
+                if not data.get('guardian_name'):
+                    errors['guardian_name'] = 'Parent or legal guardian full name is required for customers under 18.'
+                if not data.get('guardian_email'):
+                    errors['guardian_email'] = 'Parent or legal guardian email is required for customers under 18.'
+                if not data.get('guardian_phone'):
+                    errors['guardian_phone'] = 'Parent or legal guardian mobile/WhatsApp number is required for customers under 18.'
+                if errors:
+                    raise serializers.ValidationError(errors)
+
         return data
 
     def create(self, validated_data):
         """
-        Creates the customer record in PostgreSQL via UserManager.create_user()[cite: 1].
+        Creates the customer record in PostgreSQL via UserManager.create_user().
+        Also logs initial communication consents and handles guardian creation for minors.
         """
-        return User.objects.create_user(**validated_data)
+        guardian_data = {
+            'guardian_name': validated_data.pop('guardian_name', ''),
+            'guardian_email': validated_data.pop('guardian_email', ''),
+            'guardian_phone': validated_data.pop('guardian_phone', ''),
+            'relationship': validated_data.pop('guardian_relationship', 'LEGAL_GUARDIAN'),
+        }
+        validated_data.pop('same_as_phone', None)
+        user = User.objects.create_user(**validated_data)
+
+        # Audit communication consent records
+        from .models import CustomerCommunicationConsent
+        request = self.context.get('request')
+        ip_addr = request.META.get('REMOTE_ADDR') if request else None
+        ua = request.META.get('HTTP_USER_AGENT', '') if request else ''
+
+        # If user is under 18, create CustomerGuardian and initiate verification token
+        if user.is_under_18 and guardian_data.get('guardian_name'):
+            from .models import CustomerGuardian
+            from .guardian_service import GuardianVerificationService
+            guardian = CustomerGuardian.objects.create(
+                user=user,
+                guardian_name=guardian_data['guardian_name'],
+                guardian_email=guardian_data['guardian_email'],
+                guardian_phone=guardian_data['guardian_phone'],
+                relationship=guardian_data['relationship'],
+                verification_status='PENDING',
+            )
+            GuardianVerificationService.create_verification_token(guardian, ip_address=ip_addr)
+
+        if user.consent_whatsapp_transactional:
+            CustomerCommunicationConsent.objects.create(
+                user=user,
+                purpose='TRANSACTIONAL_WHATSAPP',
+                status='GRANTED',
+                source='REGISTRATION_FORM',
+                ip_address=ip_addr,
+                user_agent=ua
+            )
+        if user.consent_email_transactional:
+            CustomerCommunicationConsent.objects.create(
+                user=user,
+                purpose='TRANSACTIONAL_EMAIL',
+                status='GRANTED',
+                source='REGISTRATION_FORM',
+                ip_address=ip_addr,
+                user_agent=ua
+            )
+        if user.consent_marketing:
+            CustomerCommunicationConsent.objects.create(
+                user=user,
+                purpose='MARKETING_EMAIL',
+                status='GRANTED',
+                source='REGISTRATION_FORM',
+                ip_address=ip_addr,
+                user_agent=ua
+            )
+
+        return user
 
 
 class CustomerLoginSerializer(serializers.Serializer):
@@ -123,12 +269,140 @@ class CustomerLoginSerializer(serializers.Serializer):
 
 class CustomerProfileSerializer(serializers.ModelSerializer):
     """
-    Serializes safe, non-sensitive customer profile data to return to the React frontend[cite: 1].
+    Serializes customer profile data including age, gender, WhatsApp details,
+    communication preferences, and lawful guardian verification status for minors.
     """
+    age = serializers.IntegerField(read_only=True)
+    is_under_18 = serializers.BooleanField(read_only=True)
+    age_category = serializers.CharField(read_only=True)
+    is_guardian_verified = serializers.SerializerMethodField()
+    guardian = serializers.SerializerMethodField()
+
     class Meta:
         model = User
-        fields = ['id', 'full_name', 'email', 'phone', 'created_at']
-        read_only_fields = ['id', 'created_at']
+        fields = [
+            'id',
+            'full_name',
+            'email',
+            'phone',
+            'date_of_birth',
+            'age',
+            'is_under_18',
+            'age_category',
+            'is_guardian_verified',
+            'gender',
+            'whatsapp_number',
+            'whatsapp_country_code',
+            'consent_whatsapp_transactional',
+            'consent_email_transactional',
+            'consent_marketing',
+            'guardian',
+            'created_at',
+        ]
+        read_only_fields = ['id', 'email', 'age', 'is_under_18', 'age_category', 'is_guardian_verified', 'guardian', 'created_at']
+
+    def get_is_guardian_verified(self, obj):
+        return obj.is_guardian_verified()
+
+    def get_guardian(self, obj):
+        if not obj.is_under_18:
+            return None
+        guardian = getattr(obj, 'guardian', None)
+        if not guardian:
+            return None
+        return {
+            'guardian_name': guardian.guardian_name,
+            'guardian_email': guardian.guardian_email,
+            'guardian_phone': guardian.guardian_phone,
+            'relationship': guardian.relationship,
+            'verification_status': guardian.verification_status,
+            'verified_at': guardian.verified_at,
+            'consent_version': guardian.consent_version,
+            'withdrawn_at': guardian.withdrawn_at,
+            'notify_order_placed': guardian.notify_order_placed,
+            'notify_order_status': guardian.notify_order_status,
+            'notify_payment': guardian.notify_payment,
+        }
+
+    def validate_full_name(self, value):
+        cleaned = sanitize_text(value, max_length=150)
+        if not cleaned:
+            raise serializers.ValidationError("Full name is required.")
+        return cleaned
+
+    def validate_phone(self, value):
+        if value:
+            import re
+            cleaned = value.strip().replace(' ', '').replace('-', '')
+            if not re.fullmatch(r'^\+?[0-9]{7,15}$', cleaned):
+                raise serializers.ValidationError("Please enter a valid phone number.")
+            if self.instance and User.objects.filter(phone=cleaned).exclude(pk=self.instance.pk).exists():
+                raise serializers.ValidationError("A customer with this phone number already exists.")
+            return cleaned
+        return value
+
+    def validate_whatsapp_number(self, value):
+        if value:
+            import re
+            cleaned = value.strip().replace(' ', '').replace('-', '')
+            if not re.fullmatch(r'^\+?[0-9]{7,15}$', cleaned):
+                raise serializers.ValidationError("Please enter a valid WhatsApp number.")
+            return cleaned
+        return value
+
+    def validate_date_of_birth(self, value):
+        if self.instance and self.instance.date_of_birth is not None and value != self.instance.date_of_birth:
+            raise serializers.ValidationError(
+                "Date of birth cannot be modified once set. Please contact support for corrections."
+            )
+        if value:
+            from django.utils import timezone
+            today = timezone.now().date()
+            if value >= today:
+                raise serializers.ValidationError("Date of birth must be in the past.")
+            age = today.year - value.year - ((today.month, today.day) < (value.month, value.day))
+            if age < 13:
+                raise serializers.ValidationError("Customers must be at least 13 years of age.")
+            if age > 125:
+                raise serializers.ValidationError("Please provide a valid date of birth.")
+        return value
+
+    def validate(self, attrs):
+        unknown_fields = set(getattr(self, 'initial_data', {}).keys()) - set(self.Meta.fields)
+        if unknown_fields:
+            raise serializers.ValidationError({
+                field: 'This field cannot be updated on your customer profile.'
+                for field in sorted(unknown_fields)
+            })
+        return super().validate(attrs)
+
+    def update(self, instance, validated_data):
+        from .models import CustomerCommunicationConsent
+        from django.utils import timezone
+        request = self.context.get('request')
+        ip_addr = request.META.get('REMOTE_ADDR') if request else None
+        ua = request.META.get('HTTP_USER_AGENT', '') if request else ''
+        now = timezone.now()
+
+        # Track changes in communication preferences
+        for pref, purpose in [
+            ('consent_whatsapp_transactional', 'TRANSACTIONAL_WHATSAPP'),
+            ('consent_email_transactional', 'TRANSACTIONAL_EMAIL'),
+            ('consent_marketing', 'MARKETING_EMAIL')
+        ]:
+            if pref in validated_data and validated_data[pref] != getattr(instance, pref):
+                new_state = validated_data[pref]
+                CustomerCommunicationConsent.objects.create(
+                    user=instance,
+                    purpose=purpose,
+                    status='GRANTED' if new_state else 'WITHDRAWN',
+                    source='PROFILE_SETTINGS',
+                    ip_address=ip_addr,
+                    user_agent=ua,
+                    withdrawn_at=now if not new_state else None
+                )
+
+        return super().update(instance, validated_data)
 
 
 class AdminCustomerListSerializer(serializers.ModelSerializer):
@@ -141,6 +415,10 @@ class AdminCustomerListSerializer(serializers.ModelSerializer):
     account_status = serializers.CharField(read_only=True)
     is_banned = serializers.BooleanField(read_only=True)
     active_ban = serializers.SerializerMethodField()
+    age = serializers.SerializerMethodField()
+    age_category = serializers.CharField(read_only=True)
+    is_under_18 = serializers.BooleanField(read_only=True)
+    guardian_status = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -153,6 +431,10 @@ class AdminCustomerListSerializer(serializers.ModelSerializer):
             'is_deleted',
             'is_banned',
             'account_status',
+            'age',
+            'age_category',
+            'is_under_18',
+            'guardian_status',
             'active_ban',
             'total_orders',
             'total_spent',
@@ -161,6 +443,16 @@ class AdminCustomerListSerializer(serializers.ModelSerializer):
             'updated_at',
         ]
         read_only_fields = fields
+
+    def get_age(self, obj):
+        val = getattr(obj, 'age', None)
+        return val if isinstance(val, int) else None
+
+    def get_guardian_status(self, obj):
+        if not obj.is_under_18:
+            return 'NOT_APPLICABLE'
+        guardian = getattr(obj, 'guardian', None)
+        return guardian.verification_status if guardian else 'MISSING'
 
     def get_total_orders(self, obj):
         return obj.orders.count()
@@ -198,6 +490,7 @@ class AdminCustomerDetailSerializer(AdminCustomerListSerializer):
     recent_orders = serializers.SerializerMethodField()
     cancelled_orders_count = serializers.SerializerMethodField()
     delivered_orders_count = serializers.SerializerMethodField()
+    guardian = serializers.SerializerMethodField()
 
     class Meta(AdminCustomerListSerializer.Meta):
         fields = [
@@ -209,8 +502,42 @@ class AdminCustomerDetailSerializer(AdminCustomerListSerializer):
             'shipping_addresses',
             'recent_orders',
             'ban_history',
+            'guardian',
         ]
         read_only_fields = [f for f in fields if f not in ('full_name', 'email', 'phone', 'is_active', 'admin_notes')]
+
+    def get_guardian(self, obj):
+        if not obj.is_under_18:
+            return None
+        # Enforce strict RBAC: only admins with 'customers' permission or super_admin can view guardian data
+        request = self.context.get('request')
+        if request and hasattr(request, 'admin_user') and request.admin_user:
+            admin_user = request.admin_user
+            permissions = admin_user.get('permissions', [])
+            role = admin_user.get('role', '')
+            if role != 'super_admin' and 'customers' not in permissions:
+                return None
+
+        guardian = getattr(obj, 'guardian', None)
+        if not guardian:
+            return None
+        return {
+            'id': guardian.id,
+            'guardian_name': guardian.guardian_name,
+            'guardian_email': guardian.guardian_email,
+            'guardian_phone': guardian.guardian_phone,
+            'relationship': guardian.relationship,
+            'verification_status': guardian.verification_status,
+            'verification_method': guardian.verification_method,
+            'verified_at': guardian.verified_at,
+            'consent_version': guardian.consent_version,
+            'consent_ip_address': guardian.consent_ip_address,
+            'withdrawn_at': guardian.withdrawn_at,
+            'withdrawal_reason': guardian.withdrawal_reason,
+            'notify_order_placed': guardian.notify_order_placed,
+            'notify_order_status': guardian.notify_order_status,
+            'notify_payment': guardian.notify_payment,
+        }
 
     def get_ban_history(self, obj):
         bans = obj.ban_history.all().order_by('-banned_at')
@@ -306,3 +633,24 @@ class CustomerBanSerializer(serializers.Serializer):
         if not attrs.get('reason', '').strip():
             raise serializers.ValidationError({'reason': 'A ban reason is required.'})
         return attrs
+
+
+class GuardianVerificationSubmitSerializer(serializers.Serializer):
+    """
+    Validates parental consent submission via statutory verification portal.
+    """
+    token = serializers.CharField(required=True)
+    otp_code = serializers.CharField(required=True, min_length=6, max_length=6)
+    adulthood_declaration = serializers.BooleanField(required=True)
+    consent_accepted = serializers.BooleanField(required=True)
+    notify_order_placed = serializers.BooleanField(required=False, default=True)
+    notify_order_status = serializers.BooleanField(required=False, default=True)
+    notify_payment = serializers.BooleanField(required=False, default=True)
+
+
+class GuardianWithdrawConsentSerializer(serializers.Serializer):
+    """
+    Validates parental consent withdrawal request.
+    """
+    token = serializers.CharField(required=False, allow_blank=True)
+    reason = serializers.CharField(required=False, allow_blank=True, max_length=500)

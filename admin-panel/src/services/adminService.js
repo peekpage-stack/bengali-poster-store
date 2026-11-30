@@ -14,6 +14,25 @@ export const adminDashboardApi = {
     });
     return response.data;
   },
+
+  async getActivityLogs(params = {}, signal) {
+    const response = await api.get('/admin-portal/logs/', { params, signal });
+    return response.data;
+  },
+
+  async exportActivityLogsCsv(params = {}) {
+    const response = await api.get('/admin-portal/logs/export.csv', {
+      params,
+      responseType: 'blob',
+    });
+    const blob = new Blob([response.data], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.setAttribute('download', `activity_logs_${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -114,8 +133,7 @@ export const adminOrdersApi = {
   },
 
   openInvoicePrint(id) {
-    const token = localStorage.getItem('admin_token');
-    window.open(`/api/admin-portal/orders/${id}/invoice/?type=html`, '_blank');
+    window.open(`${api.defaults.baseURL}/admin-portal/orders/${id}/invoice/?type=html`, '_blank', 'noopener,noreferrer');
   },
 
   async getPackingSlipData(id) {
@@ -124,7 +142,7 @@ export const adminOrdersApi = {
   },
 
   openPackingSlipPrint(id) {
-    window.open(`/api/admin-portal/orders/${id}/packing-slip/?type=html`, '_blank');
+    window.open(`${api.defaults.baseURL}/admin-portal/orders/${id}/packing-slip/?type=html`, '_blank', 'noopener,noreferrer');
   },
 
   async downloadOrdersCsv(params = {}) {
@@ -153,6 +171,26 @@ export const adminOrdersApi = {
 
   async createReturnRequest(orderId, payload) {
     const response = await api.post(`/admin-portal/orders/${orderId}/returns/`, payload);
+    return response.data;
+  },
+
+  async deleteOrder(id) {
+    const response = await api.delete(`/admin-portal/orders/${id}/delete/`);
+    return response.data;
+  },
+
+  async cancelOrderDeletion(id) {
+    const response = await api.post(`/admin-portal/orders/${id}/cancel-deletion/`);
+    return response.data;
+  },
+
+  async getPendingDeletions() {
+    const response = await api.get('/admin-portal/orders/pending-deletions/');
+    return response.data;
+  },
+
+  async bulkUpdateStatus(payload) {
+    const response = await api.post('/admin-portal/orders/bulk-status/', payload);
     return response.data;
   },
 };

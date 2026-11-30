@@ -26,8 +26,14 @@ function getAuthFailure(error) {
       fieldErrors: {},
     };
   }
+  if (status === 429) {
+    const retryAfter = error.response.headers?.['retry-after'];
+    const msg = data?.error || data?.detail || 'Too many failed login attempts. Please try again later.';
+    return { error: msg, fieldErrors: {}, retryAfter };
+  }
   if (status === 401) {
-    return { error: 'Invalid login credentials. Please try again.', fieldErrors: {} };
+    const msg = data?.error || data?.detail || 'Unable to log in. Please check your credentials or try again later.';
+    return { error: msg, fieldErrors: {} };
   }
   if (status >= 500) {
     return {
@@ -165,13 +171,15 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const updateProfile = (data) => {
-    setUser((previous) => {
-      if (!previous) return null;
-      const updated = { ...previous, ...data };
+  const updateProfile = async (data) => {
+    try {
+      const updated = await authApi.updateProfile(data);
+      setUser(updated);
       writeStoredJson(getSessionStorage(), CUSTOMER_USER_KEY, updated);
-      return updated;
-    });
+      return { success: true, user: updated };
+    } catch (error) {
+      return { success: false, ...getAuthFailure(error) };
+    }
   };
 
   return (

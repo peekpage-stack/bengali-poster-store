@@ -18,8 +18,10 @@ import {
   CheckCircle2,
   AlertCircle,
   FileText,
+  Pencil,
 } from 'lucide-react';
 import { customerApi } from '../services/customerApi';
+import { getApiErrorMessage } from '../services/api';
 
 export default function CustomerProfileModal({
   customerId,
@@ -38,6 +40,11 @@ export default function CustomerProfileModal({
   const [savingNotes, setSavingNotes] = useState(false);
   const [notesSavedToast, setNotesSavedToast] = useState(false);
   const [unbanning, setUnbanning] = useState(false);
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [profileForm, setProfileForm] = useState({ full_name: '', email: '', phone: '', is_active: true });
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileError, setProfileError] = useState('');
+  const [profileSavedToast, setProfileSavedToast] = useState(false);
 
   useEffect(() => {
     if (!isOpen || !customerId) {
@@ -55,10 +62,18 @@ export default function CustomerProfileModal({
         if (!isMounted) return;
         setCustomer(data);
         setNotes(data.admin_notes || '');
+        setProfileForm({
+          full_name: data.full_name || '',
+          email: data.email || '',
+          phone: data.phone || '',
+          is_active: Boolean(data.is_active),
+        });
+        setEditingProfile(false);
+        setProfileError('');
       })
       .catch((err) => {
         if (!isMounted) return;
-        setError(err.response?.data?.error || 'Failed to load customer profile details.');
+        setError(getApiErrorMessage(err, 'Failed to load customer profile details.'));
       })
       .finally(() => {
         if (isMounted) setLoading(false);
@@ -70,6 +85,30 @@ export default function CustomerProfileModal({
   }, [isOpen, customerId]);
 
   if (!isOpen) return null;
+
+  const handleSaveProfile = async (e) => {
+    e.preventDefault();
+    if (!customer) return;
+    setSavingProfile(true);
+    setProfileError('');
+    try {
+      const updated = await customerApi.updateCustomer(customer.id, {
+        full_name: profileForm.full_name,
+        email: profileForm.email,
+        phone: profileForm.phone,
+        is_active: profileForm.is_active,
+      });
+      setCustomer(updated);
+      setEditingProfile(false);
+      setProfileSavedToast(true);
+      setTimeout(() => setProfileSavedToast(false), 3000);
+      onCustomerUpdated?.();
+    } catch (err) {
+      setProfileError(getApiErrorMessage(err, 'Failed to update customer profile.'));
+    } finally {
+      setSavingProfile(false);
+    }
+  };
 
   const handleSaveNotes = async () => {
     if (!customer) return;
@@ -363,21 +402,108 @@ export default function CustomerProfileModal({
                   {/* Customer Contact & Meta Details */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="rounded-xl border border-line bg-white p-4 space-y-3">
-                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted">Personal Information</h4>
-                      <div className="space-y-2 text-xs">
-                        <div className="flex justify-between py-1 border-b border-line/40">
-                          <span className="text-muted">Full Name</span>
-                          <span className="font-semibold text-ink">{customer.full_name || 'N/A'}</span>
-                        </div>
-                        <div className="flex justify-between py-1 border-b border-line/40">
-                          <span className="text-muted">Email Address</span>
-                          <span className="font-semibold text-ink">{customer.email}</span>
-                        </div>
-                        <div className="flex justify-between py-1 border-b border-line/40">
-                          <span className="text-muted">Phone Number</span>
-                          <span className="font-semibold text-ink">{customer.phone || 'N/A'}</span>
+                      <div className="flex items-center justify-between">
+                        <h4 className="text-xs font-semibold uppercase tracking-wider text-muted">Personal Information</h4>
+                        <div className="flex items-center gap-2">
+                          {profileSavedToast && (
+                            <span className="flex items-center gap-1 text-[11px] font-semibold text-emerald-600">
+                              <CheckCircle2 size={12} /> Saved
+                            </span>
+                          )}
+                          {!customer.is_deleted && !editingProfile && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setProfileForm({
+                                  full_name: customer.full_name || '',
+                                  email: customer.email || '',
+                                  phone: customer.phone || '',
+                                  is_active: Boolean(customer.is_active),
+                                });
+                                setProfileError('');
+                                setEditingProfile(true);
+                              }}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-terracotta hover:underline"
+                            >
+                              <Pencil size={12} /> Edit
+                            </button>
+                          )}
                         </div>
                       </div>
+                      {editingProfile ? (
+                        <form onSubmit={handleSaveProfile} className="space-y-2.5 text-xs">
+                          {profileError && (
+                            <p className="rounded-lg border border-danger/20 bg-danger/10 p-2 text-danger">{profileError}</p>
+                          )}
+                          <div>
+                            <label className="block text-[11px] font-medium text-muted mb-1">Full Name</label>
+                            <input
+                              type="text"
+                              className="field"
+                              value={profileForm.full_name}
+                              onChange={(e) => setProfileForm((prev) => ({ ...prev, full_name: e.target.value }))}
+                              required
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-muted mb-1">Email Address</label>
+                            <input
+                              type="email"
+                              className="field"
+                              value={profileForm.email}
+                              onChange={(e) => setProfileForm((prev) => ({ ...prev, email: e.target.value }))}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-muted mb-1">Phone Number</label>
+                            <input
+                              type="text"
+                              className="field"
+                              value={profileForm.phone}
+                              onChange={(e) => setProfileForm((prev) => ({ ...prev, phone: e.target.value }))}
+                            />
+                          </div>
+                          <label className="flex items-center gap-2 pt-1 text-xs text-ink">
+                            <input
+                              type="checkbox"
+                              checked={profileForm.is_active}
+                              onChange={(e) => setProfileForm((prev) => ({ ...prev, is_active: e.target.checked }))}
+                            />
+                            Account active
+                          </label>
+                          <div className="flex justify-end gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingProfile(false);
+                                setProfileError('');
+                              }}
+                              disabled={savingProfile}
+                              className="btn btn-outline btn-sm"
+                            >
+                              Cancel
+                            </button>
+                            <button type="submit" disabled={savingProfile} className="btn btn-ink btn-sm">
+                              {savingProfile ? 'Saving...' : 'Save Changes'}
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        <div className="space-y-2 text-xs">
+                          <div className="flex justify-between py-1 border-b border-line/40">
+                            <span className="text-muted">Full Name</span>
+                            <span className="font-semibold text-ink">{customer.full_name || 'N/A'}</span>
+                          </div>
+                          <div className="flex justify-between py-1 border-b border-line/40">
+                            <span className="text-muted">Email Address</span>
+                            <span className="font-semibold text-ink">{customer.email || 'N/A'}</span>
+                          </div>
+                          <div className="flex justify-between py-1 border-b border-line/40">
+                            <span className="text-muted">Phone Number</span>
+                            <span className="font-semibold text-ink">{customer.phone || 'N/A'}</span>
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     <div className="rounded-xl border border-line bg-white p-4 space-y-3">

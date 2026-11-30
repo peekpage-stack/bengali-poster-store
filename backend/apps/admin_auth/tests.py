@@ -327,3 +327,183 @@ class CreateMongoAdminCommandTests(TestCase):
             call_command('create_mongo_admin', username='new-admin')
 
         get_collection.assert_not_called()
+
+
+class _InMemoryAdminCollection:
+    def __init__(self, docs):
+        self.docs = list(docs)
+
+    def find_one(self, query):
+        for doc in self.docs:
+            if all(doc.get(k) == v for k, v in query.items()):
+                return doc
+        return None
+
+    def count_documents(self, query):
+        return len(self.docs)
+
+    def find(self, query):
+        col = self
+
+        class _Cursor:
+            def sort(self, *args, **kwargs):
+                return self
+
+            def skip(self, n):
+                return self
+
+            def limit(self, n):
+                return self
+
+            def __iter__(self):
+                return iter(col.docs)
+
+        return _Cursor()
+
+    def update_one(self, query, update):
+        doc = self.find_one(query)
+        if not doc:
+            return Mock(matched_count=0)
+        for k, v in update.get('$set', {}).items():
+            doc[k] = v
+        for k, v in update.get('$inc', {}).items():
+            doc[k] = doc.get(k, 0) + v
+        return Mock(matched_count=1)
+
+
+class AdminUserManagementTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.api_client = APIClient()
+    def _cookie_for(self, username='rootadmin', token_version=1):
+        return jwt.encode(
+            {
+                'username': username,
+                'role': 'admin',
+                'token_type': 'admin_access',
+                'token_version': token_version,
+                'iss': 'peekpage-admin-auth',
+                'aud': 'peekpage-admin-api',
+                'exp': datetime.now(timezone.utc) + timedelta(minutes=15),
+                'iat': datetime.now(timezone.utc),
+            },
+            settings.ADMIN_JWT_SIGNING_KEY,
+            algorithm='HS256',
+        )
+
+    def test_create_admin_user_hashes_password_and_returns_json_safe_payload(self):
+        from bson import ObjectId
+
+        admins_collection = _InMemoryAdminCollection([
+            {
+                '_id': ObjectId(),
+                'username': 'rootadmin',
+                'password': 'x',
+                'role': 'admin',
+                'admin_role': 'super_admin',
+                'is_active': True,
+                'token_version': 1,
+            },
+        ])
+        logs_collection = Mock()
+
+        def insert_with_object_id(doc):
+            doc['_id'] = ObjectId()
+            return doc
+
+        admins_collection.insert_one = Mock(side_effect=insert_with_object_id)
+
+        with (
+            patch('apps.admin_auth.permissions.get_admin_collection', return_value=admins_collection),
+            patch('apps.admin_auth.admin_user_views.get_admin_collection', return_value=admins_collection),
+            patch('apps.admin_auth.admin_user_views.get_admin_logs_collection', return_value=logs_collection),
+            patch('apps.admin_auth.admin_user_views.get_role', return_value={'id': 'product_manager', 'name': 'Product Manager', 'permissions': ['products']}),
+            patch('apps.admin_auth.permissions.get_role', return_value={'id': 'super_admin', 'name': 'Super Admin', 'permissions': ['admin_users']}),
+        ):
+            self.api_client.cookies['peekpage_admin_access'] = self._cookie_for()
+            csrf_token = self.api_client.get('/api/admin-portal/csrf/').json()['csrfToken']
+            response = self.api_client.post(
+                '/api/admin-portal/admin-users/',
+                data={
+                    'username': 'NewStaff',
+                    'password': 'StaffPassword2026!',
+                    'full_name': 'Staff Member',
+                    'email': 'staff@example.com',
+                    'admin_role': 'product_manager',
+                },
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf_token,
+            )
+
+        self.assertEqual(response.status_code, 201)
+        data = response.json()
+        self.assertEqual(data['admin_user']['username'], 'newstaff')
+        self.assertNotIn('_id', data['admin_user'])
+        self.assertNotIn('password', data['admin_user'])
+        inserted_doc = admins_collection.insert_one.call_args[0][0]
+        self.assertTrue(bcrypt.checkpw(b'StaffPassword2026!', inserted_doc['password'].encode('utf-8')))
+
+    def test_list_update_reset_password_and_deactivate_admin_user(self):
+        admins_collection = _InMemoryAdminCollection([
+            {
+                '_id': 'root-1',
+                'username': 'rootadmin',
+                'password': 'x',
+                'role': 'admin',
+                'admin_role': 'super_admin',
+                'is_active': True,
+                'token_version': 1,
+            },
+            {
+                '_id': 'staff-1',
+                'username': 'staff1',
+                'password': 'x',
+                'role': 'admin',
+                'admin_role': 'product_manager',
+                'full_name': 'Staff One',
+                'email': 'staff1@example.com',
+                'is_active': True,
+                'token_version': 0,
+            },
+        ])
+        logs_collection = Mock()
+
+        with (
+            patch('apps.admin_auth.permissions.get_admin_collection', return_value=admins_collection),
+            patch('apps.admin_auth.admin_user_views.get_admin_collection', return_value=admins_collection),
+            patch('apps.admin_auth.admin_user_views.get_admin_logs_collection', return_value=logs_collection),
+            patch('apps.admin_auth.admin_user_views.get_role', return_value={'id': 'order_manager', 'name': 'Order Manager', 'permissions': ['orders']}),
+            patch('apps.admin_auth.permissions.get_role', return_value={'id': 'super_admin', 'name': 'Super Admin', 'permissions': ['admin_users']}),
+        ):
+            self.api_client.cookies['peekpage_admin_access'] = self._cookie_for()
+            csrf_token = self.api_client.get('/api/admin-portal/csrf/').json()['csrfToken']
+
+            list_resp = self.api_client.get('/api/admin-portal/admin-users/')
+            self.assertEqual(list_resp.status_code, 200)
+            self.assertEqual(list_resp.json()['count'], 2)
+
+            patch_resp = self.api_client.patch(
+                '/api/admin-portal/admin-users/staff1/',
+                data={'full_name': 'Updated Staff', 'admin_role': 'order_manager'},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf_token,
+            )
+            self.assertEqual(patch_resp.status_code, 200)
+            self.assertEqual(admins_collection.find_one({'username': 'staff1'})['admin_role'], 'order_manager')
+
+            pw_resp = self.api_client.patch(
+                '/api/admin-portal/admin-users/staff1/password/',
+                data={'new_password': 'NewStaffPassword2026!'},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf_token,
+            )
+            self.assertEqual(pw_resp.status_code, 200)
+            staff_doc = admins_collection.find_one({'username': 'staff1'})
+            self.assertTrue(bcrypt.checkpw(b'NewStaffPassword2026!', staff_doc['password'].encode('utf-8')))
+
+            del_resp = self.api_client.delete(
+                '/api/admin-portal/admin-users/staff1/',
+                HTTP_X_CSRFTOKEN=csrf_token,
+            )
+            self.assertEqual(del_resp.status_code, 200)
+            self.assertFalse(admins_collection.find_one({'username': 'staff1'})['is_active'])

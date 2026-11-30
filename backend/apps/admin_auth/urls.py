@@ -7,6 +7,7 @@ Maps admin authentication endpoints under /api/admin-portal/
 from django.urls import path
 from .views import (
     AdminAuditLogsView,
+    AdminAuditLogsExportCsvView,
     AdminCsrfTokenView,
     AdminLoginView,
     AdminLogoutView,
@@ -36,5 +37,6 @@ urlpatterns = [
     path('roles/<str:role_id>/', AdminRoleDetailView.as_view(), name='admin_role_detail'),
 
     # View security audit logs from MongoDB
+    path('logs/export.csv', AdminAuditLogsExportCsvView.as_view(), name='admin_audit_logs_export_csv'),
     path('logs/', AdminAuditLogsView.as_view(), name='admin_audit_logs'),
 ]

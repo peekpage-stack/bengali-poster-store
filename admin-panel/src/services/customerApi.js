@@ -64,6 +64,11 @@ export const customerApi = {
     return response.data;
   },
 
+  async bulkAction(payload) {
+    const response = await api.post('/admin-portal/customers/bulk-action/', payload);
+    return response.data;
+  },
+
   async downloadCsv(params = {}) {
     const response = await api.get('/admin-portal/customers/export.csv', {
       params,

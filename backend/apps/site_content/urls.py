@@ -7,7 +7,13 @@ Routes content management endpoints for admin panel and public access.
 from django.urls import path
 from rest_framework import routers
 from . import views
-from .public_views import PublicSiteContentView, PublicSiteContentDetailView, PublicSettingsView, PublicSocialMediaLinksView
+from .public_views import (
+    PublicSiteContentView,
+    PublicSiteContentDetailView,
+    PublicSettingsView,
+    PublicSocialMediaLinksView,
+    PublicContactFormView,
+)
 
 # Admin API endpoints
 router = routers.DefaultRouter()
@@ -16,9 +22,10 @@ router = routers.DefaultRouter()
 urlpatterns = [
     # Public content endpoints
     path('', PublicSiteContentView.as_view(), name='public_site_content'),
-    path('<str:key>/', PublicSiteContentDetailView.as_view(), name='public_site_content_detail'),
     path('settings/', PublicSettingsView.as_view(), name='public_settings'),
     path('social-links/', PublicSocialMediaLinksView.as_view(), name='public_social_links'),
+    path('contact/', PublicContactFormView.as_view(), name='public_contact_form'),
+    path('<str:key>/', PublicSiteContentDetailView.as_view(), name='public_site_content_detail'),
 ]
 
 urlpatterns += router.urls

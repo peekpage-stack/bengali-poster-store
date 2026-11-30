@@ -14,6 +14,7 @@ from .views import (
     AdminPosterArchiveView,
     AdminPosterRemoveImageView,
     AdminPosterBulkStatusView,
+    AdminPosterBulkActionView,
     AdminPosterCsvExportView,
     CategoryListCreateView,
     CategoryDetailView,
@@ -34,6 +35,7 @@ urlpatterns = [
     # -------------------------------------------------------------
     path('manage/export.csv', AdminPosterCsvExportView.as_view(), name='admin_poster_export_csv'),
     path('manage/bulk-status/', AdminPosterBulkStatusView.as_view(), name='admin_poster_bulk_status'),
+    path('manage/bulk-action/', AdminPosterBulkActionView.as_view(), name='admin_poster_bulk_action'),
     path('manage/', AdminPosterListCreateView.as_view(), name='admin_poster_manage_list_create'),
     path('manage/<int:pk>/', AdminPosterDetailView.as_view(), name='admin_poster_manage_detail'),
     path('manage/<int:pk>/duplicate/', AdminPosterDuplicateView.as_view(), name='admin_poster_duplicate'),

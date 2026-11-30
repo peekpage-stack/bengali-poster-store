@@ -18,6 +18,12 @@ import {
 } from 'lucide-react';
 import { inventoryApi } from '../services/inventoryApi';
 import { getApiErrorMessage } from '../services/api';
+import { useBulkSelection } from '../hooks/useBulkSelection.js';
+import {
+  BulkActionToolbar,
+  BulkResultSummary,
+  SelectAllCheckbox,
+} from '../components/BulkActionToolbar.jsx';
 import StockAdjustModal from '../components/StockAdjustModal.jsx';
 
 const formatDateTime = (value) => {
@@ -53,6 +59,26 @@ export default function InventoryManager() {
   const [selectedPosterForAdjust, setSelectedPosterForAdjust] = useState(null);
   const [notice, setNotice] = useState(null);
   const [exportingCsv, setExportingCsv] = useState(false);
+
+  // Bulk selection & stock adjustment/correction
+  const {
+    selectedIds,
+    selectedItems: selectedProducts,
+    selectedCount,
+    isSelected,
+    toggleOne,
+    allOnPageSelected,
+    someOnPageSelected,
+    toggleSelectAllOnPage,
+    clearSelection,
+  } = useBulkSelection(products);
+  const [bulkModalMode, setBulkModalMode] = useState(null); // null | 'adjustment' | 'correction'
+  const [bulkMovementType, setBulkMovementType] = useState('ADJUSTMENT');
+  const [bulkReason, setBulkReason] = useState('');
+  const [bulkNote, setBulkNote] = useState('');
+  const [bulkQuantities, setBulkQuantities] = useState({});
+  const [bulkSubmitting, setBulkSubmitting] = useState(false);
+  const [bulkResult, setBulkResult] = useState(null);
 
   // Load Overview Data
   const loadOverview = useCallback(async () => {
@@ -149,6 +175,68 @@ export default function InventoryManager() {
       setNotice({ type: 'error', text: getApiErrorMessage(err, 'CSV export failed.') });
     } finally {
       setExportingCsv(false);
+    }
+  };
+
+  const exportSelectedCsv = async () => {
+    if (!selectedIds.length) return;
+    setExportingCsv(true);
+    try {
+      await inventoryApi.downloadCsv('stock', selectedIds);
+    } catch (err) {
+      setNotice({ type: 'error', text: getApiErrorMessage(err, 'Could not export selected inventory.') });
+    } finally {
+      setExportingCsv(false);
+    }
+  };
+
+  const openBulkModal = (mode) => {
+    if (!selectedProducts.length) return;
+    const initialQuantities = {};
+    selectedProducts.forEach((p) => {
+      initialQuantities[p.id] = mode === 'correction' ? String(p.stock) : '';
+    });
+    setBulkQuantities(initialQuantities);
+    setBulkMovementType(mode === 'correction' ? 'CORRECTION' : 'ADJUSTMENT');
+    setBulkReason('');
+    setBulkNote('');
+    setBulkModalMode(mode);
+  };
+
+  const handleBulkAdjustSubmit = async (e) => {
+    e.preventDefault();
+    if (!selectedProducts.length) return;
+    if (!bulkReason.trim()) {
+      setNotice({ type: 'error', text: 'A stock adjustment reason is required.' });
+      return;
+    }
+
+    const itemsPayload = selectedProducts.map((p) => {
+      const rawVal = bulkQuantities[p.id];
+      const numVal = Number(rawVal);
+      return bulkModalMode === 'correction'
+        ? { poster_id: p.id, target_stock: numVal }
+        : { poster_id: p.id, quantity_change: numVal };
+    });
+
+    setBulkSubmitting(true);
+    setBulkResult(null);
+    setNotice(null);
+    try {
+      const resp = await inventoryApi.bulkAdjustStock({
+        movement_type: bulkMovementType,
+        reason: bulkReason.trim(),
+        note: bulkNote.trim(),
+        items: itemsPayload,
+      });
+      setBulkResult(resp);
+      setBulkModalMode(null);
+      clearSelection();
+      refreshAll();
+    } catch (err) {
+      setNotice({ type: 'error', text: getApiErrorMessage(err, 'Bulk stock adjustment failed.') });
+    } finally {
+      setBulkSubmitting(false);
     }
   };
 
@@ -420,11 +508,54 @@ export default function InventoryManager() {
             </div>
           </div>
 
+          <BulkResultSummary
+            result={bulkResult}
+            itemLabel="product"
+            onDismiss={() => setBulkResult(null)}
+          />
+
+          <BulkActionToolbar
+            selectedCount={selectedCount}
+            onClear={clearSelection}
+            itemLabel="product"
+          >
+            <button
+              type="button"
+              onClick={() => openBulkModal('adjustment')}
+              className="btn btn-primary btn-sm"
+            >
+              <SlidersHorizontal size={14} /> Bulk Stock Adjustment
+            </button>
+            <button
+              type="button"
+              onClick={() => openBulkModal('correction')}
+              className="btn btn-outline btn-sm"
+            >
+              Bulk Stock Correction
+            </button>
+            <button
+              type="button"
+              onClick={exportSelectedCsv}
+              disabled={exportingCsv}
+              className="btn btn-outline btn-sm"
+            >
+              <Download size={14} /> Export Selected
+            </button>
+          </BulkActionToolbar>
+
           {/* Table */}
           <div className="card overflow-x-auto shadow-xs">
             <table className="w-full text-left text-sm">
               <thead className="bg-paper text-xs text-muted border-b border-line">
                 <tr>
+                  <th className="w-10 px-4 py-3">
+                    <SelectAllCheckbox
+                      checked={allOnPageSelected}
+                      indeterminate={someOnPageSelected}
+                      onChange={toggleSelectAllOnPage}
+                      label="Select all displayed inventory products"
+                    />
+                  </th>
                   {['Product & Artwork', 'SKU', 'Category', 'Current Stock', 'Threshold', 'Stock Status', 'Valuation', 'Actions'].map(
                     (heading) => (
                       <th key={heading} className="px-4 py-3 font-semibold whitespace-nowrap">
@@ -437,13 +568,13 @@ export default function InventoryManager() {
               <tbody className="divide-y divide-line/70">
                 {productsLoading ? (
                   <tr>
-                    <td colSpan={8} className="px-4 py-12 text-center text-muted">
+                    <td colSpan={9} className="px-4 py-12 text-center text-muted">
                       Loading inventory stock levels…
                     </td>
                   </tr>
                 ) : products.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="px-4 py-12 text-center text-muted">
+                    <td colSpan={9} className="px-4 py-12 text-center text-muted">
                       No products match your current filters.
                     </td>
                   </tr>
@@ -453,7 +584,21 @@ export default function InventoryManager() {
                     const isLow = p.stock_status === 'LOW_STOCK';
 
                     return (
-                      <tr key={p.id} className="hover:bg-sand/30 transition-colors">
+                      <tr
+                        key={p.id}
+                        className={`transition-colors ${
+                          isSelected(p.id) ? 'bg-terracotta-tint/25' : 'hover:bg-sand/30'
+                        }`}
+                      >
+                        <td className="w-10 px-4 py-3">
+                          <input
+                            type="checkbox"
+                            checked={isSelected(p.id)}
+                            onChange={() => toggleOne(p.id)}
+                            aria-label={`Select inventory product ${p.title}`}
+                            className="h-4 w-4 rounded border-line text-terracotta focus:ring-terracotta cursor-pointer accent-terracotta"
+                          />
+                        </td>
                         {/* Artwork & Title */}
                         <td className="px-4 py-3">
                           <div className="flex items-center gap-3">
@@ -699,6 +844,145 @@ export default function InventoryManager() {
             setSelectedPosterForAdjust(null);
           }}
         />
+      )}
+
+      {/* BULK STOCK ADJUSTMENT / CORRECTION MODAL */}
+      {bulkModalMode && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="bulk-inventory-modal-title"
+        >
+          <form
+            onSubmit={handleBulkAdjustSubmit}
+            className="w-full max-w-2xl rounded-xl border border-line bg-paper p-6 shadow-xl space-y-4 max-h-[90vh] flex flex-col"
+          >
+            <div>
+              <h3 id="bulk-inventory-modal-title" className="font-serif text-lg font-semibold text-ink">
+                {bulkModalMode === 'correction' ? 'Bulk Stock Correction' : 'Bulk Stock Adjustment'} ({selectedCount} Product{selectedCount === 1 ? '' : 's'})
+              </h3>
+              <p className="mt-1 text-xs text-muted">
+                {bulkModalMode === 'correction'
+                  ? 'Set the exact target stock count for each selected product. Stock movement history will be recorded.'
+                  : 'Enter a positive or negative quantity change for each selected product (e.g. +10 or -2).'}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="bulk-movement-type" className="label">Movement Type</label>
+                <select
+                  id="bulk-movement-type"
+                  className="field"
+                  value={bulkMovementType}
+                  onChange={(e) => setBulkMovementType(e.target.value)}
+                >
+                  <option value="ADJUSTMENT">Manual Adjustment</option>
+                  <option value="PURCHASE">Purchase Receipt</option>
+                  <option value="CORRECTION">Stock Correction</option>
+                  <option value="DAMAGED">Damaged Goods</option>
+                  <option value="RETURN">Customer Return</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="bulk-inventory-reason" className="label">
+                  Reason <span className="text-danger">*</span>
+                </label>
+                <input
+                  id="bulk-inventory-reason"
+                  type="text"
+                  required
+                  className="field"
+                  value={bulkReason}
+                  onChange={(e) => setBulkReason(e.target.value)}
+                  placeholder="e.g. Monthly physical stock audit"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="bulk-inventory-note" className="label">Internal Note (optional)</label>
+              <input
+                id="bulk-inventory-note"
+                type="text"
+                className="field"
+                value={bulkNote}
+                onChange={(e) => setBulkNote(e.target.value)}
+                placeholder="Optional audit note"
+              />
+            </div>
+
+            <div className="overflow-y-auto rounded-lg border border-line bg-white flex-1">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-sand/30 text-muted border-b border-line sticky top-0">
+                  <tr>
+                    <th className="px-3 py-2.5 font-semibold">Product</th>
+                    <th className="px-3 py-2.5 font-semibold">Current</th>
+                    <th className="px-3 py-2.5 font-semibold">
+                      {bulkModalMode === 'correction' ? 'Target Stock' : 'Qty Change'}
+                    </th>
+                    <th className="px-3 py-2.5 font-semibold">Resulting</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line/60">
+                  {selectedProducts.map((p) => {
+                    const rawVal = bulkQuantities[p.id] ?? '';
+                    const parsed = rawVal === '' ? NaN : Number(rawVal);
+                    const resulting = Number.isInteger(parsed)
+                      ? (bulkModalMode === 'correction' ? parsed : p.stock + parsed)
+                      : null;
+                    const isInvalid = resulting !== null && resulting < 0;
+
+                    return (
+                      <tr key={p.id}>
+                        <td className="px-3 py-2.5 font-medium text-ink max-w-[200px] truncate" title={p.title}>
+                          {p.title}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono text-muted">{p.stock}</td>
+                        <td className="px-3 py-2.5">
+                          <input
+                            type="number"
+                            required
+                            step="1"
+                            min={bulkModalMode === 'correction' ? 0 : undefined}
+                            className="field !h-8 !w-28 text-xs font-mono"
+                            value={rawVal}
+                            onChange={(e) =>
+                              setBulkQuantities((prev) => ({ ...prev, [p.id]: e.target.value }))
+                            }
+                            placeholder={bulkModalMode === 'correction' ? String(p.stock) : '+/- qty'}
+                          />
+                        </td>
+                        <td className={`px-3 py-2.5 font-mono font-semibold ${isInvalid ? 'text-danger' : 'text-ink'}`}>
+                          {resulting === null ? '—' : isInvalid ? `${resulting} (Invalid)` : resulting}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setBulkModalMode(null)}
+                disabled={bulkSubmitting}
+                className="btn btn-outline btn-sm"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={bulkSubmitting}
+                className="btn btn-primary btn-sm"
+              >
+                {bulkSubmitting ? 'Applying…' : `Confirm & Apply (${selectedCount})`}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

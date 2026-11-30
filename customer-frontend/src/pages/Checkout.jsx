@@ -222,6 +222,10 @@ export default function Checkout() {
       setSubmitError('Your cart is empty. Add a poster before checking out.');
       return;
     }
+    if (user?.isUnder18 && !user?.isGuardianVerified) {
+      setSubmitError('Parent/guardian consent verification is required before placing orders for patrons under 18 years of age (DPDP Act 2023 §9). Please check your Account.');
+      return;
+    }
     if (!preview || !reviewedQuote) {
       setSubmitError('Review and confirm the current server-calculated total before placing your order.');
       return;
@@ -470,6 +474,21 @@ export default function Checkout() {
                 )}
               </div>
 
+              {user?.isUnder18 && !user?.isGuardianVerified && (
+                <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-on-surface space-y-2">
+                  <div className="flex items-start gap-2">
+                    <ShieldCheck className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-semibold block text-on-surface">Parental Verification Required (DPDP Act)</span>
+                      <span className="text-[11px] text-on-surface-variant">Under the Digital Personal Data Protection Act, 2023, orders for customers under 18 require verified parent/guardian consent before checkout.</span>
+                    </div>
+                  </div>
+                  <Link to="/account" className="inline-block text-[11px] font-bold text-primary underline">
+                    Review Guardian Verification in Account →
+                  </Link>
+                </div>
+              )}
+
               {submitError && (
                 <div className="p-3 rounded-xl bg-error/10 border border-error/20 text-xs text-error flex items-start gap-2" role="alert">
                   <AlertCircle className="w-4 h-4 shrink-0" />{submitError}
@@ -478,7 +497,7 @@ export default function Checkout() {
 
               <button
                 type="submit"
-                disabled={isSubmitting || isLoadingPreview || !preview || !reviewedQuote}
+                disabled={isSubmitting || isLoadingPreview || !preview || !reviewedQuote || (user?.isUnder18 && !user?.isGuardianVerified)}
                 className="w-full py-3.5 sm:py-4 rounded-xl bg-primary hover:bg-primary-hover text-on-primary font-label text-xs sm:text-sm font-bold tracking-wider flex items-center justify-center gap-2 shadow-subtle transition-all active:scale-[0.98] disabled:opacity-50"
               >
                 {isSubmitting ? <><RefreshCw className="w-4 h-4 animate-spin" /><span>Saving Order Securely…</span></> : <><Lock className="w-4 h-4" /><span>Place Unpaid Order</span></>}

@@ -17,6 +17,13 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import OrderRow from '../components/OrderRow.jsx';
 import OrderDetailsModal from '../components/OrderDetailsModal.jsx';
 import DeliveryUpdateModal from '../components/DeliveryUpdateModal.jsx';
+import { useOrderDeletion } from '../context/OrderDeletionContext.jsx';
+import { useBulkSelection } from '../hooks/useBulkSelection.js';
+import {
+  BulkActionToolbar,
+  BulkResultSummary,
+  SelectAllCheckbox,
+} from '../components/BulkActionToolbar.jsx';
 import { adminOrdersApi, adaptAdminOrder } from '../services/adminService';
 import { getApiErrorMessage } from '../services/api';
 import {
@@ -47,6 +54,7 @@ function getOrderPage(data) {
 export default function OrderFulfillment() {
   const location = useLocation();
   const navigate = useNavigate();
+  const { registerPendingDeletion } = useOrderDeletion();
 
   // Active view: 'orders' or 'returns'
   const [activeView, setActiveView] = useState('orders');
@@ -69,6 +77,25 @@ export default function OrderFulfillment() {
   const [editingOrder, setEditingOrder] = useState(null);
   const [openingEditorId, setOpeningEditorId] = useState(null);
   const [exportingCsv, setExportingCsv] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteLoading, setDeleteLoading] = useState(false);
+
+  const {
+    selectedItems: selectedOrders,
+    selectedCount,
+    isSelected,
+    toggleOne,
+    allOnPageSelected,
+    someOnPageSelected,
+    toggleSelectAllOnPage,
+    clearSelection,
+  } = useBulkSelection(orders);
+  const [bulkStatusModalOpen, setBulkStatusModalOpen] = useState(false);
+  const [bulkStatusValue, setBulkStatusValue] = useState('PROCESSING');
+  const [bulkCancellationReason, setBulkCancellationReason] = useState('');
+  const [bulkDeliveryNotes, setBulkDeliveryNotes] = useState('');
+  const [bulkSubmitting, setBulkSubmitting] = useState(false);
+  const [bulkResult, setBulkResult] = useState(null);
 
   // Return Requests State
   const [returns, setReturns] = useState([]);
@@ -117,8 +144,69 @@ export default function OrderFulfillment() {
   useEffect(() => {
     const refreshAfterUndo = () => setReloadVersion((version) => version + 1);
     window.addEventListener('admin:undo-completed', refreshAfterUndo);
-    return () => window.removeEventListener('admin:undo-completed', refreshAfterUndo);
+    window.addEventListener('admin:order-deletion-updated', refreshAfterUndo);
+    return () => {
+      window.removeEventListener('admin:undo-completed', refreshAfterUndo);
+      window.removeEventListener('admin:order-deletion-updated', refreshAfterUndo);
+    };
   }, []);
+
+  const confirmDeleteOrder = async () => {
+    if (!deleteTarget) return;
+    setDeleteLoading(true);
+    setError('');
+    try {
+      const resp = await adminOrdersApi.deleteOrder(deleteTarget.id);
+      registerPendingDeletion(resp);
+      setNotice(resp.message || `Order #${deleteTarget.id} scheduled for deletion.`);
+      if (selectedOrderId === deleteTarget.id) {
+        setSelectedOrderId(null);
+      }
+      setDeleteTarget(null);
+      setReloadVersion((version) => version + 1);
+    } catch (requestError) {
+      setError(getApiErrorMessage(requestError, 'Could not schedule order deletion.'));
+      setDeleteTarget(null);
+    } finally {
+      setDeleteLoading(false);
+    }
+  };
+
+  const handleBulkStatusSubmit = async (event) => {
+    event.preventDefault();
+    if (!selectedOrders.length) return;
+    if (bulkStatusValue === 'CANCELLED' && !bulkCancellationReason.trim()) {
+      setError('A cancellation reason is required when bulk cancelling orders.');
+      return;
+    }
+
+    setBulkSubmitting(true);
+    setError('');
+    setBulkResult(null);
+    try {
+      const payload = {
+        orders: selectedOrders.map((order) => ({
+          id: order.id,
+          expected_updated_at: order.updated_at,
+        })),
+        status: bulkStatusValue,
+      };
+      if (bulkDeliveryNotes.trim()) payload.delivery_notes = bulkDeliveryNotes.trim();
+      if (bulkStatusValue === 'CANCELLED') payload.cancellation_reason = bulkCancellationReason.trim();
+
+      const resp = await adminOrdersApi.bulkUpdateStatus(payload);
+      setBulkResult(resp);
+      setBulkStatusModalOpen(false);
+      setBulkCancellationReason('');
+      setBulkDeliveryNotes('');
+      clearSelection();
+      setReloadVersion((version) => version + 1);
+    } catch (requestError) {
+      setError(getApiErrorMessage(requestError, 'Bulk order status update failed.'));
+    } finally {
+      setBulkSubmitting(false);
+    }
+  };
 
   // Load Returns
   const loadReturns = () => {
@@ -421,12 +509,40 @@ export default function OrderFulfillment() {
             </div>
           )}
 
+          <BulkResultSummary
+            result={bulkResult}
+            itemLabel="order"
+            onDismiss={() => setBulkResult(null)}
+          />
+
+          <BulkActionToolbar
+            selectedCount={selectedCount}
+            onClear={clearSelection}
+            itemLabel="order"
+          >
+            <button
+              type="button"
+              onClick={() => setBulkStatusModalOpen(true)}
+              className="btn btn-primary btn-sm"
+            >
+              Bulk Update Status
+            </button>
+          </BulkActionToolbar>
+
           {/* Orders Table */}
           <div className="rounded-xl border border-line/70 bg-white overflow-hidden shadow-xs">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-sand/30 font-semibold text-muted border-b border-line">
                   <tr>
+                    <th className="w-10 px-4 py-3">
+                      <SelectAllCheckbox
+                        checked={allOnPageSelected}
+                        indeterminate={someOnPageSelected}
+                        onChange={toggleSelectAllOnPage}
+                        label="Select all orders on current page"
+                      />
+                    </th>
                     <th className="px-4 py-3">Order ID & Courier</th>
                     <th className="px-4 py-3">Customer & Recipient</th>
                     <th className="hidden px-4 py-3 sm:table-cell">Placed Date</th>
@@ -443,12 +559,15 @@ export default function OrderFulfillment() {
                       order={order}
                       onView={setSelectedOrderId}
                       onDelivery={openEditor}
+                      onDelete={setDeleteTarget}
                       deliveryLoading={openingEditorId === order.id}
+                      selected={isSelected(order.id)}
+                      onToggleSelect={toggleOne}
                     />
                   ))}
                   {loading && (
                     <tr>
-                      <td colSpan={7} className="px-4 py-16 text-center text-muted">
+                      <td colSpan={8} className="px-4 py-16 text-center text-muted">
                         <div className="inline-block h-6 w-6 animate-spin rounded-full border-2 border-terracotta border-t-transparent" />
                         <p className="mt-2 text-xs">Loading orders…</p>
                       </td>
@@ -456,7 +575,7 @@ export default function OrderFulfillment() {
                   )}
                   {!loading && !error && orders.length === 0 && (
                     <tr>
-                      <td colSpan={7} className="px-4 py-16 text-center text-muted">
+                      <td colSpan={8} className="px-4 py-16 text-center text-muted">
                         <ShoppingBag size={28} className="mx-auto mb-2 text-faint" />
                         <p className="font-semibold text-ink">No orders found</p>
                         <p className="text-xs mt-0.5">Try modifying your search or status filter.</p>
@@ -655,6 +774,132 @@ export default function OrderFulfillment() {
           onClose={() => setEditingOrder(null)}
           onUpdated={(result) => updateComplete(result, result.audit?.not_required !== true)}
         />
+      )}
+
+      {/* Scheduled Order Deletion Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-order-modal-title"
+        >
+          <div className="w-full max-w-md rounded-xl border border-line bg-paper p-6 shadow-xl">
+            <h3 id="delete-order-modal-title" className="font-serif text-lg font-semibold text-ink">
+              Delete Order #{deleteTarget.id}
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-muted">
+              Are you sure you want to delete this order? This action will schedule the order for deletion. You will have 15 minutes to cancel it.
+            </p>
+            <div className="mt-5 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                disabled={deleteLoading}
+                className="btn btn-outline btn-sm"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmDeleteOrder}
+                disabled={deleteLoading}
+                className="btn btn-sm bg-danger text-white hover:bg-red-700"
+              >
+                {deleteLoading ? 'Scheduling…' : 'Yes, Delete Order'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Update Order Status Modal */}
+      {bulkStatusModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="bulk-order-status-title"
+        >
+          <form
+            onSubmit={handleBulkStatusSubmit}
+            className="w-full max-w-md rounded-xl border border-line bg-paper p-6 shadow-xl space-y-4"
+          >
+            <div>
+              <h3 id="bulk-order-status-title" className="font-serif text-lg font-semibold text-ink">
+                Bulk Update Order Status
+              </h3>
+              <p className="mt-1 text-xs text-muted">
+                You are updating <span className="font-semibold text-ink">{selectedCount}</span> selected order{selectedCount === 1 ? '' : 's'}. Payment status will not be altered.
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="bulk-order-status-select" className="label">
+                New Order Status
+              </label>
+              <select
+                id="bulk-order-status-select"
+                className="field"
+                value={bulkStatusValue}
+                onChange={(e) => setBulkStatusValue(e.target.value)}
+              >
+                {ORDER_STATUS_OPTIONS.filter(([val]) => val !== 'REFUNDED').map(([val, label]) => (
+                  <option key={val} value={val}>{label}</option>
+                ))}
+              </select>
+            </div>
+
+            {bulkStatusValue === 'CANCELLED' && (
+              <div>
+                <label htmlFor="bulk-order-cancel-reason" className="label">
+                  Cancellation Reason <span className="text-danger">*</span>
+                </label>
+                <textarea
+                  id="bulk-order-cancel-reason"
+                  rows={2}
+                  required
+                  className="field"
+                  value={bulkCancellationReason}
+                  onChange={(e) => setBulkCancellationReason(e.target.value)}
+                  placeholder="Enter reason for cancelling selected orders..."
+                />
+              </div>
+            )}
+
+            <div>
+              <label htmlFor="bulk-order-delivery-notes" className="label">
+                Delivery Note (optional)
+              </label>
+              <input
+                id="bulk-order-delivery-notes"
+                type="text"
+                className="field"
+                value={bulkDeliveryNotes}
+                onChange={(e) => setBulkDeliveryNotes(e.target.value)}
+                placeholder="Optional note recorded on updated orders"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setBulkStatusModalOpen(false)}
+                disabled={bulkSubmitting}
+                className="btn btn-outline btn-sm"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={bulkSubmitting}
+                className="btn btn-primary btn-sm"
+              >
+                {bulkSubmitting ? 'Updating…' : `Update ${selectedCount} Order${selectedCount === 1 ? '' : 's'}`}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

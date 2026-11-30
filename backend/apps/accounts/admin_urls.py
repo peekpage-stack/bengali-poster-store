@@ -12,11 +12,13 @@ from .admin_views import (
     CustomerBanCreateView,
     CustomerUnbanDirectView,
     CustomerExportCsvView,
+    CustomerBulkActionView,
 )
 
 urlpatterns = [
     # Admin Portal - Customer Management
     path('', CustomerListCreateView.as_view(), name='admin_customer_list'),
+    path('bulk-action/', CustomerBulkActionView.as_view(), name='admin_customer_bulk_action'),
     path('export.csv', CustomerExportCsvView.as_view(), name='admin_customer_export_csv'),
     path('ban/', CustomerBanCreateView.as_view(), name='admin_customer_ban'),
     path('ban/<int:pk>/', CustomerBanCreateView.as_view(), name='admin_customer_unban_by_ban_id'),

@@ -20,6 +20,13 @@ import {
   X,
 } from 'lucide-react';
 import { customerApi } from '../services/customerApi';
+import { getApiErrorMessage } from '../services/api';
+import { useBulkSelection } from '../hooks/useBulkSelection.js';
+import {
+  BulkActionToolbar,
+  BulkResultSummary,
+  SelectAllCheckbox,
+} from '../components/BulkActionToolbar.jsx';
 import CustomerProfileModal from '../components/CustomerProfileModal.jsx';
 import CustomerBanModal from '../components/CustomerBanModal.jsx';
 
@@ -49,10 +56,29 @@ export default function CustomerManager() {
 
   // Generic Confirm Dialog State
   const [confirmDialog, setConfirmDialog] = useState(null);
+  const [confirmLoading, setConfirmLoading] = useState(false);
 
   // Notices
   const [notice, setNotice] = useState(null);
   const [exportingCsv, setExportingCsv] = useState(false);
+
+  // Bulk selection & actions
+  const {
+    selectedIds,
+    selectedCount,
+    isSelected,
+    toggleOne,
+    allOnPageSelected,
+    someOnPageSelected,
+    toggleSelectAllOnPage,
+    clearSelection,
+  } = useBulkSelection(customers);
+  const [bulkResult, setBulkResult] = useState(null);
+  const [bulkBanOpen, setBulkBanOpen] = useState(false);
+  const [bulkBanType, setBulkBanType] = useState('TEMPORARY');
+  const [bulkBanDuration, setBulkBanDuration] = useState('24');
+  const [bulkBanReason, setBulkBanReason] = useState('');
+  const [bulkBanSubmitting, setBulkBanSubmitting] = useState(false);
 
   // Load Customers
   const loadCustomers = useCallback(async () => {
@@ -72,7 +98,7 @@ export default function CustomerManager() {
     } catch (err) {
       setNotice({
         type: 'error',
-        text: err.response?.data?.error || 'Failed to fetch customer accounts.',
+        text: getApiErrorMessage(err, 'Failed to fetch customer accounts.'),
       });
     } finally {
       setLoading(false);
@@ -134,7 +160,7 @@ export default function CustomerManager() {
     } catch (err) {
       setNotice({
         type: 'error',
-        text: err.response?.data?.error || err.response?.data?.reason?.[0] || 'Failed to ban customer.',
+        text: getApiErrorMessage(err, 'Failed to ban customer.'),
       });
     } finally {
       setBanLoading(false);
@@ -148,39 +174,41 @@ export default function CustomerManager() {
       confirmText: 'Lift Suspension',
       confirmVariant: 'emerald',
       onConfirm: async () => {
+        setConfirmLoading(true);
         try {
           const resp = await customerApi.unbanCustomer(customer.id);
           setNotice({ type: 'success', text: resp.message || 'Customer unbanned successfully.' });
-          loadCustomers();
+          await loadCustomers();
         } catch (err) {
-          setNotice({ type: 'error', text: err.response?.data?.error || 'Failed to unban customer.' });
+          setNotice({ type: 'error', text: getApiErrorMessage(err, 'Failed to unban customer.') });
         } finally {
+          setConfirmLoading(false);
           setConfirmDialog(null);
         }
       },
     });
   };
 
-  const handlePromptDelete = (customer) => {
+  const handlePromptDelete = (customer, permanent = false) => {
     setConfirmDialog({
-      title: 'Soft-Delete Customer Account',
-      message: `Are you sure you want to delete "${customer.full_name || customer.email}"? Their profile and login will be disabled, but all historical orders, invoices, and payment records will be safely preserved.`,
-      confirmText: 'Delete Customer',
+      title: permanent ? 'Permanently Delete Customer Account' : 'Delete Customer Account',
+      message: `Are you sure you want to permanently delete "${customer.full_name || customer.email}" from the PostgreSQL database? This removes the customer account and associated records.`,
+      confirmText: permanent ? 'Delete Permanently' : 'Delete Customer',
       confirmVariant: 'danger',
       onConfirm: async () => {
+        setConfirmLoading(true);
         try {
           const resp = await customerApi.deleteCustomer(customer.id);
-          if (!resp.undo?.action_id) {
-            setNotice({ type: 'success', text: resp.message || 'Customer deleted successfully.' });
-          }
+          setNotice({ type: 'success', text: resp.message || 'Customer deleted successfully.' });
 
-          loadCustomers();
+          await loadCustomers();
           if (profileModalOpen && selectedCustomerId === customer.id) {
             setProfileModalOpen(false);
           }
         } catch (err) {
-          setNotice({ type: 'error', text: err.response?.data?.error || 'Failed to delete customer.' });
+          setNotice({ type: 'error', text: getApiErrorMessage(err, 'Failed to delete customer.') });
         } finally {
+          setConfirmLoading(false);
           setConfirmDialog(null);
         }
       },
@@ -194,13 +222,15 @@ export default function CustomerManager() {
       confirmText: 'Restore Account',
       confirmVariant: 'ink',
       onConfirm: async () => {
+        setConfirmLoading(true);
         try {
           const resp = await customerApi.restoreCustomer(customer.id);
           setNotice({ type: 'success', text: resp.message || 'Customer account restored.' });
-          loadCustomers();
+          await loadCustomers();
         } catch (err) {
-          setNotice({ type: 'error', text: err.response?.data?.error || 'Failed to restore customer.' });
+          setNotice({ type: 'error', text: getApiErrorMessage(err, 'Failed to restore customer.') });
         } finally {
+          setConfirmLoading(false);
           setConfirmDialog(null);
         }
       },
@@ -221,6 +251,103 @@ export default function CustomerManager() {
       setNotice({ type: 'error', text: 'Failed to download customers CSV.' });
     } finally {
       setExportingCsv(false);
+    }
+  };
+
+  const handleExportSelectedCsv = async () => {
+    if (!selectedIds.length) return;
+    setExportingCsv(true);
+    try {
+      await customerApi.downloadCsv({
+        ids: selectedIds.join(','),
+        include_deleted: statusFilter === 'deleted' ? 'true' : 'false',
+      });
+    } catch (err) {
+      setNotice({ type: 'error', text: getApiErrorMessage(err, 'Failed to export selected customers.') });
+    } finally {
+      setExportingCsv(false);
+    }
+  };
+
+  const handlePromptBulkDelete = () => {
+    if (!selectedIds.length) return;
+    setConfirmDialog({
+      title: `Delete ${selectedCount} Selected Customer${selectedCount === 1 ? '' : 's'}`,
+      message: `Are you sure you want to soft-delete ${selectedCount} selected customer account${selectedCount === 1 ? '' : 's'}? Their profiles and logins will be disabled, while all historical orders, payments, and invoices will be preserved.`,
+      confirmText: `Delete ${selectedCount} Customer${selectedCount === 1 ? '' : 's'}`,
+      confirmVariant: 'danger',
+      onConfirm: async () => {
+        setConfirmLoading(true);
+        setBulkResult(null);
+        try {
+          const resp = await customerApi.bulkAction({ action: 'delete', ids: selectedIds });
+          setBulkResult(resp);
+          clearSelection();
+          await loadCustomers();
+        } catch (err) {
+          setNotice({ type: 'error', text: getApiErrorMessage(err, 'Bulk delete failed.') });
+        } finally {
+          setConfirmLoading(false);
+          setConfirmDialog(null);
+        }
+      },
+    });
+  };
+
+  const handlePromptBulkUnban = () => {
+    if (!selectedIds.length) return;
+    setConfirmDialog({
+      title: `Unban ${selectedCount} Selected Customer${selectedCount === 1 ? '' : 's'}`,
+      message: `Lift active bans for ${selectedCount} selected customer account${selectedCount === 1 ? '' : 's'}?`,
+      confirmText: `Unban ${selectedCount} Customer${selectedCount === 1 ? '' : 's'}`,
+      confirmVariant: 'emerald',
+      onConfirm: async () => {
+        setConfirmLoading(true);
+        setBulkResult(null);
+        try {
+          const resp = await customerApi.bulkAction({ action: 'unban', ids: selectedIds });
+          setBulkResult(resp);
+          clearSelection();
+          await loadCustomers();
+        } catch (err) {
+          setNotice({ type: 'error', text: getApiErrorMessage(err, 'Bulk unban failed.') });
+        } finally {
+          setConfirmLoading(false);
+          setConfirmDialog(null);
+        }
+      },
+    });
+  };
+
+  const handleBulkBanSubmit = async (e) => {
+    e.preventDefault();
+    if (!selectedIds.length) return;
+    if (!bulkBanReason.trim()) {
+      setNotice({ type: 'error', text: 'A ban reason is required.' });
+      return;
+    }
+    setBulkBanSubmitting(true);
+    setBulkResult(null);
+    try {
+      const payload = {
+        action: 'ban',
+        ids: selectedIds,
+        ban_type: bulkBanType,
+        reason: bulkBanReason.trim(),
+      };
+      if (bulkBanType === 'TEMPORARY') {
+        payload.duration_hours = Number(bulkBanDuration) || 24;
+      }
+      const resp = await customerApi.bulkAction(payload);
+      setBulkResult(resp);
+      setBulkBanOpen(false);
+      setBulkBanReason('');
+      clearSelection();
+      await loadCustomers();
+    } catch (err) {
+      setNotice({ type: 'error', text: getApiErrorMessage(err, 'Bulk ban failed.') });
+    } finally {
+      setBulkBanSubmitting(false);
     }
   };
 
@@ -360,12 +487,62 @@ export default function CustomerManager() {
         </div>
       </div>
 
+      <BulkResultSummary
+        result={bulkResult}
+        itemLabel="customer"
+        onDismiss={() => setBulkResult(null)}
+      />
+
+      <BulkActionToolbar
+        selectedCount={selectedCount}
+        onClear={clearSelection}
+        itemLabel="customer"
+      >
+        <button
+          type="button"
+          onClick={() => setBulkBanOpen(true)}
+          className="btn btn-outline btn-sm border-amber-400 text-amber-800 hover:bg-amber-50"
+        >
+          <ShieldAlert size={14} /> Ban Selected
+        </button>
+        <button
+          type="button"
+          onClick={handlePromptBulkUnban}
+          className="btn btn-outline btn-sm border-emerald-400 text-emerald-800 hover:bg-emerald-50"
+        >
+          <ShieldCheck size={14} /> Unban Selected
+        </button>
+        <button
+          type="button"
+          onClick={handleExportSelectedCsv}
+          disabled={exportingCsv}
+          className="btn btn-outline btn-sm"
+        >
+          <Download size={14} /> Export Selected
+        </button>
+        <button
+          type="button"
+          onClick={handlePromptBulkDelete}
+          className="btn btn-sm bg-danger text-white hover:bg-red-700"
+        >
+          <Trash2 size={14} /> Delete Selected
+        </button>
+      </BulkActionToolbar>
+
       {/* Customers Table */}
       <div className="overflow-hidden rounded-xl border border-line/70 bg-white shadow-xs">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-line bg-sand/30 font-semibold text-muted">
               <tr>
+                <th className="w-10 px-4 py-3.5">
+                  <SelectAllCheckbox
+                    checked={allOnPageSelected}
+                    indeterminate={someOnPageSelected}
+                    onChange={toggleSelectAllOnPage}
+                    label="Select all customers on current page"
+                  />
+                </th>
                 <th className="px-5 py-3.5">Customer</th>
                 <th className="px-4 py-3.5">Contact</th>
                 <th className="px-4 py-3.5">Status</th>
@@ -378,14 +555,14 @@ export default function CustomerManager() {
             <tbody className="divide-y divide-line/60">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="p-12 text-center">
+                  <td colSpan={8} className="p-12 text-center">
                     <div className="inline-block h-6 w-6 animate-spin rounded-full border-2 border-terracotta border-t-transparent" />
                     <p className="mt-2 text-xs text-muted">Loading customer records...</p>
                   </td>
                 </tr>
               ) : customers.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="p-12 text-center text-muted">
+                  <td colSpan={8} className="p-12 text-center text-muted">
                     <Users size={32} className="mx-auto mb-2 text-faint" />
                     <p className="text-sm font-semibold text-ink">No customers found</p>
                     <p className="mt-1 text-xs">Try adjusting your search criteria or status filter.</p>
@@ -400,8 +577,19 @@ export default function CustomerManager() {
                   return (
                     <tr
                       key={c.id}
-                      className={`transition-colors hover:bg-sand/30 ${isDeleted ? 'bg-sand/20 opacity-75' : ''}`}
+                      className={`transition-colors ${
+                        isSelected(c.id) ? 'bg-terracotta-tint/25' : 'hover:bg-sand/30'
+                      } ${isDeleted ? 'bg-sand/20 opacity-75' : ''}`}
                     >
+                      <td className="w-10 px-4 py-3.5">
+                        <input
+                          type="checkbox"
+                          checked={isSelected(c.id)}
+                          onChange={() => toggleOne(c.id)}
+                          aria-label={`Select customer ${c.full_name || c.email}`}
+                          className="h-4 w-4 rounded border-line text-terracotta focus:ring-terracotta cursor-pointer accent-terracotta"
+                        />
+                      </td>
                       {/* Customer Name & Avatar */}
                       <td className="px-5 py-3.5">
                         <div className="flex items-center gap-3">
@@ -510,13 +698,22 @@ export default function CustomerManager() {
 
                           {/* Delete / Restore */}
                           {isDeleted ? (
-                            <button
-                              onClick={() => handlePromptRestore(c)}
-                              className="rounded p-1.5 text-emerald-700 hover:bg-emerald-50 transition-colors"
-                              title="Restore Soft-Deleted Customer"
-                            >
-                              <RotateCcw size={16} />
-                            </button>
+                            <>
+                              <button
+                                onClick={() => handlePromptRestore(c)}
+                                className="rounded p-1.5 text-emerald-700 hover:bg-emerald-50 transition-colors"
+                                title="Restore Soft-Deleted Customer"
+                              >
+                                <RotateCcw size={16} />
+                              </button>
+                              <button
+                                onClick={() => handlePromptDelete(c, true)}
+                                className="rounded p-1.5 text-muted hover:bg-red-50 hover:text-danger transition-colors"
+                                title="Permanently Delete Customer from Database"
+                              >
+                                <Trash2 size={16} />
+                              </button>
+                            </>
                           ) : (
                             <button
                               onClick={() => handlePromptDelete(c)}
@@ -607,6 +804,7 @@ export default function CustomerManager() {
               <button
                 type="button"
                 onClick={() => setConfirmDialog(null)}
+                disabled={confirmLoading}
                 className="btn btn-outline btn-sm"
               >
                 Cancel
@@ -614,6 +812,7 @@ export default function CustomerManager() {
               <button
                 type="button"
                 onClick={confirmDialog.onConfirm}
+                disabled={confirmLoading}
                 className={`btn btn-sm ${
                   confirmDialog.confirmVariant === 'danger'
                     ? 'bg-danger text-white hover:bg-red-700'
@@ -622,10 +821,97 @@ export default function CustomerManager() {
                     : 'btn-ink'
                 }`}
               >
-                {confirmDialog.confirmText}
+                {confirmLoading ? 'Processing...' : confirmDialog.confirmText}
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Bulk Ban Modal */}
+      {bulkBanOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="bulk-customer-ban-title"
+        >
+          <form
+            onSubmit={handleBulkBanSubmit}
+            className="w-full max-w-md rounded-xl border border-line bg-paper p-6 shadow-xl space-y-4"
+          >
+            <div>
+              <h3 id="bulk-customer-ban-title" className="font-serif text-lg font-semibold text-ink">
+                Ban {selectedCount} Selected Customer{selectedCount === 1 ? '' : 's'}
+              </h3>
+              <p className="mt-1 text-xs text-muted">
+                Deleted customers will be skipped and reported in the summary.
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="bulk-ban-type" className="label">Ban Type</label>
+              <select
+                id="bulk-ban-type"
+                className="field"
+                value={bulkBanType}
+                onChange={(e) => setBulkBanType(e.target.value)}
+              >
+                <option value="TEMPORARY">Temporary Ban</option>
+                <option value="PERMANENT">Permanent Ban</option>
+              </select>
+            </div>
+
+            {bulkBanType === 'TEMPORARY' && (
+              <div>
+                <label htmlFor="bulk-ban-duration" className="label">Duration</label>
+                <select
+                  id="bulk-ban-duration"
+                  className="field"
+                  value={bulkBanDuration}
+                  onChange={(e) => setBulkBanDuration(e.target.value)}
+                >
+                  <option value="24">24 Hours</option>
+                  <option value="72">3 Days (72 Hours)</option>
+                  <option value="168">7 Days</option>
+                  <option value="720">30 Days</option>
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label htmlFor="bulk-ban-reason" className="label">
+                Reason <span className="text-danger">*</span>
+              </label>
+              <textarea
+                id="bulk-ban-reason"
+                rows={3}
+                required
+                className="field"
+                value={bulkBanReason}
+                onChange={(e) => setBulkBanReason(e.target.value)}
+                placeholder="Provide a mandatory reason for this ban..."
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setBulkBanOpen(false)}
+                disabled={bulkBanSubmitting}
+                className="btn btn-outline btn-sm"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={bulkBanSubmitting}
+                className="btn btn-sm bg-danger text-white hover:bg-red-700"
+              >
+                {bulkBanSubmitting ? 'Applying Ban…' : `Apply Ban (${selectedCount})`}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

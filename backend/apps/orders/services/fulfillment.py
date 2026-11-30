@@ -90,10 +90,31 @@ def _build_undo_action_for_cancel(order, actor_username, actor_id, pre_cancel_sn
 
 @transaction.atomic
 def update_order_fulfillment(order_id, actor_username, values, actor_id=''):
+    from apps.orders.services.deletion import finalize_expired_order_deletions
+
+    finalize_expired_order_deletions()
     try:
         order = Order.objects.select_for_update().get(pk=order_id)
     except Order.DoesNotExist:
         raise
+
+    if order.is_deleted is True:
+        raise FulfillmentError(
+            'This order has been deleted and can no longer be modified.',
+            code='order_deleted',
+            status_code=400,
+            current_order=order,
+        )
+
+    from datetime import datetime
+
+    if getattr(order, 'deletion_scheduled_for', None) is not None and isinstance(order.deletion_scheduled_for, datetime):
+        raise FulfillmentError(
+            'This order is scheduled for deletion. Cancel deletion before modifying it.',
+            code='order_deletion_pending',
+            status_code=409,
+            current_order=order,
+        )
 
     if values['expected_updated_at'] != order.updated_at:
         raise FulfillmentError(
@@ -314,6 +335,13 @@ def update_order_fulfillment(order_id, actor_username, values, actor_id=''):
                     related_order=order,
                     metadata={'previous_status': previous_status, 'new_status': 'FAILED_DELIVERY'},
                 )
+        except Exception:
+            pass
+
+        # Phase 6: Notify verified lawful parent/guardian of minor's order status advancement
+        try:
+            from apps.accounts.guardian_service import GuardianNotificationService
+            GuardianNotificationService.send_order_status_notification(order, requested_status)
         except Exception:
             pass
 

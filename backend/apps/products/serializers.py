@@ -13,6 +13,7 @@ from rest_framework import serializers
 from django.conf import settings
 from django.utils.text import slugify
 from .models import Poster, Category, Collection, CollectionItem
+from utils.security_validation import validate_uploaded_image, sanitize_text, sanitize_filename
 
 
 class CategorySerializer(serializers.ModelSerializer):
@@ -71,6 +72,16 @@ class CategoryCreateUpdateSerializer(serializers.ModelSerializer):
             'display_order',
             'is_active',
         ]
+
+    def validate_thumbnail(self, value):
+        if value:
+            validate_uploaded_image(
+                value,
+                max_bytes=settings.MAX_PRODUCT_IMAGE_BYTES,
+                max_pixels=settings.MAX_PRODUCT_IMAGE_PIXELS,
+            )
+            value.name = sanitize_filename(value.name)
+        return value
 
     def validate(self, attrs):
         if not attrs.get('slug'):
@@ -322,34 +333,21 @@ class PosterSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Stock count cannot be negative.")
         return value
 
-    def validate_image(self, value):
-        if value.size > settings.MAX_PRODUCT_IMAGE_BYTES:
-            raise serializers.ValidationError('The image exceeds the maximum upload size.')
+    def validate_title(self, value):
+        return sanitize_text(value, max_length=255)
 
-        try:
-            value.seek(0)
-            with warnings.catch_warnings():
-                warnings.simplefilter('error', Image.DecompressionBombWarning)
-                with Image.open(value) as image:
-                    if image.format not in {'JPEG', 'PNG', 'WEBP'}:
-                        raise serializers.ValidationError(
-                            'Only JPEG, PNG, and WebP images are supported.'
-                        )
-                    width, height = image.size
-                    if width * height > settings.MAX_PRODUCT_IMAGE_PIXELS:
-                        raise serializers.ValidationError(
-                            'The image dimensions exceed the maximum pixel count.'
-                        )
-                    image.verify()
-        except serializers.ValidationError:
-            raise
-        except (UnidentifiedImageError, OSError, Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
-            raise serializers.ValidationError(
-                'Upload a valid JPEG, PNG, or WebP image.'
-            ) from error
-        finally:
-            value.seek(0)
-        return value
+    def validate_bengali_title(self, value):
+        return sanitize_text(value, max_length=255)
+
+    def validate_description(self, value):
+        return sanitize_text(value)
+
+    def validate_image(self, value):
+        return validate_uploaded_image(
+            value,
+            max_bytes=settings.MAX_PRODUCT_IMAGE_BYTES,
+            max_pixels=settings.MAX_PRODUCT_IMAGE_PIXELS
+        )
 
 
 class CollectionItemSerializer(serializers.ModelSerializer):

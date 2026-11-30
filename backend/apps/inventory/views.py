@@ -328,6 +328,7 @@ class InventoryCsvExportView(APIView):
         export_type = request.query_params.get('type', 'stock').strip().lower()
         output = StringIO()
 
+        from utils.security_validation import sanitize_csv_cell
         if export_type == 'movements':
             fields = ['id', 'poster_id', 'poster_title', 'movement_type', 'quantity_change', 'running_balance', 'reason', 'admin', 'created_at']
             writer = csv.writer(output)
@@ -337,12 +338,12 @@ class InventoryCsvExportView(APIView):
                 writer.writerow([
                     m.id,
                     m.poster_id,
-                    m.poster.title if m.poster else '',
-                    m.get_movement_type_display(),
+                    sanitize_csv_cell(m.poster.title if m.poster else ''),
+                    sanitize_csv_cell(m.get_movement_type_display()),
                     m.quantity_change,
                     m.running_balance,
-                    m.reason,
-                    m.admin,
+                    sanitize_csv_cell(m.reason),
+                    sanitize_csv_cell(m.admin),
                     m.created_at.strftime('%Y-%m-%d %H:%M:%S'),
                 ])
             filename = f"stock_movements_{timezone.now().strftime('%Y%m%d')}.csv"
@@ -350,6 +351,14 @@ class InventoryCsvExportView(APIView):
             writer = csv.writer(output)
             writer.writerow(['Product ID', 'English Title', 'Bengali Title', 'SKU', 'Category', 'Current Stock', 'Low-Stock Threshold', 'Status', 'Cost Price (₹)', 'Selling Price (₹)', 'Stock Value (₹)', 'Last Updated'])
             posters = Poster.objects.filter(is_archived=False).order_by('stock', 'title')
+            ids_param = request.query_params.get('ids', '').strip()
+            if ids_param:
+                try:
+                    selected_ids = [int(x.strip()) for x in ids_param.split(',') if x.strip()]
+                except ValueError:
+                    return Response({'error': 'Invalid product IDs filter.'}, status=status.HTTP_400_BAD_REQUEST)
+                if selected_ids:
+                    posters = posters.filter(pk__in=selected_ids)
             for p in posters:
                 thresh = p.low_stock_threshold or 5
                 st = 'OUT OF STOCK' if p.stock == 0 else ('LOW STOCK' if p.stock <= thresh else 'IN STOCK')
@@ -357,10 +366,10 @@ class InventoryCsvExportView(APIView):
                 val = round(float(unit_val) * p.stock, 2) if unit_val else 0
                 writer.writerow([
                     p.id,
-                    p.title,
-                    p.bengali_title,
-                    p.sku,
-                    p.category,
+                    sanitize_csv_cell(p.title),
+                    sanitize_csv_cell(p.bengali_title),
+                    sanitize_csv_cell(p.sku),
+                    sanitize_csv_cell(p.category),
                     p.stock,
                     thresh,
                     st,
@@ -374,3 +383,198 @@ class InventoryCsvExportView(APIView):
         response = HttpResponse(output.getvalue(), content_type='text/csv; charset=utf-8')
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         return response
+
+
+class StockAdjustmentError(Exception):
+    pass
+
+
+def apply_stock_adjustment(
+    *,
+    poster_id,
+    movement_type,
+    reason,
+    admin_username,
+    quantity_change=None,
+    target_stock=None,
+    note='',
+):
+    """
+    Shared concurrency-safe stock adjustment helper used by both single and bulk
+    inventory adjustment endpoints. Always creates a StockMovement audit entry.
+    """
+    with transaction.atomic():
+        try:
+            poster = Poster.objects.select_for_update().get(pk=poster_id)
+        except Poster.DoesNotExist:
+            raise StockAdjustmentError('Product not found.')
+
+        if poster.is_archived:
+            raise StockAdjustmentError('Cannot adjust stock for an archived/deleted product.')
+
+        previous_stock = poster.stock
+        if target_stock is not None:
+            if target_stock < 0:
+                raise StockAdjustmentError('Target stock cannot be negative.')
+            delta = target_stock - previous_stock
+        else:
+            delta = int(quantity_change)
+
+        if delta == 0:
+            raise StockAdjustmentError('Quantity change results in zero stock difference.')
+
+        running_balance = previous_stock + delta
+        if running_balance < 0:
+            raise StockAdjustmentError(
+                f'Insufficient stock. Cannot deduct {abs(delta)} units from current stock of {previous_stock}.'
+            )
+
+        poster.stock = running_balance
+        poster.save(update_fields=['stock', 'updated_at'])
+        try:
+            from apps.notifications.services import notify_stock_level
+            notify_stock_level(poster, actor=admin_username)
+        except Exception:
+            pass
+
+        movement = StockMovement.objects.create(
+            poster=poster,
+            movement_type=movement_type,
+            quantity_change=delta,
+            running_balance=running_balance,
+            reason=reason,
+            admin=admin_username,
+            note=note,
+        )
+
+        _write_inventory_audit(admin_username, 'STOCK_ADJUSTED', {
+            'poster_id': poster.id,
+            'poster_title': poster.title,
+            'movement_type': movement_type,
+            'quantity_change': delta,
+            'previous_stock': previous_stock,
+            'new_stock': running_balance,
+            'reason': reason,
+            'bulk': True,
+        })
+
+        return poster, movement, previous_stock, running_balance
+
+
+@method_decorator(never_cache, name='dispatch')
+class InventoryBulkAdjustView(APIView):
+    """
+    POST /api/admin-portal/inventory/bulk-adjust/
+    Per-record partial-success bulk stock adjustment & stock correction.
+    Reuses apply_stock_adjustment() to enforce locking, movement history, and negative-stock guards.
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+
+    def post(self, request):
+        movement_type = str(request.data.get('movement_type') or 'ADJUSTMENT').strip().upper()
+        reason = str(request.data.get('reason') or '').strip()
+        note = str(request.data.get('note') or '').strip()
+        raw_items = request.data.get('items')
+
+        allowed_types = {choice[0] for choice in StockMovement.MOVEMENT_TYPES}
+        if movement_type not in allowed_types:
+            return Response(
+                {'error': f'Invalid movement type "{movement_type}".'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not reason:
+            return Response(
+                {'error': 'A stock adjustment reason is required.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not isinstance(raw_items, list) or not raw_items:
+            return Response(
+                {'error': 'Provide a non-empty list of inventory items to adjust.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        parsed_items = []
+        seen_ids = set()
+        for entry in raw_items:
+            if not isinstance(entry, dict):
+                return Response({'error': 'Each item entry must be an object.'}, status=status.HTTP_400_BAD_REQUEST)
+            try:
+                pid = int(entry.get('poster_id'))
+            except (TypeError, ValueError):
+                return Response({'error': 'Invalid poster_id in payload.'}, status=status.HTTP_400_BAD_REQUEST)
+            if pid in seen_ids:
+                return Response({'error': f'Duplicate product ID #{pid} in bulk request.'}, status=status.HTTP_400_BAD_REQUEST)
+            seen_ids.add(pid)
+
+            has_target = entry.get('target_stock') is not None and entry.get('target_stock') != ''
+            has_delta = entry.get('quantity_change') is not None and entry.get('quantity_change') != ''
+            if not has_target and not has_delta:
+                return Response(
+                    {'error': f'Provide quantity_change or target_stock for product #{pid}.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            try:
+                target_stock = int(entry['target_stock']) if has_target else None
+                quantity_change = int(entry['quantity_change']) if has_delta else None
+            except (TypeError, ValueError):
+                return Response(
+                    {'error': f'Quantity must be an integer for product #{pid}.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            parsed_items.append({
+                'poster_id': pid,
+                'target_stock': target_stock,
+                'quantity_change': quantity_change,
+            })
+
+        admin_username = request.admin_user.get('username', 'admin')
+        results = []
+        succeeded_count = 0
+        failed_count = 0
+
+        for item in parsed_items:
+            pid = item['poster_id']
+            poster_obj = Poster.objects.filter(pk=pid).only('id', 'title').first()
+            label = poster_obj.title if poster_obj else f'Poster #{pid}'
+            try:
+                poster, movement, prev_stock, new_stock = apply_stock_adjustment(
+                    poster_id=pid,
+                    movement_type=movement_type,
+                    reason=reason,
+                    admin_username=admin_username,
+                    quantity_change=item['quantity_change'],
+                    target_stock=item['target_stock'],
+                    note=note,
+                )
+                succeeded_count += 1
+                results.append({
+                    'id': pid,
+                    'poster_id': pid,
+                    'label': poster.title,
+                    'status': 'success',
+                    'previous_stock': prev_stock,
+                    'new_stock': new_stock,
+                    'movement_id': movement.id,
+                    'message': f'Stock updated from {prev_stock} to {new_stock}.',
+                })
+            except StockAdjustmentError as exc:
+                failed_count += 1
+                results.append({
+                    'id': pid,
+                    'poster_id': pid,
+                    'label': label,
+                    'status': 'failed',
+                    'message': str(exc),
+                })
+
+        return Response(
+            {
+                'total': len(parsed_items),
+                'succeeded_count': succeeded_count,
+                'failed_count': failed_count,
+                'results': results,
+            },
+            status=status.HTTP_200_OK,
+        )
+

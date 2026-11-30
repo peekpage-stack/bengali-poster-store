@@ -9,6 +9,7 @@ from .views import (
     InventoryProductListView,
     StockMovementListView,
     InventoryCsvExportView,
+    InventoryBulkAdjustView,
 )
 
 urlpatterns = [
@@ -21,6 +22,7 @@ urlpatterns = [
     # Stock adjustments & movements
     path('movements/', StockMovementListView.as_view(), name='stock-movements'),
     path('adjust/', StockMovementListView.as_view(), name='stock-adjust'),
+    path('bulk-adjust/', InventoryBulkAdjustView.as_view(), name='inventory-bulk-adjust'),
 
     # CSV Export
     path('export.csv', InventoryCsvExportView.as_view(), name='inventory-export-csv'),

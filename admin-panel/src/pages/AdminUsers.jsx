@@ -104,11 +104,14 @@ export default function AdminUsers() {
     setBusy(true);
     setError('');
     try {
-      const { password, isEditing, ...data } = userForm;
-      if (userForm.isEditing) {
-        await api.patch(`/admin-portal/admin-users/${encodeURIComponent(userForm.username)}/`, data);
+      const { password, isEditing, is_active, ...createOrUpdateData } = userForm;
+      if (isEditing) {
+        await api.patch(`/admin-portal/admin-users/${encodeURIComponent(userForm.username)}/`, {
+          ...createOrUpdateData,
+          is_active,
+        });
       } else {
-        await api.post('/admin-portal/admin-users/', { ...data, password });
+        await api.post('/admin-portal/admin-users/', { ...createOrUpdateData, password });
       }
       setUserForm(null);
       setNotice(userForm.isEditing ? 'Admin account updated.' : 'Admin account created.');
@@ -276,7 +279,12 @@ export default function AdminUsers() {
                 return (
                   <tr key={user.username} className="border-t border-line">
                     <td className="p-4">
-                      <p className="font-semibold">{user.full_name || user.username}</p>
+                      <p className="font-semibold">
+                        {user.full_name || user.username}
+                        {user.username === admin?.username && (
+                          <span className="ml-2 rounded-full bg-sand px-2 py-0.5 text-[10px] font-medium text-muted">You</span>
+                        )}
+                      </p>
                       <p className="text-xs text-muted">{user.email || user.username}</p>
                     </td>
                     <td className="p-4">{role?.name || user.admin_role}</td>
@@ -286,7 +294,7 @@ export default function AdminUsers() {
                       </span>
                     </td>
                     <td className="p-4">
-                      {user.admin_role !== 'super_admin' && (
+                      {user.admin_role !== 'super_admin' && user.username !== admin?.username && (
                         <div className="flex flex-wrap gap-2">
                           <button className="btn btn-outline btn-sm" onClick={() => setUserForm({ ...user, isEditing: true })} disabled={busy}>
                             <Pencil size={14} /> Edit
@@ -383,7 +391,7 @@ export default function AdminUsers() {
       {userForm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4" role="presentation">
           <form onSubmit={saveUser} className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-xl bg-paper p-6" role="dialog" aria-modal="true" aria-labelledby="admin-user-form-title">
-            <div className="flex items-center justify-between"><h2 id="admin-user-form-title" className="text-xl font-semibold">{userForm.username ? 'Edit admin' : 'Create admin'}</h2><button type="button" aria-label="Close" onClick={() => setUserForm(null)}><X size={20} /></button></div>
+            <div className="flex items-center justify-between"><h2 id="admin-user-form-title" className="text-xl font-semibold">{userForm.isEditing ? 'Edit admin' : 'Create admin'}</h2><button type="button" aria-label="Close" onClick={() => setUserForm(null)}><X size={20} /></button></div>
             {!userForm.isEditing && <label className="block text-sm">Username<input className="field mt-1 w-full" minLength="3" value={userForm.username} onChange={(event) => setUserForm({ ...userForm, username: event.target.value })} required /></label>}
             {!userForm.isEditing && <label className="block text-sm">Temporary password<input className="field mt-1 w-full" type="password" minLength="8" autoComplete="new-password" value={userForm.password} onChange={(event) => setUserForm({ ...userForm, password: event.target.value })} required /></label>}
             <label className="block text-sm">Full name<input className="field mt-1 w-full" value={userForm.full_name || ''} onChange={(event) => setUserForm({ ...userForm, full_name: event.target.value })} /></label>

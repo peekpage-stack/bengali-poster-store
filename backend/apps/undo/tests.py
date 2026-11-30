@@ -50,6 +50,7 @@ class UndoActionViewTests(TestCase):
 
     def test_role_without_action_permission_cannot_undo(self):
         self.action.action_type = 'STOCK_ADJUSTMENT'
+        self.action.save(update_fields=['action_type'])
 
         response = self.view.post(self.request, 'action-1')
 
