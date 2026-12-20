@@ -4,7 +4,7 @@ const LEGACY_ADMIN_TOKEN_KEY = 'bc_admin_token';
 const LEGACY_ADMIN_USER_KEY = 'bc_admin';
 
 const api = axios.create({
-  baseURL: (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000/api').replace(/\/+$/, ''),
+  baseURL: (import.meta.env.VITE_API_URL || 'http://localhost:8000/api').replace(/\/+$/, ''),
   timeout: 15000,
   withCredentials: true,
 });

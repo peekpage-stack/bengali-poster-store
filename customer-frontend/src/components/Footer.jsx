@@ -1,6 +1,5 @@
-import React from 'react';
 import { Link } from 'react-router-dom';
-import { Award, ShieldCheck, Truck, RefreshCw, Send } from 'lucide-react';
+import { Award, ShieldCheck, Truck } from 'lucide-react';
 
 export default function Footer() {
   return (
@@ -54,23 +53,9 @@ export default function Footer() {
                 className="h-10 w-auto object-contain transition-transform group-hover:scale-105"
               />
             </Link>
-            <p className="text-xs text-on-surface-variant leading-relaxed max-w-sm">
-              Receive limited folio announcements, centenary art drops, and curatorial essays directly to your inbox.
+            <p className="text-xs text-on-surface-variant leading-relaxed max-w-sm" role="status">
+              Newsletter signup is not available yet. No email address is submitted.
             </p>
-            <form onSubmit={(e) => { e.preventDefault(); alert('Thank you for subscribing to the Bengal Art Patron Folio!'); }} className="flex max-w-sm">
-              <input
-                type="email"
-                required
-                placeholder="patron@banglacanvas.art"
-                className="bg-surface text-on-surface text-xs px-3.5 py-2.5 rounded-l-lg border border-outline-variant outline-none focus:border-primary flex-1 placeholder:text-outline"
-              />
-              <button
-                type="submit"
-                className="bg-primary hover:bg-primary-hover text-on-primary px-4 rounded-r-lg font-label text-xs font-semibold tracking-wider flex items-center justify-center transition-colors"
-              >
-                <Send className="w-4 h-4" />
-              </button>
-            </form>
           </div>
 
           {/* Col 3: Curated Collections */}
@@ -80,23 +65,8 @@ export default function Footer() {
             </h4>
             <ul className="space-y-2 text-xs font-label text-on-surface-variant">
               <li>
-                <Link to="/collections/ray-canon" className="hover:text-primary transition-colors">
-                  Satyajit Ray Canon
-                </Link>
-              </li>
-              <li>
-                <Link to="/collections/calcutta-tramways" className="hover:text-primary transition-colors">
-                  Vintage Calcutta Streetscapes
-                </Link>
-              </li>
-              <li>
-                <Link to="/collections/tagore-literature" className="hover:text-primary transition-colors">
-                  Tagore & Literary Folios
-                </Link>
-              </li>
-              <li>
-                <Link to="/collections/folk-modernism" className="hover:text-primary transition-colors">
-                  Jamini Roy & Folk Art
+                <Link to="/collections" className="hover:text-primary transition-colors">
+                  Browse Active Collections
                 </Link>
               </li>
               <li>

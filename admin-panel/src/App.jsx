@@ -29,11 +29,11 @@ function Protected() {
 
   return (
     <OrderDeletionProvider>
-      <div className="min-h-screen lg:grid lg:grid-cols-[260px_1fr]">
+      <div className="flex h-screen min-h-0 min-w-0 overflow-hidden admin-viewport lg:grid lg:grid-cols-[260px_minmax(0,1fr)]">
         <Sidebar open={menuOpen} onClose={() => setMenuOpen(false)} />
-        <div className="flex min-w-0 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:h-full">
           <Header onMenu={() => setMenuOpen(true)} />
-          <main className="flex-1 px-5 py-8 md:px-8"><Outlet /></main>
+          <main className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-5 py-8 md:px-8"><Outlet /></main>
         </div>
       </div>
     </OrderDeletionProvider>

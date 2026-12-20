@@ -7,7 +7,7 @@ import {
 
 /**
  * Google reCAPTCHA v2 checkbox for storefront auth forms.
- * Verification is enforced in the browser before submit; the token is not sent to the API.
+ * The response token is sent to the backend for provider-side verification.
  */
 export default function RecaptchaWidget({
   onChange,
@@ -69,8 +69,8 @@ export default function RecaptchaWidget({
       cancelled = true;
       widgetIdRef.current = null;
       onChangeRef.current('');
-      if (containerRef.current) {
-        containerRef.current.innerHTML = '';
+      if (container) {
+        container.innerHTML = '';
       }
     };
   }, [configured, siteKey]);

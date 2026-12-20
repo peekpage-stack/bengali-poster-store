@@ -4,10 +4,12 @@ import {
   Search,
   Filter,
   RefreshCw,
+  RefreshCcw,
   Copy,
   Check,
   CheckCircle2,
   AlertCircle,
+  AlertTriangle,
   Clock,
   ArrowUpRight,
   ShieldAlert,
@@ -194,13 +196,13 @@ export default function PaymentManager() {
   };
 
   const handleApproveRefund = async (refundId) => {
-    if (!window.confirm('Are you sure you want to approve and execute this refund? Completed refunds cannot be automatically undone.')) {
+    if (!window.confirm('This app currently simulates refunds. This will update the internal test record only; no provider will be contacted and no money will move. Continue?')) {
       return;
     }
     setError('');
     try {
       const result = await paymentApi.approveRefund(refundId);
-      setSuccessMsg(`Refund of ₹${result.amount} completed and confirmed with provider.`);
+      setSuccessMsg(`Refund simulation recorded for ₹${result.amount}; no provider was contacted and no money moved.`);
       fetchStats();
       fetchRefundRequests();
       setTimeout(() => setSuccessMsg(''), 4000);
@@ -237,13 +239,19 @@ export default function PaymentManager() {
       </div>
 
       {/* Dashboard KPI Summary Cards */}
+      <div role="alert" className="flex items-start gap-2 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+        <AlertTriangle size={17} className="mt-0.5 shrink-0" />
+        <p>
+          Payment verification and refunds are simulations only. These controls update internal records; they do not contact a payment provider or move money. Recorded success statuses are not provider-confirmed.
+        </p>
+      </div>
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
         <div className="rounded-lg border border-line bg-paper p-4">
-          <p className="text-xs font-semibold uppercase tracking-wider text-muted">Successful Collections</p>
+          <p className="text-xs font-semibold uppercase tracking-wider text-muted">Recorded Successful Amount</p>
           <p className="mt-1 text-2xl font-bold text-emerald-700">
             ₹{Number(stats?.successful?.total || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
           </p>
-          <p className="text-xs text-muted mt-0.5">{stats?.successful?.count || 0} successful orders</p>
+          <p className="text-xs text-muted mt-0.5">{stats?.successful?.count || 0} recorded successes (not provider-verified)</p>
         </div>
 
         <div className="rounded-lg border border-line bg-paper p-4">
@@ -696,7 +704,7 @@ export default function PaymentManager() {
                                   type="button"
                                   onClick={() => handleApproveRefund(ref.id)}
                                   className="btn-primary px-2.5 py-1 text-xs font-semibold"
-                                  title="Approve and execute refund with payment provider"
+                                  title="Record the simulated refund action; no money will move"
                                 >
                                   Approve
                                 </button>

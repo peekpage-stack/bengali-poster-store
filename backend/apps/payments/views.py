@@ -6,6 +6,8 @@ and provider-confirmed refund processing.
 """
 
 from decimal import Decimal
+import logging
+from django.db import transaction
 from django.db.models import Sum, Count, Q
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
@@ -31,6 +33,9 @@ from .services.gateway import (
     PaymentGatewayError,
 )
 from apps.admin_auth.permissions import IsMongoDBAdminAuthenticated
+
+
+logger = logging.getLogger(__name__)
 
 
 class PaymentPagination(PageNumberPagination):
@@ -169,7 +174,13 @@ class PaymentVerifyView(APIView):
         except PaymentTransaction.DoesNotExist:
             return Response({'error': 'Payment transaction not found.'}, status=status.HTTP_404_NOT_FOUND)
 
-        result = verify_gateway_payment(payment, actor_username=request.admin_user['username'])
+        try:
+            result = verify_gateway_payment(payment, actor_username=request.admin_user['username'])
+        except PaymentGatewayError as error:
+            return Response(
+                {'error': error.detail, 'code': error.code},
+                status=error.status_code,
+            )
         try:
             from apps.notifications.models import NotificationType
             from apps.notifications.services import create_admin_notification
@@ -219,36 +230,49 @@ class PaymentInitiateRefundView(APIView):
         amount = serializer.validated_data['amount']
         reason = serializer.validated_data['reason']
 
-        # Create refund request record
-        refund_req = RefundRequest.objects.create(
-            payment=payment,
-            amount=amount,
-            reason=reason,
-            status='PENDING',
-            requested_by=request.admin_user['username'],
-        )
         try:
-            from apps.notifications.models import NotificationType
-            from apps.notifications.services import create_admin_notification
-            create_admin_notification(
-                NotificationType.REFUND_REQUEST,
-                f"Refund requested for Order #{payment.order_id}",
-                f"Refund of ₹{amount} requested. Reason: {reason}",
-                actor=request.admin_user['username'],
-                related_order=payment.order,
-                metadata={'refund_id': refund_req.id, 'amount': str(amount)},
-            )
-        except Exception:
-            pass
-
-        # Execute refund through backend payment verification
-        try:
-            result = execute_gateway_refund(refund_req, actor_username=request.admin_user['username'])
+            with transaction.atomic():
+                refund_req = RefundRequest.objects.create(
+                    payment=payment,
+                    amount=amount,
+                    reason=reason,
+                    status='PENDING',
+                    requested_by=request.admin_user['username'],
+                )
+                try:
+                    from apps.notifications.models import NotificationType
+                    from apps.notifications.services import create_admin_notification
+                    create_admin_notification(
+                        NotificationType.REFUND_REQUEST,
+                        f"Refund requested for Order #{payment.order_id}",
+                        f"Refund of ₹{amount} requested. Reason: {reason}",
+                        actor=request.admin_user['username'],
+                        related_order=payment.order,
+                        metadata={'refund_id': refund_req.id, 'amount': str(amount)},
+                    )
+                except Exception:
+                    pass
+                result = execute_gateway_refund(
+                    refund_req,
+                    actor_username=request.admin_user['username'],
+                )
             return Response(result, status=status.HTTP_200_OK)
         except RefundError as e:
             return Response({'error': e.detail, 'code': e.code}, status=e.status_code)
-        except Exception as e:
-            return Response({'error': f'Refund processing failed: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        except PaymentGatewayError as e:
+            return Response({'error': e.detail, 'code': e.code}, status=e.status_code)
+        except Exception as error:
+            logger.error(
+                'Refund initiation failed.',
+                extra={
+                    'event': 'refund_initiation_failed',
+                    'exception_type': type(error).__name__,
+                },
+            )
+            return Response(
+                {'error': 'Refund processing failed. Please try again or contact support.'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
 
 
 @method_decorator(never_cache, name='dispatch')
@@ -326,8 +350,20 @@ class RefundApproveView(APIView):
             return Response(result, status=status.HTTP_200_OK)
         except RefundError as e:
             return Response({'error': e.detail, 'code': e.code}, status=e.status_code)
-        except Exception as e:
-            return Response({'error': f'Failed to process refund: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        except PaymentGatewayError as e:
+            return Response({'error': e.detail, 'code': e.code}, status=e.status_code)
+        except Exception as error:
+            logger.error(
+                'Refund approval failed.',
+                extra={
+                    'event': 'refund_approval_failed',
+                    'exception_type': type(error).__name__,
+                },
+            )
+            return Response(
+                {'error': 'Refund processing failed. Please try again or contact support.'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
 
 
 @method_decorator(never_cache, name='dispatch')

@@ -13,6 +13,13 @@ const MAX_IMAGE_SIZE = 20 * 1024 * 1024;
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 
 export default function ProductModal({ product, categories = DEFAULT_CATEGORIES, onSave, onClose }) {
+  const hasDynamicCategories = categories.some(
+    (category) => typeof category !== 'string' && category?.id != null,
+  );
+  const dynamicCategories = hasDynamicCategories
+    ? categories.filter((category) => typeof category !== 'string' && category?.id != null)
+    : [];
+  const legacyCategories = categories.length > 0 && !hasDynamicCategories ? categories : DEFAULT_CATEGORIES;
   const [form, setForm] = useState(() => ({
     title: product?.title || '',
     bengaliTitle: product?.bengaliTitle || '',
@@ -20,7 +27,8 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
     descriptionBn: product?.descriptionBn || '',
     sku: product?.sku || '',
     tags: product?.tags || '',
-    category: product?.category || categories[0] || 'Classic Cinema',
+    category: product?.category || DEFAULT_CATEGORIES[0],
+    categoryFk: product?.categoryFk ?? (product ? '' : dynamicCategories[0]?.id ?? ''),
     basePrice: product?.basePrice ?? '',
     mrp: product?.mrp ?? '',
     costPrice: product?.costPrice ?? '',
@@ -143,6 +151,9 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
       const costNum = Number(form.costPrice);
       if (!Number.isFinite(costNum) || costNum <= 0) validationErrors.cost_price = 'Cost price must be greater than zero.';
     }
+    if (hasDynamicCategories && !form.categoryFk) {
+      validationErrors.category_fk = 'Choose a category.';
+    }
 
     if (Object.keys(validationErrors).length) {
       setFieldErrors(validationErrors);
@@ -159,6 +170,7 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
         sku: form.sku.trim(),
         tags: form.tags.trim(),
         category: form.category,
+        categoryFk: form.categoryFk,
         basePrice: form.basePrice,
         mrp: form.mrp === '' ? null : form.mrp,
         costPrice: form.costPrice === '' ? null : form.costPrice,
@@ -331,15 +343,28 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
               <select
                 id="category"
                 className="field"
-                value={form.category}
-                onChange={set('category')}
+                value={hasDynamicCategories ? String(form.categoryFk || '') : form.category}
+                onChange={hasDynamicCategories
+                  ? (event) => {
+                    setForm((current) => ({ ...current, categoryFk: event.target.value }));
+                    setFieldErrors((current) => ({ ...current, category_fk: undefined }));
+                  }
+                  : set('category')}
               >
-                {categories.map((cat) => {
-                  const val = typeof cat === 'string' ? cat : cat.name_en;
-                  return <option key={val} value={val}>{val}</option>;
-                })}
+                {hasDynamicCategories
+                  ? (
+                    <>
+                      <option value="">Select a category</option>
+                      {dynamicCategories.map((category) => (
+                        <option key={category.id} value={String(category.id)}>{category.name_en}</option>
+                      ))}
+                    </>
+                  )
+                  : legacyCategories.map((category) => (
+                    <option key={category} value={category}>{category}</option>
+                  ))}
               </select>
-              {fieldError('category')}
+              {fieldError(hasDynamicCategories ? 'category_fk' : 'category')}
             </div>
 
             {/* Tags */}

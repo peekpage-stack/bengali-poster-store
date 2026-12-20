@@ -18,48 +18,86 @@ export default function Shop() {
   const initialCategory = searchParams.get('category') || 'All';
   const initialCollection = searchParams.get('collection') || 'All';
 
-  const [products, setProducts] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  return (
+    <ShopCatalogue
+      key={searchParams.toString()}
+      initialSearch={initialSearch}
+      initialCategory={initialCategory}
+      initialCollection={initialCollection}
+      setSearchParams={setSearchParams}
+    />
+  );
+}
 
+function ShopCatalogue({ initialSearch, initialCategory, initialCollection, setSearchParams }) {
+  const [products, setProducts] = useState([]);
+  const [request, setRequest] = useState({ key: '', error: '', count: 0, next: null, previous: null });
   const [searchQuery, setSearchQuery] = useState(initialSearch);
+  const [debouncedSearch, setDebouncedSearch] = useState(initialSearch.trim());
   const [selectedCategory, setSelectedCategory] = useState(initialCategory);
   const [selectedCollection, setSelectedCollection] = useState(initialCollection);
   const [selectedSort, setSelectedSort] = useState('featured');
+  const [page, setPage] = useState(1);
+  const [reloadVersion, setReloadVersion] = useState(0);
+  const requestKey = JSON.stringify([page, debouncedSearch, selectedSort, reloadVersion]);
+  const loading = request.key !== requestKey;
+  const error = request.key === requestKey ? request.error : '';
 
-  const fetchProducts = () => {
-    setLoading(true);
-    setError(null);
-    productsApi
-      .getAll()
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(searchQuery.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    let active = true;
+    const ordering = selectedSort === 'price-low'
+      ? 'base_price'
+      : selectedSort === 'price-high'
+        ? '-base_price'
+        : undefined;
+
+    productsApi.getAll({ page, search: debouncedSearch, ordering })
       .then((data) => {
-        setProducts(data.results || []);
-        setLoading(false);
+        if (active) {
+          setProducts(data.results || []);
+          setRequest({
+            key: requestKey,
+            error: '',
+            count: data.count,
+            next: data.next,
+            previous: data.previous,
+          });
+        }
       })
       .catch((err) => {
-        setError(err.message || 'Unable to connect to the backend API. Please verify server status.');
-        setLoading(false);
+        if (active) {
+          setProducts([]);
+          setRequest({
+            key: requestKey,
+            error: err.message || 'Unable to connect to the backend API. Please verify server status.',
+            count: 0,
+            next: null,
+            previous: null,
+          });
+        }
       });
-  };
 
-  useEffect(() => {
-    fetchProducts();
-  }, []);
+    return () => {
+      active = false;
+    };
+  }, [debouncedSearch, page, reloadVersion, requestKey, selectedSort]);
 
-  useEffect(() => {
-    if (searchParams.get('search')) {
-      setSearchQuery(searchParams.get('search'));
-    }
-  }, [searchParams]);
-
-  const categoryOptions = [
+  const categoryOptions = useMemo(() => [
     { label: 'All', value: 'All' },
-    { label: 'Cinema', value: 'Classic Cinema' },
-    { label: 'Literature', value: 'Literature & Poetry' },
-    { label: 'Heritage', value: 'Vintage Kolkata' },
-    { label: 'Theatre', value: 'Theatre & Culture' },
-    { label: 'Modern Art', value: 'Modern Bangla' },
-  ];
+    ...Array.from(new Map(
+      products
+        .filter((product) => product.category)
+        .map((product) => [product.category, {
+          label: product.categoryDisplay || product.category,
+          value: product.category,
+        }])
+    ).values()),
+  ], [products]);
 
   // Derive collection options from active products.
   const collectionsList = useMemo(() => {
@@ -84,36 +122,48 @@ export default function Shop() {
 
     if (selectedCategory !== 'All') {
       const target = selectedCategory.toLowerCase();
-      result = result.filter(
-        (p) =>
-          p.category?.toLowerCase() === target ||
-          p.category?.toLowerCase().includes(target) ||
-          p.categoryDisplay?.toLowerCase().includes(target)
-      );
+      result = result.filter((p) => p.category?.toLowerCase() === target);
     }
 
     if (selectedCollection !== 'All') {
-      result = result.filter((p) => p.collection === selectedCollection);
-    }
-
-    if (selectedSort === 'price-low') {
-      result.sort((a, b) => a.price - b.price);
-    } else if (selectedSort === 'price-high') {
-      result.sort((a, b) => b.price - a.price);
-    } else if (selectedSort === 'rating') {
-      result.sort((a, b) => (b.rating || 0) - (a.rating || 0));
+      result = result.filter((p) => p.category === selectedCollection);
     }
 
     return result;
-  }, [products, searchQuery, selectedCategory, selectedCollection, selectedSort]);
+  }, [products, searchQuery, selectedCategory, selectedCollection]);
 
   const resetFilters = () => {
     setSearchQuery('');
+    setDebouncedSearch('');
     setSelectedCategory('All');
     setSelectedCollection('All');
     setSelectedSort('featured');
+    setPage(1);
     setSearchParams({});
   };
+  const paginationControls = (request.previous || request.next) && (
+    <nav className="mt-8 flex items-center justify-between" aria-label="Product pages">
+      <button
+        type="button"
+        disabled={!request.previous || loading}
+        onClick={() => setPage((current) => Math.max(1, current - 1))}
+        className="rounded-xl border border-surface-container px-4 py-2 text-xs font-label font-semibold text-on-surface disabled:opacity-40"
+      >
+        Previous
+      </button>
+      <span className="text-xs font-label text-on-surface-variant" aria-live="polite">
+        Page {page}
+      </span>
+      <button
+        type="button"
+        disabled={!request.next || loading}
+        onClick={() => setPage((current) => current + 1)}
+        className="rounded-xl border border-surface-container px-4 py-2 text-xs font-label font-semibold text-on-surface disabled:opacity-40"
+      >
+        Next
+      </button>
+    </nav>
+  );
 
   return (
     <div className="min-h-screen pb-16 sm:pb-20 bg-surface w-full max-w-full overflow-x-hidden">
@@ -139,7 +189,7 @@ export default function Shop() {
               Permanent Vault
             </span>
             <span className="font-headline text-xl sm:text-2xl font-semibold text-primary">
-              {filteredProducts.length} Artworks
+              {request.count} Artworks
             </span>
           </div>
         </div>
@@ -154,13 +204,16 @@ export default function Shop() {
               <input
                 type="text"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
                 placeholder="Search Ray, Charulata, Tramway..."
+                aria-label="Search poster titles"
                 className="w-full bg-surface-container-low text-on-surface text-xs font-label pl-10 pr-9 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary focus:bg-surface placeholder:text-outline transition-all"
               />
               {searchQuery && (
                 <button
-                  onClick={() => setSearchQuery('')}
+                  type="button"
+                  onClick={() => { setSearchQuery(''); setPage(1); }}
+                  aria-label="Clear search"
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-on-surface-variant hover:text-on-surface"
                 >
                   <X className="w-4 h-4" />
@@ -173,7 +226,7 @@ export default function Shop() {
               {categoryOptions.map((cat) => (
                 <button
                   key={cat.label}
-                  onClick={() => setSelectedCategory(cat.value)}
+                  onClick={() => { setSelectedCategory(cat.value); setPage(1); }}
                   className={`px-3 py-1.5 rounded-full text-xs font-label whitespace-nowrap transition-all ${
                     selectedCategory === cat.value
                       ? 'bg-primary text-on-primary font-semibold shadow-xs'
@@ -191,7 +244,8 @@ export default function Shop() {
               <div className="relative flex-1 sm:flex-initial">
                 <select
                   value={selectedCollection}
-                  onChange={(e) => setSelectedCollection(e.target.value)}
+                  onChange={(e) => { setSelectedCollection(e.target.value); setPage(1); }}
+                  aria-label="Filter by collection"
                   className="w-full sm:w-auto appearance-none bg-surface-container-low text-on-surface text-xs font-label pl-3 pr-8 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary cursor-pointer truncate"
                 >
                   <option value="All">All Collections</option>
@@ -208,13 +262,13 @@ export default function Shop() {
               <div className="relative flex-1 sm:flex-initial">
                 <select
                   value={selectedSort}
-                  onChange={(e) => setSelectedSort(e.target.value)}
+                  onChange={(e) => { setSelectedSort(e.target.value); setPage(1); }}
+                  aria-label="Sort products"
                   className="w-full sm:w-auto appearance-none bg-surface-container-low text-on-surface text-xs font-label pl-3 pr-8 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary cursor-pointer truncate"
                 >
                   <option value="featured">Curatorial Choice</option>
                   <option value="price-low">Price: Low to High</option>
                   <option value="price-high">Price: High to Low</option>
-                  <option value="rating">Patron Rating</option>
                 </select>
                 <ArrowUpDown className="w-3.5 h-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-on-surface-variant pointer-events-none" />
               </div>
@@ -240,7 +294,7 @@ export default function Shop() {
               {error}
             </p>
             <button
-              onClick={fetchProducts}
+              onClick={() => setReloadVersion((version) => version + 1)}
               className="px-6 py-2.5 rounded-xl bg-primary text-on-primary font-label text-xs font-semibold hover:bg-primary-hover transition-colors"
             >
               Retry Connection
@@ -248,10 +302,12 @@ export default function Shop() {
           </div>
         ) : filteredProducts.length > 0 ? (
           /* Artwork Grid */
-          <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-4">
-            {filteredProducts.map((product) => (
-              <ProductCard key={product.id} product={product} />
-            ))}
+          <div>
+            <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-4">
+              {filteredProducts.map((product) => (
+                <ProductCard key={product.id} product={product} />
+              ))}
+            </div>
           </div>
         ) : (
           /* Empty State */
@@ -270,6 +326,7 @@ export default function Shop() {
                 Reset All Filters
               </button>
             )}
+            {!loading && !error && paginationControls}
           </div>
         )}
 

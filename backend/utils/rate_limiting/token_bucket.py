@@ -1,7 +1,7 @@
 """
-Distributed Token Bucket Rate Limiter with Lua Scripting and Memory/DB Fallback
+Token Bucket Rate Limiter with Redis Lua and Django Cache Fallback
 --------------------------------------------------------------------------------
-Provides atomic, race-condition-free rate limiting using the Token Bucket algorithm.
+Provides Redis-atomic rate limiting and a best-effort Django cache fallback.
 
 Key properties of each bucket:
 - capacity: Maximum burst token capacity.
@@ -12,7 +12,7 @@ Key properties of each bucket:
 
 Features:
 - Native Redis Lua script execution when redis client is available.
-- Resilient atomic fallback when running on Django Cache (DatabaseCache/LocMemCache).
+- Non-atomic Django cache fallback for environments without a shared Redis backend.
 - Calculates exact retry-after seconds on rejection.
 - Zero-drift floating-point token replenishment.
 """
@@ -82,6 +82,10 @@ return {allowed, tostring(tokens), tostring(retry_after)}
 """
 
 
+class RateLimitUnavailable(Exception):
+    """Raised when an endpoint's configured fail-closed limiter cannot use its cache."""
+
+
 class TokenBucket:
     """
     Token Bucket evaluator with atomic operations.
@@ -92,7 +96,8 @@ class TokenBucket:
         capacity: float,
         refill_rate: float,
         cost: float = 1.0,
-        ttl_seconds: Optional[int] = None
+        ttl_seconds: Optional[int] = None,
+        fail_open: bool = True,
     ):
         """
         :param capacity: Maximum number of tokens the bucket can hold.
@@ -103,6 +108,7 @@ class TokenBucket:
         self.capacity = float(capacity)
         self.refill_rate = float(refill_rate)
         self.cost = float(cost)
+        self.fail_open = fail_open
         # Default TTL is time to fill bucket from 0 to full + safety margin
         if ttl_seconds is not None:
             self.ttl_seconds = int(ttl_seconds)
@@ -166,7 +172,7 @@ class TokenBucket:
 
     def _fallback_consume(self, key: str, cost: float, now: float) -> Tuple[bool, float, int]:
         """
-        Atomic token bucket emulation using Django cache.
+        Best-effort token bucket update using Django cache; get/set is not atomic.
         Stores state: {'tokens': float, 'last_refilled': float}.
         """
         cache_key = f"tb:{key}"
@@ -197,7 +203,8 @@ class TokenBucket:
                 return False, round(tokens, 2), retry_after
         except Exception as exc:
             logger.error(f"Fallback TokenBucket cache failure on {key}: {exc}")
-            # Fail-open with safe degraded mode so cache/redis outages don't take down the entire store
+            if not self.fail_open:
+                raise RateLimitUnavailable from exc
             return True, self.capacity, 0
 
     def get_status(self, key: str) -> dict:

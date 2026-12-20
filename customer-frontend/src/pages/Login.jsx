@@ -85,7 +85,7 @@ export default function Login() {
 
     setIdentifier(cleanedIdentifier);
     setIsSubmitting(true);
-    const result = await login({ email: cleanedIdentifier, password });
+    const result = await login({ email: cleanedIdentifier, password, captcha: captchaToken });
     setIsSubmitting(false);
     if (result.success) {
       navigate(redirectTarget, { replace: true });

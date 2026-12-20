@@ -1,7 +1,7 @@
 from io import BytesIO
 
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from PIL import Image
 
 from unittest.mock import Mock, patch
@@ -17,7 +17,7 @@ from apps.products.views import (
 )
 
 
-class PosterActionApiTests(SimpleTestCase):
+class PosterActionApiTests(TestCase):
     def setUp(self):
         self.factory = APIRequestFactory()
         self.admin_user = {'username': 'test-admin', 'role': 'admin'}
@@ -90,7 +90,8 @@ class PosterActionApiTests(SimpleTestCase):
 
     def test_archive_and_activate_views(self):
         fake_poster = Mock(id=1, title='Pather Panchali', is_archived=False, is_active=True)
-        with patch('apps.products.views.Poster.objects.get', return_value=fake_poster):
+        with patch('apps.products.views.Poster.objects.select_for_update') as select_for_update:
+            select_for_update.return_value.get.return_value = fake_poster
             with patch('apps.products.views._write_audit'):
                 # Archive
                 request = self.factory.post('/api/products/manage/1/archive/')

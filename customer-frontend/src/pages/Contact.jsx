@@ -1,20 +1,6 @@
-import React, { useState } from 'react';
-import { Mail, Phone, MapPin, Clock, Send, Sparkles, CheckCircle2 } from 'lucide-react';
+import { AlertCircle, Mail, Phone, MapPin, Clock, Sparkles } from 'lucide-react';
 
 export default function Contact() {
-  const [submitted, setSubmitted] = useState(false);
-  const [formData, setFormData] = useState({
-    name: '',
-    email: '',
-    topic: 'Curatorial Advisory',
-    message: '',
-  });
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    setSubmitted(true);
-  };
-
   return (
     <div className="min-h-screen pb-16 sm:pb-20 bg-surface w-full max-w-full overflow-x-hidden">
       <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 w-full">
@@ -38,95 +24,18 @@ export default function Contact() {
           
           {/* Left Column: Form */}
           <div className="lg:col-span-7 p-5 sm:p-8 rounded-3xl bg-surface-container-low border border-surface-container shadow-subtle w-full max-w-full">
-            {submitted ? (
-              <div className="py-10 sm:py-12 text-center space-y-4">
-                <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-secondary-container text-primary flex items-center justify-center mx-auto">
-                  <CheckCircle2 className="w-7 h-7 sm:w-8 sm:h-8" />
-                </div>
-                <h3 className="font-headline text-xl sm:text-2xl text-on-surface font-medium">
-                  Inquiry Transmitted to Curator
-                </h3>
-                <p className="text-xs font-body text-on-surface-variant max-w-sm mx-auto leading-relaxed">
-                  Thank you, <strong>{formData.name}</strong>. An atelier curator will review your docket and reply to <strong>{formData.email}</strong> within 24 hours.
+            <div className="flex items-start gap-3 rounded-2xl border border-outline-variant/50 bg-surface p-5 sm:p-6" role="status">
+              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
+              <div className="space-y-2">
+                <h3 className="font-headline text-lg font-medium text-on-surface">Online inquiries are unavailable</h3>
+                <p className="text-xs leading-relaxed text-on-surface-variant">
+                  The inquiry service does not currently store or forward messages. We have disabled the form rather than report a submission that was not delivered.
                 </p>
-                <button
-                  onClick={() => setSubmitted(false)}
-                  className="px-6 py-2 rounded-xl bg-primary text-on-primary font-label text-xs font-semibold"
-                >
-                  Send Another Inquiry
-                </button>
+                <a href="mailto:curator@peekpage.com" className="inline-block text-xs font-semibold text-primary underline">
+                  Email the studio
+                </a>
               </div>
-            ) : (
-              <form onSubmit={handleSubmit} className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
-                  <div>
-                    <label className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">
-                      Patron Name
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={formData.name}
-                      onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                      placeholder="e.g. Anirban Mukherjee"
-                      className="w-full bg-surface text-on-surface text-xs font-body px-3.5 py-2.5 sm:py-3 rounded-xl border border-surface-container outline-none focus:border-primary"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">
-                      Email Address
-                    </label>
-                    <input
-                      type="email"
-                      required
-                      value={formData.email}
-                      onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                      placeholder="patron@gmail.com"
-                      className="w-full bg-surface text-on-surface text-xs font-body px-3.5 py-2.5 sm:py-3 rounded-xl border border-surface-container outline-none focus:border-primary"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">
-                    Nature of Inquiry
-                  </label>
-                  <select
-                    value={formData.topic}
-                    onChange={(e) => setFormData({ ...formData, topic: e.target.value })}
-                    className="w-full bg-surface text-on-surface text-xs font-label px-3.5 py-2.5 sm:py-3 rounded-xl border border-surface-container outline-none focus:border-primary"
-                  >
-                    <option value="Curatorial Advisory">Curatorial Advisory & Frame Recommendations</option>
-                    <option value="Bespoke Sizing">Custom Architectural Sizing (Oversized Plates)</option>
-                    <option value="Institutional Orders">Interior Designer & Corporate Projects</option>
-                    <option value="Order & Transit">Archival Order & Transit Docket Assistance</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">
-                    Inquiry Details & Wall Specifications
-                  </label>
-                  <textarea
-                    rows={4}
-                    required
-                    value={formData.message}
-                    onChange={(e) => setFormData({ ...formData, message: e.target.value })}
-                    placeholder="Tell us about your room lighting, preferred dimensions, or questions about particular artworks..."
-                    className="w-full bg-surface text-on-surface text-xs font-body p-3.5 rounded-xl border border-surface-container outline-none focus:border-primary"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  className="w-full py-3.5 rounded-xl bg-primary hover:bg-primary-hover text-on-primary font-label text-xs sm:text-sm font-semibold tracking-wider flex items-center justify-center gap-2 shadow-subtle transition-all active:scale-[0.98]"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>Transmit Inquiry to Kolkata Atelier</span>
-                </button>
-              </form>
-            )}
+            </div>
           </div>
 
           {/* Right Column: Atelier Address & Hours */}
@@ -152,7 +61,7 @@ export default function Contact() {
                   <Phone className="w-4 h-4 text-primary mt-0.5 flex-shrink-0" />
                   <div>
                     <span className="block font-bold text-on-surface">Concierge Hotline</span>
-                    <p>+91 (033) 2466-8910 • Mon - Sat, 10 AM - 7 PM</p>
+                    <a href="tel:+9103324668910">+91 (033) 2466-8910 • Mon - Sat, 10 AM - 7 PM</a>
                   </div>
                 </div>
 
@@ -160,7 +69,7 @@ export default function Contact() {
                   <Mail className="w-4 h-4 text-primary mt-0.5 flex-shrink-0" />
                   <div>
                     <span className="block font-bold text-on-surface">Curatorial Desk</span>
-                    <p>curator@peekpage.com</p>
+                    <a href="mailto:curator@peekpage.com">curator@peekpage.com</a>
                   </div>
                 </div>
 

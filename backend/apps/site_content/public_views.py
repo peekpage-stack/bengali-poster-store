@@ -59,8 +59,9 @@ class PublicContactFormView(APIView):
             return Response({'error': 'Please enter a valid email address.'}, status=status.HTTP_400_BAD_REQUEST)
 
         return Response({
-            'message': 'Thank you for reaching out. We have received your inquiry.'
-        }, status=status.HTTP_200_OK)
+            'error': 'Contact submissions are unavailable because no delivery or persistence service is configured.',
+            'code': 'contact_unavailable',
+        }, status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
 
 class PublicSiteContentView(generics.ListAPIView):

@@ -46,7 +46,7 @@ export default function ForgotPassword() {
     setEmail(normalizedEmail);
     setIsSubmitting(true);
     try {
-      await authApi.requestPasswordReset(normalizedEmail);
+      await authApi.requestPasswordReset({ email: normalizedEmail, captcha: captchaToken });
       setSent(true);
     } catch (requestError) {
       setCaptchaReset((value) => value + 1);

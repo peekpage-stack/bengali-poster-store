@@ -24,8 +24,8 @@ export function AdminAuthProvider({ children }) {
           username: result.username,
           name: result.full_name || result.username,
           role: result.role_name || 'Administrator',
-          admin_role: result.admin_role || 'super_admin',
-          permissions: result.permissions || [],
+          admin_role: result.admin_role || null,
+          permissions: Array.isArray(result.permissions) ? result.permissions : [],
           email: result.email || '',
         };
         setAdmin(verifiedUser);
@@ -47,8 +47,8 @@ export function AdminAuthProvider({ children }) {
       username: result.admin.username,
       name: result.admin.full_name || result.admin.username,
       role: result.admin.role_name || 'Administrator',
-      admin_role: result.admin.admin_role || 'super_admin',
-      permissions: result.admin.permissions || [],
+      admin_role: result.admin.admin_role || null,
+      permissions: Array.isArray(result.admin.permissions) ? result.admin.permissions : [],
       email: result.admin.email || '',
     };
 

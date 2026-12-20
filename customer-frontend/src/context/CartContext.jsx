@@ -14,7 +14,6 @@ import {
 } from '../utils/customerStorage';
 
 const CartContext = createContext(null);
-const PROMO_CODES = new Set(['PEEL10', 'BENGAL10']);
 
 const getIdentity = (user, isAuthenticated) => {
   if (!isAuthenticated) return 'guest';
@@ -81,7 +80,7 @@ const mergeCartItems = (savedItems, guestItems) => {
 
 const normalizeCoupon = (value) => {
   const code = typeof value === 'string' ? value.trim().toUpperCase() : '';
-  return PROMO_CODES.has(code) ? code : '';
+  return code.length <= 32 ? code : '';
 };
 
 export const CartProvider = ({ children }) => {
@@ -189,11 +188,12 @@ export const CartProvider = ({ children }) => {
   const calculateUnitPrice = (basePrice = 0) => Number(basePrice) || 0;
 
   const addToCart = (product, options = {}) => {
-    if (!cartReady || !product) return;
+    const stock = Number(product?.stock);
+    if (!cartReady || !product || !Number.isFinite(stock) || stock < 1) return false;
     const selectedSize = options.size || { id: 'A4', name: 'A4', dimensions: '21 × 29.7 cm (8.3 × 11.7 in)' };
     const selectedFrame = options.frame || { id: 'unframed', name: 'Unframed Print', price: 0 };
     const selectedMat = options.mat || { id: 'none', name: 'Full Bleed', price: 0 };
-    const qty = Math.max(1, Number(options.quantity) || 1);
+    const qty = Math.min(Number(product.stock), Math.max(1, Number(options.quantity) || 1));
     const newItem = {
       cartItemId: `${product.id}-${selectedSize.id}-${selectedFrame.id}-${selectedMat.id}`,
       id: product.id,
@@ -217,11 +217,12 @@ export const CartProvider = ({ children }) => {
       if (index < 0) return [newItem, ...safeItems];
       return safeItems.map((item, itemIndex) => (
         itemIndex === index
-          ? { ...item, quantity: (Number(item.quantity) || 0) + qty }
+          ? { ...item, quantity: Math.min(stock, (Number(item.quantity) || 0) + qty) }
           : item
       ));
     });
     setIsCartOpen(true);
+    return true;
   };
 
   const removeFromCart = (cartItemId) => {
@@ -240,7 +241,14 @@ export const CartProvider = ({ children }) => {
     setItems((previous) => (
       Array.isArray(previous)
         ? previous.map((item) => (
-          item.cartItemId === cartItemId ? { ...item, quantity: newQuantity } : item
+          item.cartItemId === cartItemId
+            ? {
+              ...item,
+              quantity: Number.isFinite(Number(item.stock)) && Number(item.stock) > 0
+                ? Math.min(Number(item.stock), newQuantity)
+                : newQuantity,
+            }
+            : item
         ))
         : []
     ));
@@ -281,10 +289,10 @@ export const CartProvider = ({ children }) => {
     if (clean) {
       setCoupon(clean);
       setCouponError('');
-      setCouponSuccess('10% Archival Discount Applied!');
+      setCouponSuccess('Coupon eligibility and discount are confirmed at checkout.');
       return true;
     }
-    setCouponError('Invalid promo code. Try BENGAL10');
+    setCouponError('Enter a coupon code of 32 characters or fewer.');
     setCouponSuccess('');
     return false;
   };
@@ -310,13 +318,12 @@ export const CartProvider = ({ children }) => {
     writeStoredValue(storage, key, '');
   };
 
-  const couponDiscountPercent = coupon ? 10 : 0;
   const itemsCount = dynamicItems.reduce((sum, item) => sum + (Number(item?.quantity) || 0), 0);
   const subtotal = dynamicItems.reduce(
     (sum, item) => sum + (Number(item?.unitPrice) || 0) * (Number(item?.quantity) || 0),
     0
   );
-  const discount = Math.round((subtotal * couponDiscountPercent) / 100);
+  const discount = 0;
   const shipping = subtotal >= 299 || dynamicItems.length === 0 ? 0 : 49;
   const total = Math.max(0, subtotal - discount + shipping);
 
@@ -334,7 +341,6 @@ export const CartProvider = ({ children }) => {
         clearCart,
         removeOrderedItems,
         coupon: cartReady ? coupon : '',
-        couponDiscountPercent: cartReady ? couponDiscountPercent : 0,
         couponError: cartReady ? couponError : '',
         couponSuccess: cartReady ? couponSuccess : '',
         applyCoupon,

@@ -17,12 +17,14 @@ export default function ProductCard({ product }) {
   const handleQuickAdd = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    addToCart(product, {
+    const added = addToCart(product, {
       size: { id: 'A4', name: 'A4', dimensions: '21 × 29.7 cm (8.3 × 11.7 in)' },
       quantity: 1,
     });
-    setAddedNotice(true);
-    setTimeout(() => setAddedNotice(false), 2000);
+    if (added) {
+      setAddedNotice(true);
+      setTimeout(() => setAddedNotice(false), 2000);
+    }
   };
 
   const handleWishlistClick = (e) => {
@@ -115,8 +117,9 @@ export default function ProductCard({ product }) {
 
             <button
               onClick={handleQuickAdd}
+              disabled={Number(product.stock) < 1}
               aria-label={addedNotice ? `Added ${product.title} to cart` : `Add ${product.title} in A4 size to cart`}
-              className={`flex h-10 min-w-10 items-center justify-center gap-1.5 rounded-lg px-2 font-label text-xs font-semibold tracking-wider shadow-sm transition-all sm:h-auto sm:px-3.5 sm:py-2 ${
+              className={`flex h-10 min-w-10 items-center justify-center gap-1.5 rounded-lg px-2 font-label text-xs font-semibold tracking-wider shadow-sm transition-all disabled:cursor-not-allowed disabled:opacity-50 sm:h-auto sm:px-3.5 sm:py-2 ${
                 addedNotice
                   ? 'bg-secondary text-white'
                   : 'bg-primary hover:bg-primary-hover text-on-primary active:scale-95'
@@ -130,7 +133,7 @@ export default function ProductCard({ product }) {
               ) : (
                 <>
                   <ShoppingBag className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Add A4</span>
+                  <span className="hidden sm:inline">{Number(product.stock) > 0 ? 'Add A4' : 'Out of stock'}</span>
                 </>
               )}
             </button>

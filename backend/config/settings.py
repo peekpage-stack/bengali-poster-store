@@ -347,6 +347,7 @@ CUSTOMER_FRONTEND_URL = frontend_origin(
     'CUSTOMER_FRONTEND_URL',
     'http://localhost:5173',
 )
+RECAPTCHA_SECRET_KEY = os.getenv('RECAPTCHA_SECRET_KEY', '').strip()
 ADMIN_FRONTEND_URL = frontend_origin(
     'ADMIN_FRONTEND_URL',
     'http://localhost:5174',

@@ -1,4 +1,3 @@
-import React from 'react';
 import { Link } from 'react-router-dom';
 import { Heart, Trash2, ShoppingBag, ArrowRight } from 'lucide-react';
 import { useWishlist } from '../context/WishlistContext';
@@ -9,13 +8,13 @@ export default function Wishlist() {
   const { addToCart } = useCart();
 
   const handleMoveToBag = (product) => {
-    addToCart(product, {
-      size: { id: 'A2', name: 'A2 Standard', dimensions: '18 × 24 in', priceMultiplier: 1.0 },
+    const added = addToCart(product, {
+      size: { id: 'A4', name: 'A4', dimensions: '21 × 29.7 cm (8.3 × 11.7 in)' },
       frame: { id: 'unframed', name: 'Unframed / Archival Tube', price: 0 },
       mat: { id: 'none', name: 'Flush Edge', price: 0 },
       quantity: 1,
     });
-    removeFromWishlist(product.id);
+    if (added) removeFromWishlist(product.id);
   };
 
   return (
@@ -76,6 +75,7 @@ export default function Wishlist() {
                     />
                     <button
                       onClick={(e) => { e.preventDefault(); e.stopPropagation(); removeFromWishlist(product.id); }}
+                      aria-label={`Remove ${product.title} from wishlist`}
                       className="absolute top-2.5 right-2.5 p-2 rounded-full bg-black/60 hover:bg-black text-white transition-colors"
                       title="Remove from Folio"
                     >
@@ -106,10 +106,11 @@ export default function Wishlist() {
                     </span>
                     <button
                       onClick={() => handleMoveToBag(product)}
+                      disabled={Number(product.stock) < 1}
                       className="py-1.5 sm:py-2 px-3 sm:px-3.5 rounded-lg bg-primary hover:bg-primary-hover text-on-primary font-label text-xs font-semibold flex items-center gap-1.5 transition-colors"
                     >
                       <ShoppingBag className="w-3.5 h-3.5" />
-                      <span>Move to Bag</span>
+                      <span>{Number(product.stock) > 0 ? 'Move to Bag' : 'Out of stock'}</span>
                     </button>
                   </div>
                 </div>

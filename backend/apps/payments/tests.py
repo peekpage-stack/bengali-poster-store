@@ -18,6 +18,7 @@ from apps.payments.services.gateway import (
     execute_gateway_refund,
     reject_gateway_refund,
     RefundError,
+    PaymentGatewayError,
 )
 from apps.payments.views import (
     PaymentDashboardStatsView,
@@ -48,12 +49,7 @@ class PaymentManagementTests(SimpleTestCase):
         self.addCleanup(self.atomic_enter_patcher.stop)
         self.addCleanup(self.atomic_exit_patcher.stop)
 
-    @patch('apps.admin_auth.mongo.get_admin_logs_collection')
-    def test_verify_gateway_payment(self, mock_get_logs):
-        """Backend verification confirms payment and synchronizes order status."""
-        mock_logs_col = Mock()
-        mock_get_logs.return_value = mock_logs_col
-
+    def test_payment_verification_is_unavailable_without_a_provider(self):
         fake_order = Mock(id=10, payment_status='PENDING', save=Mock())
         fake_payment = Mock(
             id=101,
@@ -67,28 +63,17 @@ class PaymentManagementTests(SimpleTestCase):
             save=Mock(),
         )
 
-        result = verify_gateway_payment(fake_payment, actor_username='finance-director')
+        with self.assertRaises(PaymentGatewayError) as error:
+            verify_gateway_payment(fake_payment, actor_username='finance-director')
 
-        self.assertTrue(result['verified'])
-        self.assertEqual(result['payment_id'], 101)
-        self.assertEqual(result['status'], 'SUCCESS')
+        self.assertEqual(error.exception.code, 'provider_unavailable')
+        self.assertEqual(error.exception.status_code, 503)
+        fake_payment.save.assert_not_called()
+        fake_order.save.assert_not_called()
 
-        fake_payment.save.assert_called_once()
-        self.assertEqual(fake_order.payment_status, 'PAID')
-        fake_order.save.assert_called_once()
-
-        mock_logs_col.insert_one.assert_called_once()
-        log_entry = mock_logs_col.insert_one.call_args[0][0]
-        self.assertEqual(log_entry['action'], 'PAYMENT_TRANSACTION_VERIFIED')
-
-    @patch('apps.admin_auth.mongo.get_admin_logs_collection')
-    @patch('apps.notifications.models.Notification.objects.create')
     @patch('apps.payments.models.PaymentTransaction.objects.select_for_update')
-    def test_full_refund_execution(self, mock_select, mock_notif, mock_get_logs):
-        """Full refund completes, sets status to REFUNDED, updates order, and never creates undo."""
-        mock_logs_col = Mock()
-        mock_get_logs.return_value = mock_logs_col
-
+    @patch('apps.payments.models.RefundRequest.objects.select_for_update')
+    def test_full_refund_stays_pending_without_a_provider(self, mock_refund_select, mock_payment_select):
         fake_order = Mock(id=20, payment_status='PAID', save=Mock())
         fake_payment = Mock(
             id=202,
@@ -100,7 +85,7 @@ class PaymentManagementTests(SimpleTestCase):
             order=fake_order,
             save=Mock(),
         )
-        mock_select.return_value.get.return_value = fake_payment
+        mock_payment_select.return_value.get.return_value = fake_payment
 
         fake_refund_req = Mock(
             id=505,
@@ -113,31 +98,23 @@ class PaymentManagementTests(SimpleTestCase):
             approved_by='',
             save=Mock(),
         )
+        mock_refund_select.return_value.get.return_value = fake_refund_req
 
-        result = execute_gateway_refund(fake_refund_req, actor_username='finance-director')
+        with self.assertRaises(PaymentGatewayError) as error:
+            execute_gateway_refund(fake_refund_req, actor_username='finance-director')
 
-        self.assertTrue(result['success'])
-        self.assertEqual(result['amount'], 899.00)
-        self.assertEqual(result['payment_status'], 'REFUNDED')
-        self.assertEqual(result['order_payment_status'], 'REFUNDED')
+        self.assertEqual(error.exception.code, 'provider_unavailable')
+        self.assertEqual(fake_refund_req.status, 'PENDING')
+        self.assertEqual(fake_refund_req.refund_transaction_id, '')
+        self.assertEqual(fake_payment.refunded_amount, Decimal('0.00'))
+        self.assertEqual(fake_payment.status, 'SUCCESS')
+        fake_payment.save.assert_not_called()
+        fake_order.save.assert_not_called()
+        fake_refund_req.save.assert_not_called()
 
-        self.assertEqual(fake_payment.refunded_amount, Decimal('899.00'))
-        self.assertEqual(fake_payment.status, 'REFUNDED')
-        self.assertEqual(fake_order.payment_status, 'REFUNDED')
-        self.assertEqual(fake_refund_req.status, 'COMPLETED')
-        self.assertTrue(fake_refund_req.refund_transaction_id.startswith('REF-CREDIT_CARD-'))
-
-        # Verifies MongoDB audit log marked with no_undo_allowed
-        mock_logs_col.insert_one.assert_called_once()
-        audit_entry = mock_logs_col.insert_one.call_args[0][0]
-        self.assertEqual(audit_entry['action'], 'PAYMENT_REFUND_COMPLETED')
-        self.assertTrue(audit_entry['no_undo_allowed'])
-
-    @patch('apps.admin_auth.mongo.get_admin_logs_collection')
-    @patch('apps.notifications.models.Notification.objects.create')
     @patch('apps.payments.models.PaymentTransaction.objects.select_for_update')
-    def test_partial_refund_execution(self, mock_select, mock_notif, mock_get_logs):
-        """Partial refund updates refunded balance and sets status to PARTIALLY_REFUNDED."""
+    @patch('apps.payments.models.RefundRequest.objects.select_for_update')
+    def test_partial_refund_stays_pending_without_a_provider(self, mock_refund_select, mock_payment_select):
         fake_order = Mock(id=30, payment_status='PAID', save=Mock())
         fake_payment = Mock(
             id=303,
@@ -149,7 +126,7 @@ class PaymentManagementTests(SimpleTestCase):
             order=fake_order,
             save=Mock(),
         )
-        mock_select.return_value.get.return_value = fake_payment
+        mock_payment_select.return_value.get.return_value = fake_payment
 
         fake_refund_req = Mock(
             id=606,
@@ -162,18 +139,18 @@ class PaymentManagementTests(SimpleTestCase):
             approved_by='',
             save=Mock(),
         )
+        mock_refund_select.return_value.get.return_value = fake_refund_req
 
-        result = execute_gateway_refund(fake_refund_req, actor_username='finance-director')
+        with self.assertRaises(PaymentGatewayError):
+            execute_gateway_refund(fake_refund_req, actor_username='finance-director')
 
-        self.assertTrue(result['success'])
-        self.assertEqual(result['amount'], 500.00)
-        self.assertEqual(result['payment_status'], 'PARTIALLY_REFUNDED')
-        self.assertEqual(result['order_payment_status'], 'PARTIALLY_REFUNDED')
-        self.assertEqual(fake_payment.refunded_amount, Decimal('500.00'))
+        self.assertEqual(fake_payment.refunded_amount, Decimal('0.00'))
+        self.assertEqual(fake_payment.status, 'SUCCESS')
+        self.assertEqual(fake_refund_req.status, 'PENDING')
 
     @patch('apps.payments.models.PaymentTransaction.objects.select_for_update')
-    def test_refund_exceeding_balance_raises_error(self, mock_select):
-        """Attempting to refund more than remaining refundable balance is blocked."""
+    @patch('apps.payments.models.RefundRequest.objects.select_for_update')
+    def test_refund_exceeding_balance_raises_error(self, mock_refund_select, mock_payment_select):
         fake_payment = Mock(
             id=404,
             payment_method='UPI',
@@ -182,7 +159,7 @@ class PaymentManagementTests(SimpleTestCase):
             status='PARTIALLY_REFUNDED',
             order=Mock(),
         )
-        mock_select.return_value.get.return_value = fake_payment
+        mock_payment_select.return_value.get.return_value = fake_payment
 
         # Remaining balance is 300.00; attempting to refund 350.00
         excessive_refund = Mock(
@@ -191,10 +168,85 @@ class PaymentManagementTests(SimpleTestCase):
             amount=Decimal('350.00'),
             status='PENDING',
         )
+        mock_refund_select.return_value.get.return_value = excessive_refund
 
         with self.assertRaises(RefundError) as ctx:
             execute_gateway_refund(excessive_refund, actor_username='admin')
         self.assertEqual(ctx.exception.code, 'amount_exceeds_balance')
+
+    def test_refund_approval_hides_internal_exception_details(self):
+        request = self.factory.post('/api/admin-portal/refunds/1/approve/', {}, format='json')
+        request.admin_user = {'username': 'finance-director'}
+
+        with (
+            patch('apps.payments.views.RefundRequest.objects.select_related') as select_related,
+            patch(
+                'apps.payments.views.execute_gateway_refund',
+                side_effect=RuntimeError('sensitive database detail'),
+            ),
+        ):
+            select_related.return_value.get.return_value = Mock()
+            response = RefundApproveView.as_view()(request, pk=1)
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(
+            response.data['error'],
+            'Refund processing failed. Please try again or contact support.',
+        )
+        self.assertNotIn('sensitive database detail', response.data['error'])
+
+    def test_refund_initiation_hides_internal_exception_details(self):
+        request = self.factory.post(
+            '/api/admin-portal/payments/1/refund/',
+            {'amount': '10.00', 'reason': 'Synthetic test'},
+            format='json',
+        )
+        request.admin_user = {'username': 'finance-director'}
+
+        with (
+            patch('apps.payments.views.PaymentTransaction.objects.select_related') as payment_select,
+            patch('apps.payments.views.RefundCreateSerializer') as serializer_class,
+            patch('apps.payments.views.RefundRequest.objects.create'),
+            patch('apps.notifications.services.create_admin_notification'),
+            patch(
+                'apps.payments.views.execute_gateway_refund',
+                side_effect=RuntimeError('sensitive database detail'),
+            ),
+        ):
+            payment_select.return_value.get.return_value = Mock(id=1, order_id=1, order=Mock())
+            serializer = serializer_class.return_value
+            serializer.is_valid.return_value = True
+            serializer.validated_data = {
+                'amount': Decimal('10.00'),
+                'reason': 'Synthetic test',
+            }
+            response = PaymentInitiateRefundView.as_view()(request, pk=1)
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(
+            response.data['error'],
+            'Refund processing failed. Please try again or contact support.',
+        )
+        self.assertNotIn('sensitive database detail', response.data['error'])
+
+    @patch('apps.payments.models.PaymentTransaction.objects.select_for_update')
+    @patch('apps.payments.models.RefundRequest.objects.select_for_update')
+    def test_completed_refund_cannot_be_processed_twice(self, mock_refund_select, mock_payment_select):
+        refund = Mock(id=909, payment_id=404, amount=Decimal('10.00'), status='COMPLETED')
+        payment = Mock(
+            id=404,
+            amount=Decimal('100.00'),
+            refunded_amount=Decimal('10.00'),
+            status='PARTIALLY_REFUNDED',
+            order=None,
+        )
+        mock_refund_select.return_value.get.return_value = refund
+        mock_payment_select.return_value.get.return_value = payment
+
+        with self.assertRaises(RefundError) as error:
+            execute_gateway_refund(refund)
+
+        self.assertEqual(error.exception.code, 'already_completed')
 
     @patch('apps.admin_auth.mongo.get_admin_logs_collection')
     def test_reject_refund_request(self, mock_get_logs):

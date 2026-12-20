@@ -4,12 +4,9 @@ import {
   ShieldCheck,
   CheckCircle2,
   AlertCircle,
-  Clock,
   Lock,
   ArrowRight,
   RefreshCw,
-  Bell,
-  Mail,
   User,
 } from 'lucide-react';
 import { authApi } from '../services/api';
@@ -18,9 +15,17 @@ export default function GuardianVerification() {
   const [searchParams] = useSearchParams();
   const token = searchParams.get('token') || '';
 
-  const [loading, setLoading] = useState(true);
-  const [tokenInfo, setTokenInfo] = useState(null);
-  const [error, setError] = useState('');
+  const [verification, setVerification] = useState({
+    token: '',
+    loading: false,
+    tokenInfo: null,
+    error: '',
+  });
+  const loading = Boolean(token) && (verification.token !== token || verification.loading);
+  const tokenInfo = verification.token === token ? verification.tokenInfo : null;
+  const error = !token
+    ? 'A valid verification token parameter is required.'
+    : (verification.token === token ? verification.error : '');
 
   const [otpCode, setOtpCode] = useState('');
   const [adulthoodDeclaration, setAdulthoodDeclaration] = useState(false);
@@ -38,27 +43,27 @@ export default function GuardianVerification() {
   const [withdrawSuccess, setWithdrawSuccess] = useState(false);
 
   useEffect(() => {
-    if (!token) {
-      setError('A valid verification token parameter is required.');
-      setLoading(false);
-      return;
-    }
+    if (!token) return undefined;
 
     let active = true;
     authApi.getGuardianTokenInfo(token)
       .then((data) => {
         if (!active) return;
-        setTokenInfo(data);
-        if (!data.valid) {
-          setError(data.message || 'This verification link is no longer valid.');
-        }
+        setVerification({
+          token,
+          loading: false,
+          tokenInfo: data,
+          error: data.valid ? '' : (data.message || 'This verification link is no longer valid.'),
+        });
       })
       .catch((err) => {
         if (!active) return;
-        setError(err.response?.data?.token || err.response?.data?.error || 'Unable to retrieve verification details.');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
+        setVerification({
+          token,
+          loading: false,
+          tokenInfo: null,
+          error: err.response?.data?.token || err.response?.data?.error || 'Unable to retrieve verification details.',
+        });
       });
 
     return () => {

@@ -233,6 +233,7 @@ export default function Register() {
       guardian_email: values.guardianEmail || '',
       guardian_phone: values.guardianPhone || '',
       guardian_relationship: values.guardianRelationship || 'LEGAL_GUARDIAN',
+      captcha: captchaToken,
     });
     setIsSubmitting(false);
     if (result.success) {

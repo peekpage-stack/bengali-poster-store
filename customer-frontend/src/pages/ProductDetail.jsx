@@ -28,9 +28,10 @@ export default function ProductDetail() {
   const { addToCart, calculateUnitPrice } = useCart();
   const { toggleWishlist, isInWishlist } = useWishlist();
 
-  const [product, setProduct] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [productRequest, setProductRequest] = useState({ id: '', product: null, error: '' });
+  const loading = productRequest.id !== id;
+  const product = loading ? null : productRequest.product;
+  const error = loading ? '' : productRequest.error;
   const [relatedProducts, setRelatedProducts] = useState([]);
 
   // Customization state
@@ -42,26 +43,30 @@ export default function ProductDetail() {
   const [copiedNotice, setCopiedNotice] = useState(false);
 
   useEffect(() => {
+    let active = true;
     window.scrollTo(0, 0);
-    setLoading(true);
-    setError(null);
     productsApi
       .getById(id)
       .then((data) => {
+        if (!active) return;
         if (!data) {
-          setError('Artwork not found in the atelier archives.');
-          setProduct(null);
+          setProductRequest({ id, product: null, error: 'Artwork not found in the atelier archives.' });
         } else {
-          setProduct(data);
+          setProductRequest({ id, product: data, error: '' });
         }
-        setLoading(false);
       })
       .catch((err) => {
+        if (!active) return;
         const notFound = err?.response?.status === 404;
-        setError(notFound ? 'Artwork not found in the atelier archives.' : (err.message || 'Unable to consult archival folio.'));
-        setProduct(null);
-        setLoading(false);
+        setProductRequest({
+          id,
+          product: null,
+          error: notFound ? 'Artwork not found in the atelier archives.' : (err.message || 'Unable to consult archival folio.'),
+        });
       });
+    return () => {
+      active = false;
+    };
   }, [id]);
 
   useEffect(() => {
@@ -252,7 +257,8 @@ export default function ProductDetail() {
                     {quantity}
                   </span>
                   <button
-                    onClick={() => setQuantity((q) => q + 1)}
+                    onClick={() => setQuantity((q) => Math.min(Number(product.stock) || 1, q + 1))}
+                    disabled={quantity >= Number(product.stock)}
                     className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg flex items-center justify-center text-on-surface hover:bg-surface transition-colors font-bold text-base sm:text-lg"
                     aria-label="Increase"
                   >
@@ -263,10 +269,11 @@ export default function ProductDetail() {
                 {/* Add to Bag Button */}
                 <button
                   onClick={handleAddToCart}
+                  disabled={Number(product.stock) < 1}
                   className="flex-1 py-3 sm:py-3.5 px-4 sm:px-6 rounded-xl bg-primary hover:bg-primary-hover text-on-primary font-label text-xs sm:text-sm font-semibold tracking-wider flex items-center justify-center gap-1.5 sm:gap-2 shadow-subtle transition-all active:scale-95 whitespace-nowrap min-w-[140px]"
                 >
                   <ShoppingBag className="w-4 h-4 flex-shrink-0" />
-                  <span>Add to Bag • ₹{currentPrice * quantity}</span>
+                  <span>{Number(product.stock) > 0 ? `Add to Bag • ₹${currentPrice * quantity}` : 'Out of stock'}</span>
                 </button>
 
                 {/* Wishlist Button */}
@@ -369,7 +376,7 @@ export default function ProductDetail() {
                   <div>
                     <p>{product.curatorNotes}</p>
                     <p className="mt-2 text-on-surface font-medium">
-                      Archival Catalog SKU: {product.sku}
+                      {product.sku && <>Archival Catalog SKU: {product.sku}</>}
                     </p>
                   </div>
                 )}

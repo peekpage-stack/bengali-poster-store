@@ -74,6 +74,7 @@ class InventoryProductSerializerTests(SimpleTestCase):
             bengali_title='',
             sku='PST-001',
             category='Classic Cinema',
+            category_fk=None,
             stock=20,
             low_stock_threshold=5,
             cost_price='100.00',
@@ -89,6 +90,7 @@ class InventoryProductSerializerTests(SimpleTestCase):
             bengali_title='',
             sku='PST-002',
             category='Classic Cinema',
+            category_fk=None,
             stock=3,
             low_stock_threshold=5,
             cost_price='100.00',
@@ -104,6 +106,7 @@ class InventoryProductSerializerTests(SimpleTestCase):
             bengali_title='',
             sku='PST-003',
             category='Classic Cinema',
+            category_fk=None,
             stock=0,
             low_stock_threshold=5,
             cost_price='100.00',
@@ -117,6 +120,12 @@ class InventoryProductSerializerTests(SimpleTestCase):
         s_in = InventoryProductSerializer(in_stock)
         self.assertEqual(s_in.data['stock_status'], 'IN_STOCK')
         self.assertEqual(s_in.data['stock_value'], 2000.0)
+
+        in_stock.category_fk = Mock(name_en='Phase 6 QA Category')
+        self.assertEqual(
+            InventoryProductSerializer(in_stock).data['category_fk_name'],
+            'Phase 6 QA Category',
+        )
 
         s_low = InventoryProductSerializer(low_stock)
         self.assertEqual(s_low.data['stock_status'], 'LOW_STOCK')

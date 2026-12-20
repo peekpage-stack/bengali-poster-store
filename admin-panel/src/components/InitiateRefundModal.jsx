@@ -52,10 +52,10 @@ export default function InitiateRefundModal({ transaction, onClose, onRefundProc
         setSuccessResult(result);
         if (onRefundProcessed) onRefundProcessed(result);
       } else {
-        setError(result?.error || 'Payment gateway could not confirm refund execution.');
+        setError(result?.error || 'The refund simulation could not be completed.');
       }
     } catch (err) {
-      setError(getApiErrorMessage(err, 'Refund failed to process with provider.'));
+      setError(getApiErrorMessage(err, 'The refund simulation failed.'));
     } finally {
       setProcessing(false);
     }
@@ -68,7 +68,7 @@ export default function InitiateRefundModal({ transaction, onClose, onRefundProc
           <div className="flex items-center gap-2">
             <RefreshCcw className="h-5 w-5 text-terracotta" />
             <div>
-              <h3 className="font-serif text-lg font-bold text-ink">Process Payment Refund</h3>
+              <h3 className="font-serif text-lg font-bold text-ink">Simulate Payment Refund</h3>
               <p className="text-xs text-muted">Txn {transaction.transaction_id} · Order #{transaction.order_id || transaction.order}</p>
             </div>
           </div>
@@ -92,11 +92,11 @@ export default function InitiateRefundModal({ transaction, onClose, onRefundProc
           <div className="mt-4 rounded bg-success/10 p-4 text-sm text-success border border-success/20 space-y-2">
             <div className="flex items-center gap-2 font-semibold">
               <CheckCircle2 size={18} />
-              <span>Refund Processed & Confirmed</span>
+              <span>Refund Simulation Recorded — No Funds Moved</span>
             </div>
             <p className="text-xs text-ink/80">{successResult.message}</p>
             <div className="text-xs text-muted font-mono">
-              Gateway Txn ID: <strong className="text-ink">{successResult.refund_transaction_id}</strong>
+              Internal Simulation Reference: <strong className="text-ink">{successResult.refund_transaction_id}</strong>
             </div>
             <div className="pt-2 flex justify-end">
               <button
@@ -194,7 +194,7 @@ export default function InitiateRefundModal({ transaction, onClose, onRefundProc
             <div className="rounded border border-amber-300 bg-amber-50/80 p-3 text-xs text-amber-900 flex items-start gap-2">
               <ShieldAlert size={16} className="shrink-0 text-amber-700 mt-0.5" />
               <div>
-                <strong>Non-Reversible Action:</strong> Completed payment refunds are finalized with the banking provider and cannot be automatically reversed using the 5-second Undo window.
+                <strong>Simulation only:</strong> This action updates an internal payment/refund record. No provider is contacted and no money moves; the simulated record may not be automatically reversible.
               </div>
             </div>
 
@@ -213,7 +213,7 @@ export default function InitiateRefundModal({ transaction, onClose, onRefundProc
                 disabled={processing || remaining <= 0}
                 className="btn-primary px-5 py-2 text-sm font-medium disabled:opacity-50"
               >
-                {processing ? 'Processing with Provider...' : `Issue ₹${Number(amount || 0).toFixed(2)} Refund`}
+                {processing ? 'Simulating…' : `Simulate ₹${Number(amount || 0).toFixed(2)} Refund`}
               </button>
             </div>
           </form>

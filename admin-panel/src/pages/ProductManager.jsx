@@ -65,7 +65,7 @@ export default function ProductManager() {
       setProducts(productRes.products);
       setLowStockThreshold(productRes.lowStockThreshold);
       if (categoryRes && categoryRes.length > 0) {
-        setCategories(categoryRes.map((c) => c.name_en || c));
+        setCategories(categoryRes);
       }
       return true;
     } catch (error) {
@@ -86,6 +86,19 @@ export default function ProductManager() {
     return () => window.removeEventListener('admin:undo-completed', refreshAfterUndo);
   }, [loadProducts]);
 
+  const categoryNameById = useMemo(
+    () => new Map(
+      categories
+        .filter((category) => typeof category !== 'string' && category?.id != null)
+        .map((category) => [String(category.id), category.name_en || '']),
+    ),
+    [categories],
+  );
+  const getProductCategoryName = useCallback(
+    (product) => categoryNameById.get(String(product.categoryFk)) || product.category,
+    [categoryNameById],
+  );
+
   // Filtered list
   const filtered = useMemo(() => {
     return products.filter((product) => {
@@ -96,7 +109,7 @@ export default function ProductManager() {
         product.bengaliTitle.includes(q) ||
         product.sku.toLowerCase().includes(query) ||
         product.tags.toLowerCase().includes(query) ||
-        product.category.toLowerCase().includes(query);
+        getProductCategoryName(product).toLowerCase().includes(query);
 
       if (!matchesSearch) return false;
 
@@ -107,7 +120,7 @@ export default function ProductManager() {
       if (statusFilter === 'all' && product.isArchived) return false; // Hide archived in 'all' view
 
       // Category filter
-      if (categoryFilter !== 'all' && product.category !== categoryFilter) return false;
+      if (categoryFilter !== 'all' && getProductCategoryName(product) !== categoryFilter) return false;
 
       // Stock filter
       const threshold = product.lowStockThreshold ?? lowStockThreshold ?? 5;
@@ -121,7 +134,7 @@ export default function ProductManager() {
 
       return true;
     });
-  }, [products, q, statusFilter, categoryFilter, stockFilter, badgeFilter, lowStockThreshold]);
+  }, [products, q, statusFilter, categoryFilter, stockFilter, badgeFilter, lowStockThreshold, getProductCategoryName]);
 
   const {
     selectedIds,
@@ -400,9 +413,11 @@ export default function ProductManager() {
             onChange={(e) => setCategoryFilter(e.target.value)}
           >
             <option value="all">All Categories</option>
-            {categories.map((c) => (
-              <option key={c} value={c}>{c}</option>
-            ))}
+            {categories.map((category) => {
+              const name = typeof category === 'string' ? category : category.name_en;
+              const key = typeof category === 'string' ? category : category.id;
+              return <option key={key} value={name}>{name}</option>;
+            })}
           </select>
 
           {/* Stock dropdown */}
@@ -605,7 +620,7 @@ export default function ProductManager() {
 
                   {/* Category */}
                   <td className="px-4 py-3.5 text-xs font-medium text-muted whitespace-nowrap">
-                    {product.category}
+                    {getProductCategoryName(product)}
                   </td>
 
                   {/* Price & Margins */}

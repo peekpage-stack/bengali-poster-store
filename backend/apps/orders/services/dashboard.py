@@ -653,7 +653,7 @@ def build_dashboard_analytics(*, start_date, end_date, request):
             'average_order_value_definition': (
                 'Non-cancelled stored order totals divided by non-cancelled order count'
             ),
-            'payment_data_available': True,
+            'payment_data_available': has_payment_tx,
             'revenue_source': 'payment_transactions' if has_payment_tx else 'paid_orders',
         },
     }

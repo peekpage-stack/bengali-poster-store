@@ -109,6 +109,25 @@ class MongoAdminAuthenticationTests(TestCase):
         self.assertEqual(verified.status_code, 200)
         self.assertEqual(verified.data['admin_role'], 'super_admin')
 
+    def test_invalid_assigned_role_is_rejected_without_server_error(self):
+        self.admin['admin_role'] = 'unrecognized-role'
+        role_collection = Mock()
+        role_collection.find_one.return_value = None
+
+        with patch(
+            'apps.admin_auth.roles.get_roles_collection',
+            return_value=role_collection,
+        ):
+            response = self.client.post(
+                reverse('admin_login'),
+                {'username': 'store-admin', 'password': 'correct horse battery staple'},
+                format='json',
+            )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertIn('invalid role assignment', response.data['error'])
+        self.audit_collection.insert_one.assert_not_called()
+
     def test_admin_login_requires_csrf_and_sets_a_httponly_cookie(self):
         client = APIClient(enforce_csrf_checks=True)
         csrf_response = client.get(reverse('admin_csrf_token'))
@@ -285,6 +304,7 @@ class CreateMongoAdminCommandTests(TestCase):
 
         stored = collection.insert_one.call_args.args[0]
         self.assertEqual(stored['role'], 'admin')
+        self.assertEqual(stored['admin_role'], 'super_admin')
         self.assertTrue(bcrypt.checkpw(
             b'Strong admin password 2026!',
             stored['password'].encode(),

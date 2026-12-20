@@ -30,7 +30,9 @@ export default function TransactionDetailsModal({ transaction, onClose, onRefund
     setError('');
     try {
       const result = await paymentApi.verifyTransaction(data.id);
-      setVerifyMsg(`Verified with provider: ${result.verification_ref} (${result.status})`);
+      setVerifyMsg(
+        `Simulation only: internal status ${result.status}; no provider was contacted (${result.verification_ref}).`
+      );
       // Refresh transaction data
       const refreshed = await paymentApi.getTransactionDetails(data.id);
       setData(refreshed);
@@ -158,7 +160,7 @@ export default function TransactionDetailsModal({ transaction, onClose, onRefund
                 )}
                 {data.gateway_response && Object.keys(data.gateway_response).length > 0 && (
                   <tr>
-                    <td className="bg-linen/30 px-4 py-2.5 font-medium text-muted">Provider Response</td>
+                    <td className="bg-linen/30 px-4 py-2.5 font-medium text-muted">Gateway Metadata</td>
                     <td className="px-4 py-2.5">
                       <pre className="max-h-24 overflow-y-auto rounded bg-sand/60 p-2 font-mono text-[11px] text-ink">
                         {JSON.stringify(data.gateway_response, null, 2)}
@@ -230,7 +232,7 @@ export default function TransactionDetailsModal({ transaction, onClose, onRefund
             className="flex items-center gap-1.5 rounded border border-line bg-paper px-3 py-1.5 text-xs font-medium text-ink hover:bg-sand transition-colors"
           >
             <ShieldCheck size={14} className="text-emerald-600" />
-            {verifying ? 'Verifying with Provider...' : 'Verify Status with Provider'}
+            {verifying ? 'Running simulation…' : 'Simulate Status Check'}
           </button>
 
           <div className="flex items-center gap-2">

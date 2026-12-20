@@ -280,6 +280,12 @@ class CustomerDetailView(generics.RetrieveUpdateDestroyAPIView):
     @transaction.atomic
     def delete(self, request, *args, **kwargs):
         instance = self.get_object()
+        if instance.is_deleted:
+            return Response(
+                {'error': 'Customer is already deleted.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         cid = instance.id
         customer_label = instance.full_name or instance.email or f'Customer #{cid}'
         prev_active = instance.is_active
@@ -303,7 +309,6 @@ class CustomerDetailView(generics.RetrieveUpdateDestroyAPIView):
                 'gender': instance.gender,
                 'whatsapp_number': instance.whatsapp_number,
                 'admin_notes': instance.admin_notes,
-                'password': instance.password,
             },
             expiry_at=timezone.now() + timezone.timedelta(seconds=5),
         )
@@ -322,17 +327,11 @@ class CustomerDetailView(generics.RetrieveUpdateDestroyAPIView):
         except Exception:
             pass
 
-        # If explicit ?soft=true query param is provided, perform soft-delete
-        if request.query_params.get('soft', '').lower() == 'true':
-            instance.is_deleted = True
-            instance.deleted_at = timezone.now()
-            instance.is_active = False
-            instance.save(update_fields=['is_deleted', 'deleted_at', 'is_active', 'updated_at'])
-            msg = f'Customer "{customer_label}" soft-deleted successfully.'
-        else:
-            # Perform actual database deletion so the row is removed from PostgreSQL accounts_user
-            instance.delete()
-            msg = f'Customer "{customer_label}" deleted successfully from database.'
+        instance.is_deleted = True
+        instance.deleted_at = timezone.now()
+        instance.is_active = False
+        instance.save(update_fields=['is_deleted', 'deleted_at', 'is_active', 'updated_at'])
+        msg = f'Customer "{customer_label}" soft-deleted successfully.'
 
         response_data = {
             'message': msg,
@@ -748,6 +747,16 @@ class CustomerBulkActionView(APIView):
                     label = customer.full_name or customer.email or f'Customer #{cid}'
 
                     if action == 'delete':
+                        if customer.is_deleted:
+                            failed_count += 1
+                            results.append({
+                                'id': cid,
+                                'label': label,
+                                'status': 'failed',
+                                'message': 'Customer is already deleted.',
+                            })
+                            continue
+
                         try:
                             from apps.admin_auth.mongo import get_admin_logs_collection
                             get_admin_logs_collection().insert_one({
@@ -762,17 +771,12 @@ class CustomerBulkActionView(APIView):
                         except Exception:
                             pass
 
-                        if request.data.get('soft') is True:
-                            customer.is_deleted = True
-                            customer.deleted_at = timezone.now()
-                            customer.is_active = False
-                            customer.save(update_fields=['is_deleted', 'deleted_at', 'is_active', 'updated_at'])
-                            succeeded_count += 1
-                            results.append({'id': cid, 'label': label, 'status': 'success', 'message': 'Soft-deleted successfully.'})
-                        else:
-                            customer.delete()
-                            succeeded_count += 1
-                            results.append({'id': cid, 'label': label, 'status': 'success', 'message': 'Deleted successfully from database.'})
+                        customer.is_deleted = True
+                        customer.deleted_at = timezone.now()
+                        customer.is_active = False
+                        customer.save(update_fields=['is_deleted', 'deleted_at', 'is_active', 'updated_at'])
+                        succeeded_count += 1
+                        results.append({'id': cid, 'label': label, 'status': 'success', 'message': 'Soft-deleted successfully.'})
 
                     elif action == 'ban':
                         if customer.is_deleted:

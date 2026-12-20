@@ -499,13 +499,12 @@ class CustomerSoftDeleteIntegrationTests(TestCase):
         self.assertTrue(self.customer.is_deleted)
         self.assertFalse(self.customer.is_active)
         self.assertIsNotNone(self.customer.deleted_at)
-        self.assertTrue(
-            UndoAction.objects.filter(
-                action_id=response.data['undo']['action_id'],
-                action_type='CUSTOMER_DELETE',
-                affected_record_id=str(self.customer.id),
-            ).exists()
+        undo_action = UndoAction.objects.get(
+            action_id=response.data['undo']['action_id'],
+            action_type='CUSTOMER_DELETE',
+            affected_record_id=str(self.customer.id),
         )
+        self.assertNotIn('password', undo_action.restoration_data)
 
         # Normal listing excludes deleted customer
         list_req = self._attach_admin(self.factory.get('/api/admin-portal/customers/'))

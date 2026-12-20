@@ -76,21 +76,13 @@ export function Accordion({ items }) {
 }
 
 export function Newsletter() {
-  const [done, setDone] = useState(false);
   return (
     <section className="page-x section">
       <div className="rounded-xl bg-terracotta px-6 py-14 text-center text-white sm:px-12">
         <h2 className="mx-auto max-w-2xl text-4xl md:text-5xl">Get first access to new poster releases</h2>
-        <p className="mx-auto mt-3 max-w-lg text-white/85">Join the Calcutta Circle for limited-edition drops and restored lithographs. Get 10% off your first order.</p>
-        {done ? (
-          <p className="mt-8 font-serif text-2xl" role="status">Welcome to the circle. Check your inbox for your code.</p>
-        ) : (
-          <form onSubmit={(e) => { e.preventDefault(); setDone(true); }} className="mx-auto mt-8 flex max-w-md flex-col gap-3 sm:flex-row">
-            <label className="sr-only" htmlFor="nl-email">Email address</label>
-            <input id="nl-email" type="email" required placeholder="Your email address" className="field h-12 border-transparent" />
-            <button className="btn btn-ink shrink-0">Join the circle</button>
-          </form>
-        )}
+        <p className="mx-auto mt-3 max-w-lg text-white/85">
+          Newsletter signup is not available yet. No email address is submitted.
+        </p>
       </div>
     </section>
   );

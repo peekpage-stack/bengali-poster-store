@@ -52,11 +52,6 @@ export default function Navbar() {
     }
   };
 
-  const handleQuickSelect = (productId) => {
-    setSearchOpen(false);
-    navigate(`/product/${productId}`);
-  };
-
   const filteredPreview = searchQuery.trim()
     ? catalogItems.filter(
         (p) =>
@@ -166,7 +161,7 @@ export default function Navbar() {
                   <User className="w-4 h-4" />
                 </div>
                 <span className="hidden xl:inline font-medium">
-                  {isAuthenticated ? user?.name?.split(' ')[0] : 'Sign In'}
+                  {isAuthenticated ? user?.fullName?.split(' ')[0] : 'Sign In'}
                 </span>
               </Link>
 
@@ -264,6 +259,7 @@ export default function Navbar() {
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Search Ray, Tagore, Tramway, Jamini..."
+                    aria-label="Search poster catalogue"
                     className="w-full bg-transparent text-on-surface font-body text-sm sm:text-base outline-none placeholder:text-outline"
                     autoFocus
                   />
@@ -286,10 +282,11 @@ export default function Navbar() {
                 {filteredPreview.length > 0 ? (
                   <div className="space-y-2 max-h-60 overflow-y-auto">
                     {filteredPreview.map((item) => (
-                      <div
+                      <Link
+                        to={`/product/${item.id}`}
+                        onClick={() => setSearchOpen(false)}
                         key={item.id}
-                        onClick={() => handleQuickSelect(item.id)}
-                        className="flex items-center gap-3 sm:gap-4 p-2 rounded-xl hover:bg-surface-container cursor-pointer transition-colors"
+                        className="flex items-center gap-3 sm:gap-4 p-2 rounded-xl hover:bg-surface-container transition-colors"
                       >
                         <img
                           src={item.image}
@@ -307,7 +304,7 @@ export default function Navbar() {
                         <span className="font-headline text-sm sm:text-base font-semibold text-primary">
                           ₹{item.price}
                         </span>
-                      </div>
+                      </Link>
                     ))}
                   </div>
                 ) : (

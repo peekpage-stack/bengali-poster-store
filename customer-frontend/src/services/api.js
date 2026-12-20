@@ -11,7 +11,7 @@ import {
 } from '../utils/customerStorage';
 
 // Base API URL — configure VITE_API_URL in customer-frontend/.env
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000/api';
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api';
 
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
@@ -243,7 +243,7 @@ export function adaptProduct(poster) {
     rating: null,
     reviewsCount: null,
     edition: null,
-    sku: `PP-${String(id).padStart(4, '0')}`,
+    sku: poster.sku || null,
     curatorNotes: poster.description || null,
     paperSpec: '300 GSM Archival Heavyweight Matte Paper',
   };
@@ -307,12 +307,18 @@ export const productsApi = {
       else if (params.sort === 'newest') apiParams.ordering = '-created_at';
     }
 
+    if (Number.isInteger(Number(params.page)) && Number(params.page) > 0) {
+      apiParams.page = Number(params.page);
+    }
+
     const response = await apiClient.get('/products/', { params: apiParams });
     const data = response.data;
 
     // Handle both plain array and paginated { results: [...] } structures
     let rawList = [];
     let count = 0;
+    let next = null;
+    let previous = null;
 
     if (Array.isArray(data)) {
       rawList = data;
@@ -320,6 +326,8 @@ export const productsApi = {
     } else if (data && Array.isArray(data.results)) {
       rawList = data.results;
       count = typeof data.count === 'number' ? data.count : data.results.length;
+      next = data.next || null;
+      previous = data.previous || null;
     } else if (data && typeof data === 'object') {
       rawList = [data];
       count = 1;
@@ -330,6 +338,8 @@ export const productsApi = {
     return {
       count,
       results,
+      next,
+      previous,
     };
   },
 
@@ -437,12 +447,13 @@ export const authApi = {
    * Maps backend `full_name` → frontend `fullName` for consistent naming.
    * Errors are propagated — no mock fallback.
    */
-  login: async ({ email, phone, password }) => {
+  login: async ({ email, phone, password, captcha }) => {
     // `identifier` accepts either email or phone per the backend LoginSerializer
     const identifier = email || phone || '';
     const response = await apiClient.post('/auth/login/', {
       identifier,
       password,
+      captcha,
     });
     const { user, tokens } = response.data;
     return {
@@ -484,6 +495,7 @@ export const authApi = {
       guardian_email: userData.guardian_email || userData.guardianEmail || '',
       guardian_phone: userData.guardian_phone || userData.guardianPhone || '',
       guardian_relationship: userData.guardian_relationship || userData.guardianRelationship || 'LEGAL_GUARDIAN',
+      captcha: userData.captcha || '',
     };
     const response = await apiClient.post('/auth/register/', payload);
     const { user, tokens } = response.data;
@@ -627,17 +639,18 @@ export const authApi = {
     return response.data;
   },
 
-  requestPasswordReset: async (email) => {
-    const response = await publicAuthClient.post('/auth/password-reset/', { email });
+  requestPasswordReset: async ({ email, captcha }) => {
+    const response = await publicAuthClient.post('/auth/password-reset/', { email, captcha });
     return response.data;
   },
 
-  confirmPasswordReset: async ({ uid, token, new_password, confirm_password }) => {
+  confirmPasswordReset: async ({ uid, token, new_password, confirm_password, captcha }) => {
     const response = await publicAuthClient.post('/auth/password-reset-confirm/', {
       uid,
       token,
       new_password,
       confirm_password,
+      captcha,
     });
     return response.data;
   },

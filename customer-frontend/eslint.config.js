@@ -18,4 +18,24 @@ export default defineConfig([
       parserOptions: { ecmaFeatures: { jsx: true } },
     },
   },
+  {
+    files: ['vite.config.js'],
+    languageOptions: { globals: globals.node },
+  },
+  {
+    files: [
+      'src/context/AuthContext.jsx',
+      'src/context/CartContext.jsx',
+      'src/context/WishlistContext.jsx',
+      'src/components/RecaptchaWidget.jsx',
+    ],
+    rules: {
+      'react-refresh/only-export-components': [
+        'error',
+        {
+          allowExportNames: ['useAuth', 'useCart', 'useWishlist', 'requireRecaptchaToken'],
+        },
+      ],
+    },
+  },
 ])

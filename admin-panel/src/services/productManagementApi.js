@@ -37,6 +37,9 @@ const toFormData = (product) => {
   formData.append('sku', product.sku || '');
   formData.append('tags', product.tags || '');
   formData.append('category', product.category || 'Classic Cinema');
+  if (product.categoryFk !== undefined && product.categoryFk !== null && product.categoryFk !== '') {
+    formData.append('category_fk', String(product.categoryFk));
+  }
   formData.append('base_price', String(product.basePrice ?? ''));
   if (product.mrp !== undefined && product.mrp !== '' && product.mrp !== null) {
     formData.append('mrp', String(product.mrp));
@@ -133,17 +136,16 @@ export const adminProductsApi = {
   },
 
   async getCategories() {
-    try {
-      const response = await api.get('/products/categories/');
-      const results = Array.isArray(response.data) ? response.data : response.data?.results;
-      return Array.isArray(results) ? results : [];
-    } catch {
-      return [];
+    const response = await api.get('/products/categories/');
+    const results = Array.isArray(response.data) ? response.data : response.data?.results;
+    if (!Array.isArray(results)) {
+      throw new Error('The categories endpoint returned an unexpected response.');
     }
+    return results;
   },
 
   getCsvExportUrl() {
-    const baseURL = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000/api').replace(/\/+$/, '');
+    const baseURL = (import.meta.env.VITE_API_URL || 'http://localhost:8000/api').replace(/\/+$/, '');
     return `${baseURL}/products/manage/export.csv`;
   },
 

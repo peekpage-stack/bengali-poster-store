@@ -25,7 +25,11 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 from django.contrib.auth import get_user_model
 
-from utils.rate_limiting.token_bucket import TokenBucket, TOKEN_BUCKET_LUA_SCRIPT
+from utils.rate_limiting.token_bucket import (
+    RateLimitUnavailable,
+    TokenBucket,
+    TOKEN_BUCKET_LUA_SCRIPT,
+)
 from utils.rate_limiting.config import (
     ENDPOINT_BUCKETS,
     ClientIdentityResolver,
@@ -125,6 +129,12 @@ class TokenBucketAlgorithmTests(TestCase):
         with patch('django.core.cache.cache.get', side_effect=Exception("Cache down")):
             allowed, remaining, retry = bucket.consume("err_key")
             self.assertTrue(allowed)
+
+    def test_fail_closed_bucket_rejects_when_cache_is_unavailable(self):
+        bucket = TokenBucket(capacity=5, refill_rate=1.0, fail_open=False)
+        with patch('django.core.cache.cache.get', side_effect=Exception("Cache down")):
+            with self.assertRaises(RateLimitUnavailable):
+                bucket.consume("sensitive_err_key")
 
 
 class ClientIdentityResolverTests(TestCase):
@@ -248,7 +258,8 @@ class EndpointIntegrationTests(APITestCase):
             'email': 'alice@example.com',
             'message': 'Love your posters!'
         }, format='json')
-        self.assertEqual(resp2.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp2.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(resp2.data['code'], 'contact_unavailable')
 
         # 3. Test duplicate submission guard (immediate repeat)
         resp3 = self.client.post(url, {
@@ -258,6 +269,25 @@ class EndpointIntegrationTests(APITestCase):
         }, format='json')
         self.assertEqual(resp3.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
         self.assertEqual(resp3.data.get('code'), 'duplicate_submission')
+
+    @patch.object(
+        ENDPOINT_BUCKETS['auth_register'],
+        'consume',
+        side_effect=RateLimitUnavailable('cache unavailable'),
+    )
+    def test_sensitive_auth_limiter_returns_503_when_cache_fails(self, _consume):
+        response = self.client.post(
+            '/api/auth/register/',
+            {
+                'full_name': 'Rate Limit Test',
+                'email': 'rate-limit@example.test',
+                'password': 'StrongPassword@123',
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(response.data['code'], 'rate_limit_unavailable')
 
     def test_product_listing_rate_limit_headers(self):
         """

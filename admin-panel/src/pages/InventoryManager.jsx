@@ -244,7 +244,8 @@ export default function InventoryManager() {
   const categoriesList = useMemo(() => {
     const set = new Set();
     products.forEach((p) => {
-      if (p.category) set.add(p.category);
+      const categoryName = p.category_fk_name || p.category;
+      if (categoryName) set.add(categoryName);
     });
     return Array.from(set);
   }, [products]);
@@ -626,7 +627,7 @@ export default function InventoryManager() {
 
                         {/* Category */}
                         <td className="px-4 py-3 text-xs text-muted whitespace-nowrap">
-                          {p.category}
+                          {p.category_fk_name || p.category}
                         </td>
 
                         {/* Current Stock */}

@@ -117,6 +117,11 @@ class InventoryProductSerializer(serializers.ModelSerializer):
     image_url = serializers.SerializerMethodField()
     stock_status = serializers.SerializerMethodField()
     stock_value = serializers.SerializerMethodField()
+    category_fk_name = serializers.CharField(
+        source='category_fk.name_en',
+        read_only=True,
+        allow_null=True,
+    )
 
     class Meta:
         model = Poster
@@ -126,6 +131,7 @@ class InventoryProductSerializer(serializers.ModelSerializer):
             'bengali_title',
             'sku',
             'category',
+            'category_fk_name',
             'stock',
             'low_stock_threshold',
             'stock_status',

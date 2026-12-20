@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, Eye, EyeOff, LockKeyhole } from 'lucide-react';
+import RecaptchaWidget, { requireRecaptchaToken } from '../components/RecaptchaWidget';
 import { authApi } from '../services/api';
 import { clearCustomerSession } from '../utils/customerStorage';
 
@@ -33,6 +34,8 @@ export default function ResetPassword() {
   const navigate = useNavigate();
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [captchaToken, setCaptchaToken] = useState('');
+  const [captchaReset, setCaptchaReset] = useState(0);
   const [visible, setVisible] = useState({ password: false, confirmPassword: false });
   const [touched, setTouched] = useState({});
   const [attempted, setAttempted] = useState(false);
@@ -50,7 +53,10 @@ export default function ResetPassword() {
     return () => window.clearTimeout(redirectTimer);
   }, [navigate, success]);
 
-  const validationErrors = validatePasswords(password, confirmPassword);
+  const validationErrors = {
+    ...validatePasswords(password, confirmPassword),
+    captcha: requireRecaptchaToken(captchaToken),
+  };
   const fieldError = (field) => (
     (attempted || touched[field]) ? (validationErrors[field] || serverErrors[field] || '') : ''
   );
@@ -68,7 +74,10 @@ export default function ResetPassword() {
     setError('');
     setServerErrors({});
 
-    const validation = validatePasswords(password, confirmPassword);
+    const validation = {
+      ...validatePasswords(password, confirmPassword),
+      captcha: requireRecaptchaToken(captchaToken),
+    };
     if (Object.keys(validation).length) return;
 
     setIsSubmitting(true);
@@ -78,6 +87,7 @@ export default function ResetPassword() {
         token,
         new_password: password,
         confirm_password: confirmPassword,
+        captcha: captchaToken,
       });
       setPassword('');
       setConfirmPassword('');
@@ -85,6 +95,8 @@ export default function ResetPassword() {
       window.dispatchEvent(new Event('customer:unauthorized'));
       setSuccess(true);
     } catch (requestError) {
+      setCaptchaReset((value) => value + 1);
+      setCaptchaToken('');
       const status = requestError.response?.status;
       const data = requestError.response?.data;
       if (status === 400 && data?.detail) {
@@ -209,6 +221,12 @@ export default function ResetPassword() {
                 </div>
               );
             })}
+            <div>
+              <RecaptchaWidget onChange={setCaptchaToken} resetSignal={captchaReset} />
+              {fieldError('captcha') && (
+                <p className="mt-1 text-[11px] text-error" role="alert">{fieldError('captcha')}</p>
+              )}
+            </div>
             <button
               type="submit"
               disabled={isSubmitting}

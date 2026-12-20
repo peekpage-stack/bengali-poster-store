@@ -76,6 +76,7 @@ class Command(BaseCommand):
                 'username': username,
                 'password': password_hash,
                 'role': 'admin',
+                'admin_role': 'super_admin',
                 'token_version': 0,
                 'created_at': datetime.now(timezone.utc),
             })

@@ -28,7 +28,7 @@ def _money(value):
     return value.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def calculate_checkout(items, coupon_code='', posters=None, user=None):
+def calculate_checkout(items, coupon_code='', posters=None, user=None, coupon_record=None):
     if not items:
         raise CheckoutPricingError('Your cart is empty.')
     if len(items) > MAX_CART_ITEMS:
@@ -122,13 +122,11 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
         from apps.promotions.models import Coupon
         from django.utils import timezone
 
-        coupon_db = None
-        try:
+        coupon_db = coupon_record
+        if coupon_db is None:
             coupon_db = Coupon.objects.filter(code__iexact=normalized_coupon).prefetch_related(
                 'applicable_products', 'applicable_categories'
             ).first()
-        except Exception:
-            coupon_db = None
 
         if coupon_db:
             # 1. Active status check
@@ -160,21 +158,16 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
 
             # 4. Per-customer usage limit check
             if user and getattr(user, 'is_authenticated', False):
-                try:
-                    from apps.promotions.models import CouponUsage
-                    user_usage_count = CouponUsage.objects.filter(
-                        coupon=coupon_db,
-                        order__user=user
-                    ).count()
-                    if user_usage_count >= coupon_db.per_customer_limit:
-                        raise CheckoutPricingError(
-                            f"You have reached the maximum usage limit ({coupon_db.per_customer_limit}) for coupon '{coupon_db.code}'.",
-                            code='coupon_customer_limit_reached',
-                        )
-                except CheckoutPricingError:
-                    raise
-                except Exception:
-                    pass
+                from apps.promotions.models import CouponUsage
+                user_usage_count = CouponUsage.objects.filter(
+                    coupon=coupon_db,
+                    order__user=user
+                ).count()
+                if user_usage_count >= coupon_db.per_customer_limit:
+                    raise CheckoutPricingError(
+                        f"You have reached the maximum usage limit ({coupon_db.per_customer_limit}) for coupon '{coupon_db.code}'.",
+                        code='coupon_customer_limit_reached',
+                    )
 
             # 5. Product & category restrictions check
             app_prod_ids = set(coupon_db.applicable_products.values_list('id', flat=True))

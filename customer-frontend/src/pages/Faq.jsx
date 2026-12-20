@@ -13,7 +13,7 @@ export default function Faq() {
         <div className="card mt-10 p-6 text-center">
           <h2 className="text-3xl">Still need help?</h2>
           <p className="mt-2 text-muted">Our studio replies within one working day.</p>
-          <div className="mt-5 flex flex-wrap justify-center gap-3"><Link to="/contact" className="btn btn-primary">Contact the studio</Link><Link to="/track-order" className="btn btn-outline">Track an order</Link></div>
+          <div className="mt-5 flex flex-wrap justify-center gap-3"><Link to="/contact" className="btn btn-primary">Contact the studio</Link><Link to="/order-tracking" className="btn btn-outline">Track an order</Link></div>
         </div>
       </section>
     </>

@@ -252,6 +252,16 @@ class CustomerOrderCreateView(APIView):
 
         try:
             with transaction.atomic():
+                coupon_record = None
+                if data['coupon_code'].strip():
+                    from apps.promotions.models import Coupon
+                    coupon_record = (
+                        Coupon.objects.select_for_update()
+                        .filter(code__iexact=data['coupon_code'].strip())
+                        .prefetch_related('applicable_products', 'applicable_categories')
+                        .first()
+                    )
+
                 poster_ids = sorted({item['poster_id'] for item in data['items']})
                 locked_posters = list(
                     Poster.objects.select_for_update()
@@ -272,6 +282,7 @@ class CustomerOrderCreateView(APIView):
                     data['coupon_code'],
                     posters=poster_map,
                     user=request.user,
+                    coupon_record=coupon_record,
                 )
                 if data['expected_total'] != quote['total_amount']:
                     raise CheckoutPricingError(
@@ -298,17 +309,14 @@ class CustomerOrderCreateView(APIView):
                 )
 
                 if quote.get('coupon_obj'):
-                    try:
-                        from apps.promotions.models import CouponUsage
-                        CouponUsage.objects.create(
-                            coupon=quote['coupon_obj'],
-                            order=order,
-                        )
-                        c_obj = quote['coupon_obj']
-                        c_obj.usage_count = (c_obj.usage_count or 0) + 1
-                        c_obj.save(update_fields=['usage_count', 'updated_at'])
-                    except Exception:
-                        pass
+                    from apps.promotions.models import CouponUsage
+                    CouponUsage.objects.create(
+                        coupon=quote['coupon_obj'],
+                        order=order,
+                    )
+                    c_obj = quote['coupon_obj']
+                    c_obj.usage_count = (c_obj.usage_count or 0) + 1
+                    c_obj.save(update_fields=['usage_count', 'updated_at'])
 
                 OrderStatusHistory.objects.create(
                     order=order,

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { ChevronDown, HelpCircle, Search } from 'lucide-react';
 
 const FAQ_ITEMS = [
@@ -86,7 +86,9 @@ export default function FAQs() {
                 className="rounded-2xl bg-surface-container-low border border-surface-container overflow-hidden transition-all"
               >
                 <button
+                  type="button"
                   onClick={() => setOpenIndex(isOpen ? -1 : idx)}
+                  aria-expanded={isOpen}
                   className="w-full p-4 sm:p-6 text-left flex items-start justify-between gap-3 sm:gap-4 focus:outline-none"
                 >
                   <div className="space-y-1 min-w-0">

@@ -7,9 +7,19 @@ Integrates TokenBucket seamlessly into Django and Django Rest Framework (DRF) vi
 from functools import wraps
 from django.http import JsonResponse
 from rest_framework import status
+from rest_framework.exceptions import APIException
 from rest_framework.throttling import BaseThrottle
-from .token_bucket import TokenBucket
+from .token_bucket import RateLimitUnavailable, TokenBucket
 from .config import ENDPOINT_BUCKETS, ClientIdentityResolver
+
+
+class RateLimitUnavailableAPI(APIException):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_detail = {
+        'error': 'Rate limiting is temporarily unavailable.',
+        'code': 'rate_limit_unavailable',
+    }
+    default_code = 'rate_limit_unavailable'
 
 
 def token_bucket_limit(
@@ -42,7 +52,13 @@ def token_bucket_limit(
             else:
                 ident = ClientIdentityResolver.get_client_identity(request, scope_name)
 
-            allowed, remaining, retry_after = bucket.consume(ident, custom_cost=cost)
+            try:
+                allowed, remaining, retry_after = bucket.consume(ident, custom_cost=cost)
+            except RateLimitUnavailable:
+                return JsonResponse({
+                    'error': 'Rate limiting is temporarily unavailable.',
+                    'code': 'rate_limit_unavailable',
+                }, status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
             if not allowed:
                 response = JsonResponse({
@@ -85,7 +101,10 @@ class TokenBucketThrottle(BaseThrottle):
         ident = ClientIdentityResolver.get_client_identity(request, scope_name)
         cost = getattr(view, 'token_bucket_cost', 1.0)
 
-        allowed, remaining, retry_after = bucket.consume(ident, custom_cost=cost)
+        try:
+            allowed, remaining, retry_after = bucket.consume(ident, custom_cost=cost)
+        except RateLimitUnavailable as error:
+            raise RateLimitUnavailableAPI() from error
         self.retry_after = retry_after
         self.remaining = remaining
         self.capacity = bucket.capacity

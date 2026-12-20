@@ -49,6 +49,7 @@ from .token_security import (
     password_version_matches,
 )
 from .security import CustomerLoginSecurityService
+from .captcha import CaptchaVerificationError, verify_customer_captcha
 from utils.rate_limiting import TokenBucketThrottle, BotProtectionService
 from .throttles import (
     PasswordResetConfirmThrottle,
@@ -139,6 +140,17 @@ def get_tokens_for_user(user):
     }
 
 
+def _captcha_error_response(request):
+    try:
+        verify_customer_captcha(request)
+    except CaptchaVerificationError as error:
+        return Response(
+            {'error': error.detail, 'code': error.code},
+            status=error.status_code,
+        )
+    return None
+
+
 class RegisterView(APIView):
     """
     POST /api/auth/register/[cite: 1]
@@ -151,6 +163,10 @@ class RegisterView(APIView):
     token_bucket_scope = 'auth_register'
 
     def post(self, request):
+        captcha_error = _captcha_error_response(request)
+        if captcha_error:
+            return captcha_error
+
         # Honeypot bot protection
         is_clean, bot_error = BotProtectionService.inspect_request(request, request.data)
         if not is_clean:
@@ -195,6 +211,10 @@ class LoginView(APIView):
     throttle_classes = [CustomerLoginIPThrottle]
 
     def post(self, request):
+        captcha_error = _captcha_error_response(request)
+        if captcha_error:
+            return captcha_error
+
         serializer = CustomerLoginSerializer(data=request.data)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -338,6 +358,10 @@ class PasswordResetRequestView(APIView):
     token_bucket_scope = 'auth_password_reset'
 
     def post(self, request):
+        captcha_error = _captcha_error_response(request)
+        if captcha_error:
+            return captcha_error
+
         is_clean, bot_error = BotProtectionService.inspect_request(request, request.data)
         if not is_clean:
             return Response({'error': bot_error, 'code': 'bot_detected'}, status=status.HTTP_400_BAD_REQUEST)
@@ -376,6 +400,10 @@ class PasswordResetConfirmView(APIView):
     throttle_classes = [PasswordResetConfirmThrottle]
 
     def post(self, request):
+        captcha_error = _captcha_error_response(request)
+        if captcha_error:
+            return captcha_error
+
         serializer = PasswordResetConfirmSerializer(data=request.data)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)

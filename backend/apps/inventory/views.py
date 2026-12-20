@@ -137,7 +137,7 @@ class InventoryProductListView(generics.ListAPIView):
     pagination_class = InventoryPagination
 
     def get_queryset(self):
-        qs = Poster.objects.all().order_by('stock', 'title')
+        qs = Poster.objects.select_related('category_fk').order_by('stock', 'title')
 
         status_filter = self.request.query_params.get('status', 'all').strip().lower()
         if status_filter == 'low':
@@ -153,7 +153,11 @@ class InventoryProductListView(generics.ListAPIView):
 
         category = self.request.query_params.get('category', '').strip()
         if category and category != 'all':
-            qs = qs.filter(category=category)
+            qs = qs.filter(
+                Q(category__iexact=category) |
+                Q(category_fk__name_en__iexact=category) |
+                Q(category_fk__slug__iexact=category)
+            )
 
         search = self.request.query_params.get('search', '').strip()
         if search:
@@ -161,7 +165,8 @@ class InventoryProductListView(generics.ListAPIView):
                 Q(title__icontains=search) |
                 Q(bengali_title__icontains=search) |
                 Q(sku__icontains=search) |
-                Q(category__icontains=search)
+                Q(category__icontains=search) |
+                Q(category_fk__name_en__icontains=search)
             ).distinct()
 
         ordering = self.request.query_params.get('ordering', '').strip()

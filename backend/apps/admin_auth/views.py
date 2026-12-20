@@ -219,6 +219,24 @@ class AdminLoginView(APIView):
                 status=status.HTTP_401_UNAUTHORIZED
             )
 
+        admin_role_id = get_admin_role_id(admin)
+        try:
+            admin_role = get_role(admin_role_id)
+        except PyMongoError:
+            return Response(
+                {'error': 'Administrator roles are temporarily unavailable.'},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        if not admin_role:
+            logger.warning(
+                'Administrator login rejected because its assigned role is invalid.',
+                extra={'event': 'admin_login_invalid_role'},
+            )
+            return Response(
+                {'error': 'The administrator account has an invalid role assignment.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         # Clear failed-attempt counters on successful login
         cache.delete(f'admin_auth:fail:{digest}')
         cache.delete(f'admin_auth:lock:{digest}')
@@ -252,9 +270,9 @@ class AdminLoginView(APIView):
             'admin': {
                 'username': admin['username'],
                 'role': admin.get('role', 'admin'),
-                'admin_role': get_admin_role_id(admin),
-                'role_name': get_role(get_admin_role_id(admin))['name'],
-                'permissions': get_role(get_admin_role_id(admin))['permissions'],
+                'admin_role': admin_role_id,
+                'role_name': admin_role['name'],
+                'permissions': admin_role['permissions'],
             }
         }, status=status.HTTP_200_OK)
         return _set_admin_access_cookie(response, token)

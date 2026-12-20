@@ -30,8 +30,8 @@ export default function CartDrawer() {
     shipping,
     total,
     coupon,
-    couponDiscountPercent,
     couponError,
+    couponSuccess,
     applyCoupon,
     removeCoupon,
   } = useCart();
@@ -178,6 +178,7 @@ export default function CartDrawer() {
                           </span>
                           <button
                             onClick={() => updateQuantity(item.cartItemId, item.quantity + 1)}
+                            disabled={Number(item.stock) <= Number(item.quantity)}
                             className="w-5 h-5 sm:w-6 sm:h-6 flex items-center justify-center text-on-surface hover:bg-surface rounded transition-colors"
                             aria-label="Increase quantity"
                           >
@@ -207,7 +208,7 @@ export default function CartDrawer() {
                   <div className="flex items-center justify-between p-2 rounded-lg bg-primary/10 border border-primary/20 text-xs font-label">
                     <div className="flex items-center gap-1.5 text-primary font-semibold text-[11px] sm:text-xs truncate">
                       <Tag className="w-3.5 h-3.5 flex-shrink-0" />
-                      <span className="truncate">{coupon} ({couponDiscountPercent}% OFF applied)</span>
+                      <span className="truncate">{coupon} (awaiting checkout validation)</span>
                     </div>
                     <button
                       onClick={removeCoupon}
@@ -237,6 +238,11 @@ export default function CartDrawer() {
                   <p className="text-[11px] text-error mt-1 flex items-center gap-1">
                     <AlertCircle className="w-3 h-3 flex-shrink-0" />
                     <span>{couponError}</span>
+                  </p>
+                )}
+                {couponSuccess && (
+                  <p className="mt-1 text-[11px] text-on-surface-variant" role="status">
+                    {couponSuccess}
                   </p>
                 )}
               </div>

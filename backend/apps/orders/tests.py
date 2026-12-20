@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import jwt
 from django.contrib.auth import get_user_model
 from django.conf import settings
+from django.core.cache import cache
 from django.db import IntegrityError, close_old_connections, connection
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -22,6 +23,7 @@ from apps.admin_auth.permissions import ADMIN_ACCESS_COOKIE_NAME
 from apps.orders.models import Order, OrderItem, OrderStatusHistory
 from apps.orders.services.fulfillment import update_order_fulfillment
 from apps.products.models import Poster
+from apps.promotions.models import Coupon, CouponUsage
 
 
 class CheckoutApiTests(TestCase):
@@ -137,6 +139,22 @@ class CheckoutApiTests(TestCase):
         )
         self.poster.refresh_from_db()
         self.assertEqual(self.poster.stock, 4)
+
+    def test_checkout_preserves_distinct_lines_and_deducts_aggregate_quantity_once(self):
+        response = self.create_order(self.payload(
+            expected_total='370.35',
+            items=[self.item(1), self.item(2)],
+        ))
+
+        self.assertEqual(response.status_code, 201)
+        order = Order.objects.get(pk=response.data['id'])
+        self.assertEqual(order.items.count(), 2)
+        self.assertEqual(
+            list(order.items.order_by('id').values_list('quantity', flat=True)),
+            [1, 2],
+        )
+        self.poster.refresh_from_db()
+        self.assertEqual(self.poster.stock, 2)
 
     def test_preview_rejects_unavailable_products_and_unsupported_variants(self):
         self.poster.is_active = False
@@ -1396,6 +1414,7 @@ class CheckoutConcurrencyTests(TransactionTestCase):
     reset_sequences = True
 
     def setUp(self):
+        cache.clear()
         self.user = get_user_model().objects.create_user(
             email='concurrent@example.test',
             password='test-password-123',
@@ -1438,6 +1457,34 @@ class CheckoutConcurrencyTests(TransactionTestCase):
         close_old_connections()
         return response.status_code
 
+    def submit_coupon(self, key, barrier, user, poster):
+        close_old_connections()
+        barrier.wait()
+        client = APIClient()
+        client.force_authenticate(user)
+        response = client.post(
+            reverse('customer_checkout'),
+            {
+                'full_name': 'Concurrent Coupon Customer',
+                'phone': '9876543210',
+                'address': '12 Lake Road',
+                'city': 'Kolkata',
+                'pincode': '700001',
+                'coupon_code': 'RACE10',
+                'expected_total': '139.00',
+                'items': [{
+                    'poster_id': poster.pk,
+                    'size': 'A4',
+                    'frame_type': 'None',
+                    'quantity': 1,
+                }],
+            },
+            format='json',
+            HTTP_IDEMPOTENCY_KEY=key,
+        )
+        close_old_connections()
+        return response.status_code
+
     def test_concurrent_distinct_checkouts_never_oversell(self):
         barrier = Barrier(2)
         with ThreadPoolExecutor(max_workers=2) as executor:
@@ -1462,6 +1509,46 @@ class CheckoutConcurrencyTests(TransactionTestCase):
         self.poster.refresh_from_db()
         self.assertCountEqual(results, [201, 200])
         self.assertEqual(self.poster.stock, 0)
+        self.assertEqual(Order.objects.count(), 1)
+
+    def test_coupon_usage_limit_is_serialized_across_distinct_products(self):
+        second_user = get_user_model().objects.create_user(
+            email='concurrent-coupon@example.test',
+            password='test-password-123',
+            full_name='Concurrent Coupon Customer',
+        )
+        second_poster = Poster.objects.create(
+            title='Second Coupon Poster',
+            image='posters/second-coupon.jpg',
+            base_price=Decimal('100.00'),
+            stock=1,
+        )
+        now = django_timezone.now()
+        coupon = Coupon.objects.create(
+            code='RACE10',
+            discount_type='PERCENTAGE',
+            discount_value=Decimal('10.00'),
+            min_order_amount=Decimal('0.00'),
+            start_date=now - timedelta(days=1),
+            expiry_date=now + timedelta(days=1),
+            usage_limit=1,
+            per_customer_limit=1,
+            is_active=True,
+        )
+        barrier = Barrier(2)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(
+                lambda args: self.submit_coupon(*args),
+                [
+                    ('coupon-key-0001', barrier, self.user, self.poster),
+                    ('coupon-key-0002', barrier, second_user, second_poster),
+                ],
+            ))
+
+        coupon.refresh_from_db()
+        self.assertCountEqual(results, [201, 400])
+        self.assertEqual(CouponUsage.objects.filter(coupon=coupon).count(), 1)
+        self.assertEqual(coupon.usage_count, 1)
         self.assertEqual(Order.objects.count(), 1)
 
 
