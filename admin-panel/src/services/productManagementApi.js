@@ -10,13 +10,22 @@ const normalizeProduct = (product) => ({
   tags: product.tags || '',
   category: product.category || 'Classic Cinema',
   categoryFk: product.category_fk || null,
+  categories: Array.isArray(product.categories) ? product.categories.map(Number) : [],
+  categoryDetails: Array.isArray(product.category_details) ? product.category_details : [],
   categoryDisplay: product.category_display || product.category || '',
   image: product.image_url || product.image || '',
   imageAlt: product.image_alt || '',
   basePrice: product.base_price ?? '',
+  startingPrice: product.starting_price ?? product.base_price ?? '',
   mrp: product.mrp ?? '',
   costPrice: product.cost_price ?? '',
   discountPct: product.discount_pct ?? null,
+  pricingMode: product.pricing_mode || 'STANDARD',
+  bulkDiscountEnabled: product.bulk_discount_enabled ?? true,
+  allowIndividualPurchase: product.allow_individual_purchase ?? true,
+  allowBulkPurchase: product.allow_bulk_purchase ?? true,
+  availableSizes: Array.isArray(product.available_sizes) ? product.available_sizes : ['A4'],
+  sizePricings: Array.isArray(product.size_pricings) ? product.size_pricings : [],
   stock: product.stock ?? 0,
   lowStockThreshold: product.low_stock_threshold ?? 5,
   isActive: product.is_active ?? true,
@@ -37,6 +46,9 @@ const toFormData = (product) => {
   formData.append('sku', product.sku || '');
   formData.append('tags', product.tags || '');
   formData.append('category', product.category || 'Classic Cinema');
+  if (Array.isArray(product.categories)) {
+    formData.append('categories', JSON.stringify(product.categories.map(Number)));
+  }
   formData.append('base_price', String(product.basePrice ?? ''));
   if (product.mrp !== undefined && product.mrp !== '' && product.mrp !== null) {
     formData.append('mrp', String(product.mrp));
@@ -54,6 +66,24 @@ const toFormData = (product) => {
   formData.append('is_featured', String(Boolean(product.isFeatured)));
   formData.append('is_new_arrival', String(Boolean(product.isNewArrival)));
   formData.append('is_best_seller', String(Boolean(product.isBestSeller)));
+  if (product.pricingMode) {
+    formData.append('pricing_mode', String(product.pricingMode));
+  }
+  if (product.bulkDiscountEnabled !== undefined) {
+    formData.append('bulk_discount_enabled', String(Boolean(product.bulkDiscountEnabled)));
+  }
+  if (product.allowIndividualPurchase !== undefined) {
+    formData.append('allow_individual_purchase', String(Boolean(product.allowIndividualPurchase)));
+  }
+  if (product.allowBulkPurchase !== undefined) {
+    formData.append('allow_bulk_purchase', String(Boolean(product.allowBulkPurchase)));
+  }
+  if (Array.isArray(product.sizePricings) && product.sizePricings.length > 0) {
+    formData.append('size_pricings', JSON.stringify(product.sizePricings));
+  }
+  if (product.confirmUnusualPricing) {
+    formData.append('confirm_unusual_pricing', 'true');
+  }
   formData.append('image_alt', product.imageAlt || '');
   if (product.imageFile) formData.append('image', product.imageFile);
   return formData;
@@ -119,6 +149,36 @@ export const adminProductsApi = {
 
   async removeImage(id) {
     const response = await api.delete(`/products/manage/${id}/image/`);
+    return response.data;
+  },
+
+  async getPricingDefaults() {
+    const response = await api.get('/products/manage/pricing-defaults/');
+    return response.data;
+  },
+
+  async getPricing(id) {
+    const response = await api.get(`/products/manage/${id}/pricing/`);
+    return response.data;
+  },
+
+  async updatePricing(id, payload) {
+    const response = await api.put(`/products/manage/${id}/pricing/`, payload);
+    return response.data;
+  },
+
+  async getGlobalPricing() {
+    const response = await api.get('/products/manage/global-pricing/');
+    return response.data;
+  },
+
+  async updateGlobalPricing(payload) {
+    const response = await api.put('/products/manage/global-pricing/', payload);
+    return response.data;
+  },
+
+  async bulkPricingAction(payload) {
+    const response = await api.post('/products/manage/bulk-pricing/', payload);
     return response.data;
   },
 

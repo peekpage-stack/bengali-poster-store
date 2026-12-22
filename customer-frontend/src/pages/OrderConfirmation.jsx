@@ -86,16 +86,18 @@ export default function OrderConfirmation() {
 
   return (
     <section className="min-h-[60vh] page-x mx-auto max-w-4xl py-12 sm:py-16">
-      <div className="text-center">
-        <CheckCircle2 size={54} className="mx-auto text-secondary" />
-        <p className="mt-4 text-xs font-label uppercase tracking-widest text-primary font-bold">Order recorded</p>
-        <h1 className="mt-2 font-headline text-3xl sm:text-5xl text-on-surface">Thank you, {order.full_name}</h1>
+      <div className="text-center animate-hero-rise">
+        <CheckCircle2 size={54} className="mx-auto text-secondary animate-emoji-celebrate" />
+        <p className="mt-4 text-xs font-label uppercase tracking-widest text-primary font-bold">Order confirmed</p>
+        <h1 className="mt-2 font-headline text-3xl sm:text-5xl text-on-surface">
+          Your order has been placed successfully!
+        </h1>
         <p className="mt-3 text-sm text-on-surface-variant">
-          Your order request was saved. No online payment has been taken or confirmed.
+          Thank you, {order.full_name}. No online payment has been collected or confirmed yet.
         </p>
       </div>
 
-      <div className="mt-8 rounded-2xl border border-surface-container bg-surface-container-low p-5 sm:p-7">
+      <div className="mt-8 rounded-3xl border border-surface-container bg-surface-container-low p-5 shadow-atelier animate-cart-item-in sm:p-7">
         <div className="grid gap-4 sm:grid-cols-3 text-sm">
           <div><p className="text-xs text-on-surface-variant">Order ID</p><p className="mt-1 font-headline text-2xl">#{order.id}</p></div>
           <div><p className="text-xs text-on-surface-variant">Created</p><p className="mt-1 font-medium">{formatOrderDate(order.created_at)}</p></div>
@@ -152,11 +154,10 @@ export default function OrderConfirmation() {
         </div>
       </div>
 
-      <div className="mt-8 flex flex-wrap justify-center gap-2">
-        <Link to={`/my-orders/${order.id}`} className="inline-flex px-6 py-3 rounded-xl border border-surface-container text-on-surface text-sm font-semibold">View details</Link>
-        <Link to={`/order-tracking/${order.id}`} className="inline-flex px-6 py-3 rounded-xl border border-surface-container text-on-surface text-sm font-semibold">Track order</Link>
-        <Link to="/my-orders" className="inline-flex px-6 py-3 rounded-xl border border-surface-container text-on-surface text-sm font-semibold">My Orders</Link>
-        <Link to="/shop" className="inline-flex px-6 py-3 rounded-xl bg-primary text-on-primary text-sm font-semibold">Continue exploring</Link>
+      <div className="mt-8 flex flex-wrap justify-center gap-2.5">
+        <Link to={`/my-orders/${order.id}`} className="btn-atelier-secondary inline-flex px-6 py-3 rounded-xl text-sm font-semibold">View details</Link>
+        <Link to={`/order-tracking/${order.id}`} className="btn-atelier-cta inline-flex px-6 py-3 rounded-xl text-sm font-semibold">Track My Order</Link>
+        <Link to="/shop" className="btn-atelier-secondary inline-flex px-6 py-3 rounded-xl text-sm font-semibold">Continue Shopping</Link>
       </div>
     </section>
   );

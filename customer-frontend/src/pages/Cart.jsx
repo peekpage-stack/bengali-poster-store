@@ -1,107 +1,502 @@
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Heart, Minus, Plus, ShieldCheck, Tag, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import {
+  AlertCircle,
+  ArrowRight,
+  Lock,
+  Minus,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  ShoppingBag,
+  Sparkles,
+  Tag,
+  Trash2,
+} from 'lucide-react';
 import { useCart } from '../context/CartContext';
-import { formatINR } from '../utils/format';
-import PosterArt from '../components/PosterArt.jsx';
-import ProductCard from '../components/ProductCard.jsx';
-import useFetch from '../hooks/useFetch';
-import { getProducts } from '../services/catalog';
-import { EmptyState, SectionHeading } from '../components/ui.jsx';
+import { useAuth } from '../context/AuthContext';
+import { formatINRPrice, getAvailableSizeOptions } from '../utils/posterPricing';
+
+const SIZE_ORDER = ['A5', 'A4', 'A3'];
 
 export default function Cart() {
-  const { items, setQty, removeItem, toggleWish, subtotal, discount, total, promo, applyPromo, removePromo, clearCart } = useCart();
-  const { data: suggestions } = useFetch(() => getProducts({ limit: 4, sort: 'rating' }));
-  const [code, setCode] = useState('');
-  const [error, setError] = useState('');
+  const navigate = useNavigate();
+  const { isAuthenticated } = useAuth();
+  const {
+    items,
+    sizeGroups,
+    itemsCount,
+    subtotal,
+    bulkSavings,
+    discount,
+    shipping,
+    total,
+    coupon,
+    couponDiscountPercent,
+    couponError,
+    applyCoupon,
+    removeCoupon,
+    updateQuantity,
+    updateSize,
+    removeFromCart,
+    clearCart,
+    pricingSyncing,
+    pricingUpdatedNotice,
+    dismissPricingNotice,
+    refreshPricing,
+  } = useCart();
 
-  const apply = (e) => {
+  const [inputCoupon, setInputCoupon] = useState('');
+  const [sizeError, setSizeError] = useState('');
+  const [removingIds, setRemovingIds] = useState(() => new Set());
+
+  // Always refresh pricing when customer visits the Cart page
+  useEffect(() => {
+    refreshPricing({ includeCartItems: true, force: true });
+  }, [refreshPricing]);
+
+  const handleApplyCoupon = (e) => {
     e.preventDefault();
-    setError(applyPromo(code) ? '' : 'That code is not valid. Try BENGAL10.');
-    setCode('');
+    if (inputCoupon.trim()) {
+      applyCoupon(inputCoupon.trim());
+      setInputCoupon('');
+    }
   };
 
-  if (!items.length) return <EmptyState title="Your bag is empty" text="Add a poster or two and they will wait here for you." to="/shop" cta="Browse posters" />;
+  const handleRemoveWithAnimation = (cartItemId) => {
+    setRemovingIds((prev) => new Set(prev).add(cartItemId));
+    setTimeout(() => {
+      removeFromCart(cartItemId);
+      setRemovingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(cartItemId);
+        return next;
+      });
+    }, 240);
+  };
+
+  const handleCheckout = () => {
+    if (!isAuthenticated) {
+      navigate('/login?redirect=/checkout', { state: { from: '/checkout' } });
+    } else {
+      navigate('/checkout');
+    }
+  };
+
+  const specialItems = items.filter((it) => it.pricingMode === 'SPECIAL');
+  const orderedGroups = SIZE_ORDER
+    .map((sz) => sizeGroups?.[sz])
+    .filter(Boolean);
+
+  if (items.length === 0) {
+    return (
+      <section className="min-h-[68vh] px-4 sm:px-8 py-16 sm:py-24 flex items-center justify-center bg-surface">
+        <div className="max-w-md w-full text-center space-y-6 rounded-3xl border border-surface-container bg-surface-container-low p-8 sm:p-12 shadow-subtle">
+          <div className="relative mx-auto flex h-32 w-32 items-center justify-center animate-float-slow" aria-hidden="true">
+            <div className="absolute -left-2 top-3 h-24 w-18 -rotate-12 rounded-xl border border-primary/25 bg-gradient-to-br from-amber-100 to-surface-container shadow-sm" />
+            <div className="absolute -right-2 top-4 h-24 w-18 rotate-12 rounded-xl border border-primary/20 bg-gradient-to-br from-orange-100 to-surface-container shadow-sm" />
+            <div className="relative flex h-24 w-20 items-center justify-center rounded-2xl border-2 border-primary/35 bg-surface-container-lowest shadow-md">
+              <ShoppingBag className="h-9 w-9 text-primary/75" />
+            </div>
+          </div>
+          <div className="space-y-2">
+            <h1 className="font-headline text-3xl sm:text-4xl text-on-surface">
+              Your bag is waiting for some art!
+            </h1>
+            <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed">
+              Mix and match standard Bengali posters of the same size to unlock global bulk discounts, or pick a special collector edition.
+            </p>
+          </div>
+          <Link
+            to="/shop"
+            className="btn-atelier-cta inline-flex items-center justify-center gap-2 rounded-xl px-7 py-3.5 font-label text-xs sm:text-sm font-semibold tracking-wider focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+          >
+            <span>Continue Shopping</span>
+            <ArrowRight className="w-4 h-4" />
+          </Link>
+        </div>
+      </section>
+    );
+  }
 
   return (
-    <>
-      <header className="page-x pb-2 pt-10">
-        <h1 className="flex flex-wrap items-baseline gap-4 text-5xl md:text-6xl">Your art collection <span className="font-bangla text-2xl text-terracotta">আপনার শিল্প সংগ্রহ</span></h1>
-        <p className="mt-2 text-muted">Review your selected posters before checkout.</p>
-      </header>
-
-      <section className="page-x grid gap-8 py-8 lg:grid-cols-[1fr_380px]">
-        <div>
-          <div className="mb-3 flex items-center justify-between text-sm">
-            <p className="font-semibold">{items.length} {items.length === 1 ? 'artwork' : 'artworks'}</p>
-            <button onClick={clearCart} className="text-muted underline hover:text-danger">Empty bag</button>
+    <div className="min-h-screen bg-surface pb-16 sm:pb-24">
+      <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12">
+        {/* Page Header */}
+        <header className="py-6 sm:py-10 border-b border-surface-container flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="font-label text-xs font-bold uppercase tracking-widest text-primary">
+              Shopping Cart
+            </p>
+            <h1 className="mt-1 flex flex-wrap items-baseline gap-3 font-headline text-3xl sm:text-5xl text-on-surface font-normal">
+              <span>Your Art Collection</span>
+              <span className="font-bengali text-xl sm:text-2xl text-primary font-medium">
+                আপনার শিল্প সংগ্রহ
+              </span>
+            </h1>
+            <p className="mt-1.5 text-xs sm:text-sm text-on-surface-variant">
+              {itemsCount} {itemsCount === 1 ? 'poster' : 'posters'} selected · Prices synced live with the atelier database.
+            </p>
           </div>
-          <ul className="space-y-4">
-            {items.map((i) => (
-              <li key={i.key} className="card flex gap-4 p-4 sm:gap-6 sm:p-5">
-                <Link to={`/product/${i.slug}`} className="w-24 shrink-0 sm:w-32"><PosterArt product={i} /></Link>
-                <div className="flex min-w-0 flex-1 flex-col">
-                  <div className="flex justify-between gap-3">
-                    <div>
-                      <p className="font-bangla text-sm text-terracotta">{i.bn}</p>
-                      <Link to={`/product/${i.slug}`} className="font-serif text-xl leading-snug hover:text-terracotta sm:text-2xl">{i.title}</Link>
-                      <p className="mt-1 text-xs text-muted">Size {i.size} · {i.format === 'teak' ? 'Handcrafted teak frame' : 'Rolled in archival tube'}</p>
-                    </div>
-                    <p className="font-semibold">{formatINR(i.price * i.qty)}</p>
-                  </div>
-                  <div className="mt-auto flex flex-wrap items-center justify-between gap-3 pt-4">
-                    <div className="flex items-center rounded border border-line">
-                      <button className="p-2" onClick={() => setQty(i.key, i.qty - 1)} aria-label="Decrease quantity"><Minus size={15} /></button>
-                      <span className="w-8 text-center text-sm">{i.qty}</span>
-                      <button className="p-2" onClick={() => setQty(i.key, i.qty + 1)} aria-label="Increase quantity"><Plus size={15} /></button>
-                    </div>
-                    <div className="flex gap-4 text-xs text-muted">
-                      <button onClick={() => { toggleWish(i.slug); removeItem(i.key); }} className="inline-flex items-center gap-1 hover:text-terracotta"><Heart size={14} /> Save to wishlist</button>
-                      <button onClick={() => removeItem(i.key)} className="inline-flex items-center gap-1 hover:text-danger"><Trash2 size={14} /> Remove</button>
-                    </div>
-                  </div>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </div>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => refreshPricing({ includeCartItems: true, force: true })}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-surface-container bg-surface-container-low px-3.5 py-2 font-label text-xs font-semibold text-on-surface hover:border-primary/40 hover:text-primary transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${pricingSyncing ? 'animate-spin' : ''}`} />
+              <span>{pricingSyncing ? 'Syncing prices…' : 'Sync prices'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={clearCart}
+              className="font-label text-xs font-semibold text-on-surface-variant underline hover:text-error transition-colors"
+            >
+              Empty bag
+            </button>
+          </div>
+        </header>
 
-        <aside className="card h-fit p-6 lg:sticky lg:top-32">
-          <h2 className="text-2xl">Order summary</h2>
-          <dl className="mt-5 space-y-3 text-sm">
-            <div className="flex justify-between"><dt className="text-muted">Subtotal</dt><dd>{formatINR(subtotal)}</dd></div>
-            {promo && <div className="flex justify-between text-terracotta-dark"><dt className="flex items-center gap-1"><Tag size={14} /> {promo}</dt><dd>-{formatINR(discount)}</dd></div>}
-            <div className="flex justify-between"><dt className="text-muted">Insured pan-India shipping</dt><dd className="font-semibold text-terracotta">Free</dd></div>
-          </dl>
+        {pricingUpdatedNotice && (
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-label text-amber-900" role="status">
+            <span>{pricingUpdatedNotice}</span>
+            <button type="button" onClick={dismissPricingNotice} className="font-bold underline">
+              Dismiss
+            </button>
+          </div>
+        )}
 
-          {promo ? (
-            <button onClick={removePromo} className="mt-4 text-xs text-muted underline">Remove code {promo}</button>
-          ) : (
-            <form onSubmit={apply} className="mt-5">
-              <label className="label" htmlFor="promo">Promo code</label>
-              <div className="flex gap-2">
-                <input id="promo" className="field uppercase" placeholder="BENGAL10" value={code} onChange={(e) => setCode(e.target.value)} />
-                <button className="btn btn-outline h-11 shrink-0">Apply</button>
+        {sizeError && (
+          <div className="mt-5 flex items-center gap-2 rounded-xl border border-error/20 bg-error/10 px-4 py-3 text-xs font-label text-error" role="alert">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{sizeError}</span>
+          </div>
+        )}
+
+        <div className="mt-8 grid gap-8 lg:grid-cols-[1fr_390px] items-start">
+          {/* LEFT: Cart Items */}
+          <div className="space-y-4">
+            {items.map((item, idx) => {
+              const isRemoving = removingIds.has(item.cartItemId);
+              const sizeOptions = getAvailableSizeOptions(item);
+              const currentSizeId = item.selectedSize?.id || 'A4';
+              const isSpecial = item.pricingMode === 'SPECIAL';
+
+              return (
+                <article
+                  key={item.cartItemId}
+                  style={{ animationDelay: `${Math.min(idx * 45, 280)}ms` }}
+                  className={`flex flex-col sm:flex-row gap-4 sm:gap-5 rounded-2xl border border-surface-container bg-surface-container-lowest p-4 sm:p-5 shadow-subtle hover:shadow-atelier transition-all ${
+                    isRemoving ? 'animate-cart-item-out' : 'animate-cart-item-in'
+                  }`}
+                >
+                  {/* Thumbnail */}
+                  <Link
+                    to={`/product/${item.id}`}
+                    className="relative w-24 h-32 sm:w-28 sm:h-36 shrink-0 overflow-hidden rounded-xl border border-surface-container bg-surface-container self-start"
+                  >
+                    <img
+                      src={item.image}
+                      alt={item.title}
+                      className="h-full w-full object-cover transition-transform duration-500 hover:scale-105"
+                    />
+                    <span className="absolute bottom-1.5 left-1.5 rounded bg-black/75 px-1.5 py-0.5 font-label text-[9px] font-bold uppercase text-white">
+                      {currentSizeId}
+                    </span>
+                  </Link>
+
+                  {/* Item Details */}
+                  <div className="flex-1 min-w-0 flex flex-col justify-between gap-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        {item.bengaliTitle && (
+                          <p className="font-bengali text-xs sm:text-sm text-primary font-medium truncate">
+                            {item.bengaliTitle}
+                          </p>
+                        )}
+                        <Link
+                          to={`/product/${item.id}`}
+                          className="font-headline text-lg sm:text-2xl text-on-surface hover:text-primary transition-colors leading-tight block truncate"
+                        >
+                          {item.title}
+                        </Link>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          {isSpecial ? (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-0.5 font-label text-[10px] font-bold text-amber-900">
+                              <Sparkles className="w-3 h-3" /> Special Fixed Price
+                            </span>
+                          ) : (
+                            <span className="rounded-md bg-primary/10 px-2 py-0.5 font-label text-[10px] font-semibold text-primary">
+                              Standard Global{item.globalGroupQuantity ? ` · ${item.globalGroupQuantity} mixed ${currentSizeId}` : ''}
+                            </span>
+                          )}
+                          {!isSpecial && item.bulkDiscountApplied && item.appliedTierLabel && (
+                            <span className="rounded-md bg-emerald-100 px-2 py-0.5 font-label text-[10px] font-bold text-emerald-800">
+                              {item.appliedTierLabel}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <p
+                          key={`cline-${item.cartItemId}-${item.lineTotal}`}
+                          className="font-headline text-xl sm:text-2xl font-semibold text-on-surface animate-price-pop"
+                        >
+                          {formatINRPrice(item.lineTotal ?? item.unitPrice * item.quantity)}
+                        </p>
+                        <p className="font-label text-[11px] text-on-surface-variant">
+                          {formatINRPrice(item.unitPrice)} each
+                          {!isSpecial && item.bulkDiscountApplied && item.regularUnitPrice > item.unitPrice && (
+                            <span className="ml-1 line-through opacity-70">{formatINRPrice(item.regularUnitPrice)}</span>
+                          )}
+                        </p>
+                        {item.bulkSavings > 0 && (
+                          <p className="font-label text-[10px] font-bold text-emerald-700 mt-0.5">
+                            Saved {formatINRPrice(item.bulkSavings)}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Controls row */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-surface-container">
+                      <div className="flex flex-wrap items-center gap-3">
+                        {/* Edit Size */}
+                        {sizeOptions.length > 1 ? (
+                          <div className="inline-flex items-center gap-1.5" role="group" aria-label={`Select size for ${item.title}`}>
+                            <span className="font-label text-[11px] text-on-surface-variant">Size:</span>
+                            {sizeOptions.map((opt) => {
+                              const active = opt.id === currentSizeId;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  aria-pressed={active}
+                                  onClick={() => {
+                                    setSizeError('');
+                                    const res = updateSize(item.cartItemId, opt.id);
+                                    if (res && !res.success && res.error) setSizeError(res.error);
+                                  }}
+                                  className={`rounded-lg border px-2.5 py-1 font-label text-[11px] font-bold transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                                    active
+                                      ? 'border-primary bg-primary text-on-primary shadow-xs'
+                                      : 'border-surface-container bg-surface text-on-surface hover:border-primary/60'
+                                  }`}
+                                >
+                                  {opt.name}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <span className="font-label text-xs text-on-surface-variant">
+                            Size: <strong className="text-on-surface">{currentSizeId}</strong>
+                          </span>
+                        )}
+
+                        {/* Quantity stepper */}
+                        <div className="flex items-center rounded-xl border border-surface-container bg-surface-container-low p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => updateQuantity(item.cartItemId, item.quantity - 1)}
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-on-surface hover:bg-surface active:scale-90 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                            aria-label="Decrease quantity"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span
+                            key={`cq-${item.cartItemId}-${item.quantity}`}
+                            className="w-8 text-center font-label text-xs font-bold text-on-surface animate-price-pop"
+                          >
+                            {item.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => updateQuantity(item.cartItemId, item.quantity + 1)}
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-on-surface hover:bg-surface active:scale-90 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                            aria-label="Increase quantity"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveWithAnimation(item.cartItemId)}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-label text-xs font-semibold text-on-surface-variant hover:bg-error/10 hover:text-error transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-error"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Remove</span>
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+
+          {/* RIGHT: Sticky Order Summary */}
+          <aside className="rounded-3xl border border-surface-container bg-surface-container-low p-6 shadow-subtle lg:sticky lg:top-[132px] space-y-5">
+            <div>
+              <h2 className="font-headline text-2xl text-on-surface">Order Summary</h2>
+              <p className="font-label text-[11px] text-on-surface-variant mt-0.5">
+                Standard posters combine per size. Special editions stay separate.
+              </p>
+            </div>
+
+            {/* Per-Size Standard Global Breakdown */}
+            {orderedGroups.length > 0 && (
+              <div className="space-y-2 border-t border-surface-container pt-4">
+                <p className="font-label text-[10px] font-bold uppercase tracking-widest text-on-surface-variant">
+                  Standard Global Pricing Pools
+                </p>
+                {orderedGroups.map((group) => {
+                  const groupSubtotal = Number((group.unitPrice * group.totalQuantity).toFixed(2));
+                  return (
+                    <div
+                      key={group.size}
+                      className="rounded-xl border border-surface-container bg-surface-container-lowest p-3 space-y-1 text-xs font-label"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-on-surface">
+                          {group.size} · {group.totalQuantity} poster{group.totalQuantity === 1 ? '' : 's'}
+                        </span>
+                        <span className="font-bold text-primary">{formatINRPrice(groupSubtotal)}</span>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] text-on-surface-variant">
+                        <span>{formatINRPrice(group.unitPrice)} each ({group.appliedTierLabel})</span>
+                        {group.regularUnitPrice > group.unitPrice && (
+                          <span className="text-emerald-700 font-semibold">
+                            Save {formatINRPrice((group.regularUnitPrice - group.unitPrice) * group.totalQuantity)}
+                          </span>
+                        )}
+                      </div>
+                      {group.nextTier && (
+                        <p className="text-[10px] text-primary">
+                          Only {group.nextTier.quantity_needed} more {group.size} poster{group.nextTier.quantity_needed === 1 ? '' : 's'} to unlock {formatINRPrice(group.nextTier.tier_price)}/each!
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-              {error && <p className="mt-1.5 text-xs text-danger" role="alert">{error}</p>}
-            </form>
-          )}
+            )}
 
-          <div className="mt-6 flex items-baseline justify-between border-t border-line pt-5">
-            <span className="font-semibold">Total</span>
-            <span className="font-serif text-4xl">{formatINR(total)}</span>
-          </div>
-          <p className="text-xs text-faint">Inclusive of all taxes.</p>
-          <Link to="/checkout" className="btn btn-primary mt-5 w-full">Proceed to checkout</Link>
-          <Link to="/shop" className="mt-3 block text-center text-sm text-muted underline">Continue exploring</Link>
-          <p className="mt-5 flex items-center justify-center gap-1.5 text-xs text-muted"><ShieldCheck size={14} /> 256-bit secure payments</p>
-        </aside>
-      </section>
+            {/* Special Admin-Controlled Items Breakdown */}
+            {specialItems.length > 0 && (
+              <div className="space-y-2 border-t border-surface-container pt-4">
+                <p className="font-label text-[10px] font-bold uppercase tracking-widest text-amber-800">
+                  Special Fixed-Price Editions
+                </p>
+                {specialItems.map((sp) => (
+                  <div
+                    key={sp.cartItemId}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs font-label"
+                  >
+                    <span className="truncate text-amber-950">
+                      {sp.title} ({sp.selectedSize?.id} × {sp.quantity})
+                    </span>
+                    <span className="font-bold text-amber-900 shrink-0">
+                      {formatINRPrice(sp.lineTotal ?? sp.unitPrice * sp.quantity)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
 
-      <section className="page-x section">
-        <SectionHeading title="Complete your gallery wall" to="/shop" linkLabel="View all" />
-        <div className="grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4">{(suggestions || []).map((p) => <ProductCard key={p.slug} product={p} />)}</div>
-      </section>
-    </>
+            {/* Promo Code */}
+            <div className="border-t border-surface-container pt-4">
+              {coupon ? (
+                <div className="flex items-center justify-between rounded-xl border border-primary/20 bg-primary/10 px-3 py-2 text-xs font-label">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-primary">
+                    <Tag className="w-3.5 h-3.5" /> {coupon} ({couponDiscountPercent}% OFF)
+                  </span>
+                  <button type="button" onClick={removeCoupon} className="text-on-surface-variant underline hover:text-error">
+                    Remove
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleApplyCoupon} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={inputCoupon}
+                    onChange={(e) => setInputCoupon(e.target.value)}
+                    placeholder="Promo code (BENGAL10)"
+                    className="flex-1 rounded-xl border border-outline-variant bg-surface px-3 py-2 text-xs uppercase text-on-surface outline-none focus:border-primary"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-xl bg-surface-container-high px-4 py-2 font-label text-xs font-semibold text-on-surface hover:bg-surface-container-highest transition-colors"
+                  >
+                    Apply
+                  </button>
+                </form>
+              )}
+              {couponError && (
+                <p className="mt-1.5 text-[11px] text-error flex items-center gap-1" role="alert">
+                  <AlertCircle className="w-3 h-3" /> {couponError}
+                </p>
+              )}
+            </div>
+
+            {/* Totals */}
+            <dl className="space-y-2 border-t border-surface-container pt-4 text-sm font-label">
+              <div className="flex justify-between">
+                <dt className="text-on-surface-variant">Subtotal</dt>
+                <dd className="font-semibold text-on-surface">{formatINRPrice(subtotal)}</dd>
+              </div>
+              {bulkSavings > 0 && (
+                <div className="flex justify-between text-emerald-700 font-semibold">
+                  <dt>Bulk Discount Savings</dt>
+                  <dd>-{formatINRPrice(bulkSavings)}</dd>
+                </div>
+              )}
+              {discount > 0 && (
+                <div className="flex justify-between text-tertiary">
+                  <dt>Promo Discount ({coupon})</dt>
+                  <dd>-{formatINRPrice(discount)}</dd>
+                </div>
+              )}
+              <div className="flex justify-between">
+                <dt className="text-on-surface-variant">Shipping</dt>
+                <dd className="font-semibold text-on-surface">
+                  {shipping === 0 ? <span className="text-secondary font-bold">FREE</span> : formatINRPrice(shipping)}
+                </dd>
+              </div>
+              <div className="flex items-baseline justify-between border-t border-surface-container pt-3">
+                <dt className="font-headline text-xl font-semibold text-on-surface">Total</dt>
+                <dd key={`ctot-${total}`} className="font-headline text-3xl font-bold text-primary animate-price-pop">
+                  {formatINRPrice(total)}
+                </dd>
+              </div>
+            </dl>
+
+            <button
+              type="button"
+              onClick={handleCheckout}
+              className="btn-atelier-cta w-full py-3.5 px-6 rounded-xl font-label text-xs sm:text-sm font-semibold tracking-wider flex items-center justify-center gap-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+            >
+              {!isAuthenticated && <Lock className="w-3.5 h-3.5 opacity-80" />}
+              <span>{isAuthenticated ? 'Proceed to Checkout' : 'Sign In & Proceed to Checkout'}</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+
+            <Link
+              to="/shop"
+              className="block text-center font-label text-xs font-semibold text-on-surface-variant underline hover:text-primary"
+            >
+              Continue Shopping
+            </Link>
+
+            <p className="flex items-center justify-center gap-1.5 font-label text-[10px] text-on-surface-variant">
+              <ShieldCheck className="w-3.5 h-3.5 text-primary" />
+              <span>Final total is recalculated securely by our server at checkout</span>
+            </p>
+          </aside>
+        </div>
+      </div>
+    </div>
   );
 }

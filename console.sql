@@ -318,3 +318,21 @@ CREATE INDEX IF NOT EXISTS idx_guardiantoken_expires_at ON accounts_guardianveri
 
 
 
+-- 23/12/2026 01:12am
+
+
+BEGIN;
+
+-- 1. Remove the OTP and verification token table
+DROP TABLE IF EXISTS accounts_guardianverificationtoken CASCADE;
+
+-- 2. Remove guardian verification-related columns
+ALTER TABLE accounts_customerguardian
+    DROP COLUMN IF EXISTS verification_status,
+    DROP COLUMN IF EXISTS verification_method,
+    DROP COLUMN IF EXISTS verified_at;
+
+-- 3. Remove verification-related indexes if they exist
+DROP INDEX IF EXISTS idx_customerguardian_status;
+
+COMMIT;

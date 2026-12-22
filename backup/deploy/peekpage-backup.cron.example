@@ -1,0 +1,11 @@
+# Alternative cron schedule (if systemd timers are not used)
+# Install into /etc/cron.d/peekpage-backup (chmod 644, owner root)
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+CRON_TZ=Asia/Kolkata
+
+# Daily encrypted backup at 2:00 AM Asia/Kolkata
+0 2 * * * peekpage-backup PEEKPAGE_BACKUP_CONFIG=/etc/peekpage-backup/backup.conf /srv/peekpage/backup/scripts/create_backup.sh --type scheduled >> /var/backups/peekpage/logs/cron.log 2>&1
+
+# Weekly full Restic integrity check (Sunday 3:30 AM Asia/Kolkata)
+30 3 * * 0 peekpage-backup PEEKPAGE_BACKUP_CONFIG=/etc/peekpage-backup/backup.conf /srv/peekpage/backup/scripts/verify_backup.sh --full >> /var/backups/peekpage/logs/cron.log 2>&1

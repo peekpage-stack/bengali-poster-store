@@ -6,7 +6,7 @@ Handles validation and serialization for website content management.
 
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from rest_framework import serializers
-from .models import SiteContent, SiteSetting, SocialMediaLink, StoreSettings
+from .models import ContactInquiry, SiteContent, SiteSetting, SocialMediaLink, StoreSettings
 
 
 class SiteContentSerializer(serializers.ModelSerializer):
@@ -23,6 +23,8 @@ class SiteContentSerializer(serializers.ModelSerializer):
             'title_bn',
             'content_en',
             'content_bn',
+            'is_published',
+            'effective_date',
             'updated_at',
         ]
         read_only_fields = ['id', 'updated_at']
@@ -41,6 +43,8 @@ class SiteContentCreateUpdateSerializer(serializers.ModelSerializer):
             'title_bn',
             'content_en',
             'content_bn',
+            'is_published',
+            'effective_date',
         ]
 
     def validate_key(self, value):
@@ -88,12 +92,32 @@ class SocialMediaLinkSerializer(serializers.ModelSerializer):
 
     def validate_platform(self, value):
         """Validate platform is known."""
-        valid_platforms = ['facebook', 'instagram', 'twitter', 'youtube', 'linkedin', 'tiktok']
+        valid_platforms = ['facebook', 'instagram', 'twitter', 'youtube', 'linkedin', 'tiktok', 'whatsapp']
         if value.lower() not in valid_platforms:
             raise serializers.ValidationError(
                 f"Invalid platform. Must be one of: {', '.join(valid_platforms)}"
             )
         return value.lower()
+
+
+class ContactInquirySerializer(serializers.ModelSerializer):
+    """
+    Admin serializer for customer Contact Us submissions.
+    """
+
+    class Meta:
+        model = ContactInquiry
+        fields = [
+            'id',
+            'full_name',
+            'email',
+            'order_id',
+            'subject',
+            'message',
+            'status',
+            'created_at',
+        ]
+        read_only_fields = ['id', 'full_name', 'email', 'order_id', 'subject', 'message', 'created_at']
 
 
 class StoreSettingsSerializer(serializers.ModelSerializer):

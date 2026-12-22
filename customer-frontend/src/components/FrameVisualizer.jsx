@@ -1,35 +1,37 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ZoomIn,
   Sparkles,
   Layers,
   BookOpen,
   Armchair,
-  Grid
+  Grid,
+  X,
 } from 'lucide-react';
 import { PRODUCT_SIZES } from '../services/api';
+import { formatINRPrice } from '../utils/posterPricing';
 
 const ROOM_PREVIEWS = [
   {
     id: 'gallery',
-    name: 'Clean Wall',
+    name: 'Gallery Wall',
     icon: Grid,
-    bgClass: 'bg-[#ede8df]',
-    description: 'Clean wall with warm natural light',
+    wallClass: 'wall-gallery',
+    description: 'Clean sunlit gallery wall',
   },
   {
     id: 'living',
     name: 'Living Room',
     icon: Armchair,
-    bgClass: 'bg-[#e4ded5]',
-    description: 'Above a living room sofa',
+    wallClass: 'wall-living',
+    description: 'Warm living room above a sofa',
   },
   {
     id: 'study',
-    name: 'Study Room',
+    name: 'Study',
     icon: BookOpen,
-    bgClass: 'bg-[#d8d0c3]',
-    description: 'Study with warm wood elements',
+    wallClass: 'wall-study',
+    description: 'Quiet study above a wooden desk',
   },
 ];
 
@@ -41,15 +43,45 @@ export default function FrameVisualizer({
 }) {
   const [activeRoom, setActiveRoom] = useState(ROOM_PREVIEWS[0]);
   const [zoomModalOpen, setZoomModalOpen] = useState(false);
-  const [imageFailed, setImageFailed] = useState(false);
+  const [zoomOrigin, setZoomOrigin] = useState('50% 50%');
+  const [isMagnified, setIsMagnified] = useState(false);
+  const [failedImageSrc, setFailedImageSrc] = useState(null);
+  const imageFailed = Boolean(product?.image && failedImageSrc === product.image);
 
-  const renderPosterImage = (className, alt) => (
+  useEffect(() => {
+    if (!zoomModalOpen) return undefined;
+    const handleKey = (e) => {
+      if (e.key === 'Escape') setZoomModalOpen(false);
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [zoomModalOpen]);
+
+  const handleZoomMove = (e) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / rect.width) * 100;
+    const y = ((e.clientY - rect.top) / rect.height) * 100;
+    setZoomOrigin(`${Math.max(0, Math.min(100, x))}% ${Math.max(0, Math.min(100, y))}%`);
+  };
+
+  const renderPosterImage = (className, alt, isPrimary = true, style = undefined) => (
     product.image && !imageFailed ? (
       <img
         src={product.image}
-        alt={alt}
+        alt={product.imageAlt || `${alt} – Bengali poster print by PeekPage`}
+        width={600}
+        height={800}
+        loading={isPrimary ? 'eager' : 'lazy'}
+        fetchPriority={isPrimary ? 'high' : undefined}
+        decoding="async"
         className={className}
-        onError={() => setImageFailed(true)}
+        style={style}
+        onError={() => setFailedImageSrc(product.image)}
       />
     ) : (
       <div className={`${className} flex items-center justify-center bg-surface-container px-4 text-center text-xs text-on-surface-variant`}>
@@ -58,183 +90,259 @@ export default function FrameVisualizer({
     )
   );
 
-  // Scale simulation based on poster size
+  // Realistic relative scale simulation (unframed poster proportions)
   const getSizeScaleStyle = () => {
     switch (selectedSize.id) {
       case 'A5':
-        return 'max-w-[180px] xs:max-w-[210px] sm:max-w-[260px]';
+        return 'max-w-[165px] xs:max-w-[195px] sm:max-w-[235px]';
       case 'A4':
-        return 'max-w-[220px] xs:max-w-[260px] sm:max-w-[340px]';
+        return 'max-w-[215px] xs:max-w-[250px] sm:max-w-[315px]';
       case 'A3':
-        return 'max-w-[270px] xs:max-w-[320px] sm:max-w-[420px]';
+        return 'max-w-[260px] xs:max-w-[305px] sm:max-w-[395px]';
       default:
-        return 'max-w-[220px] xs:max-w-[260px] sm:max-w-[340px]';
+        return 'max-w-[215px] xs:max-w-[250px] sm:max-w-[315px]';
     }
   };
 
   return (
-    <div className="flex flex-col gap-4 sm:gap-6 w-full max-w-full">
-      {/* Visualizer Display Canvas */}
+    <div className="flex w-full max-w-full flex-col gap-4 sm:gap-5">
+      {/* Visualizer Display Stage */}
       <div
-        className={`relative w-full aspect-[4/5] sm:aspect-square lg:aspect-[4/4.5] rounded-2xl overflow-hidden transition-all duration-700 flex flex-col items-center justify-center p-4 sm:p-8 lg:p-10 ${activeRoom.bgClass} shadow-subtle border border-surface-container`}
+        className={`relative flex aspect-[4/5] w-full flex-col items-center justify-center overflow-hidden rounded-3xl border border-surface-container p-6 pt-14 pb-16 shadow-atelier transition-all duration-700 sm:aspect-square sm:p-10 sm:pt-16 sm:pb-20 lg:aspect-[4/4.3] ${activeRoom.wallClass}`}
       >
-        {/* Ambient Room Furniture */}
-        {activeRoom.id === 'living' && (
-          <div className="absolute bottom-0 inset-x-4 sm:inset-x-16 h-10 sm:h-14 bg-surface-container-high/80 rounded-t-3xl shadow-md border-t border-white/30 backdrop-blur-sm pointer-events-none flex items-center justify-center">
-            <span className="text-[9px] sm:text-[10px] uppercase font-label tracking-widest text-on-surface-variant/70 truncate px-2">
-              Sofa Reference Line
-            </span>
-          </div>
-        )}
+        {/* Subtle wall paper grain overlay */}
+        <div className="pointer-events-none absolute inset-0 paper-grain opacity-70" aria-hidden="true" />
 
-        {activeRoom.id === 'study' && (
-          <div className="absolute bottom-0 inset-x-0 h-8 sm:h-10 bg-[#543b27]/80 backdrop-blur-sm border-t-2 border-[#7a5839] pointer-events-none flex items-center justify-center">
-            <span className="text-[8px] sm:text-[9px] uppercase font-label tracking-widest text-white/70 truncate px-2">
-              Study Desk
-            </span>
-          </div>
-        )}
-
-        {/* Ambient Overhead Light */}
-        <div className="absolute top-0 inset-x-1/4 h-24 bg-gradient-to-b from-white/40 to-transparent blur-xl pointer-events-none" />
-
-        {/* Poster Display */}
+        {/* Ambient overhead gallery spotlight */}
         <div
-          className={`relative z-10 w-full ${getSizeScaleStyle()} transition-all duration-500 ease-out`}
+          className="pointer-events-none absolute -top-6 left-1/2 h-40 w-3/4 -translate-x-1/2 rounded-full bg-white/45 blur-3xl transition-opacity duration-700"
+          aria-hidden="true"
+        />
+
+        {/* Room Environment Silhouette Hints */}
+        <div
+          className={`pointer-events-none absolute inset-x-6 bottom-0 h-11 rounded-t-3xl border-t border-white/40 bg-secondary-container/85 shadow-[0_-8px_24px_-12px_rgba(58,48,42,0.2)] backdrop-blur-sm transition-all duration-500 sm:inset-x-14 sm:h-14 ${
+            activeRoom.id === 'living' ? 'translate-y-0 opacity-100' : 'translate-y-6 opacity-0'
+          }`}
+          aria-hidden="true"
         >
-          <div className="transition-all duration-300 rounded-sm overflow-hidden shadow-xl border-2 border-stone-800/20">
-            <div className="relative aspect-[3/4] w-full overflow-hidden bg-surface-container group">
+          <div className="flex h-full items-center justify-center">
+            <span className="font-label text-[10px] font-medium uppercase tracking-[0.2em] text-on-surface-variant">
+              Sofa Scale Reference
+            </span>
+          </div>
+        </div>
+
+        <div
+          className={`pointer-events-none absolute inset-x-0 bottom-0 h-9 border-t-2 border-primary-dark/60 bg-on-surface/85 shadow-[0_-8px_24px_-12px_rgba(17,17,17,0.4)] backdrop-blur-sm transition-all duration-500 sm:h-11 ${
+            activeRoom.id === 'study' ? 'translate-y-0 opacity-100' : 'translate-y-6 opacity-0'
+          }`}
+          aria-hidden="true"
+        >
+          <div className="flex h-full items-center justify-center">
+            <span className="font-label text-[10px] font-medium uppercase tracking-[0.2em] text-surface/80">
+              Study Desk Reference
+            </span>
+          </div>
+        </div>
+
+        {/* Unframed Poster Print Presentation */}
+        <div
+          className={`relative z-10 w-full transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${getSizeScaleStyle()}`}
+        >
+          {/* Soft realistic wall shadow beneath poster sheet */}
+          <div
+            className="pointer-events-none absolute -inset-x-2 -bottom-3 top-3 rounded-lg bg-ink/20 blur-xl transition-all duration-500"
+            aria-hidden="true"
+          />
+
+          <div
+            key={selectedSize.id}
+            className="relative overflow-hidden rounded-[3px] bg-surface-container-lowest p-[4px] sm:p-[6px] shadow-gallery ring-1 ring-black/10 animate-price-pop"
+          >
+            <div className="group relative aspect-[3/4] w-full overflow-hidden bg-surface-container">
               {renderPosterImage(
-                'w-full h-full object-cover transition-transform duration-700 group-hover:scale-105',
+                'h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.03]',
                 product.title,
               )}
 
-              {/* Size Tag */}
-              <div className="absolute top-2 right-2 bg-primary/90 text-white text-[7px] sm:text-[8px] font-label font-bold uppercase tracking-wider px-1.5 sm:px-2 py-0.5 rounded shadow-sm backdrop-blur-xs">
-                {selectedSize.id} Poster
-              </div>
+              {/* Subtle paper sheen */}
+              <div
+                className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-transparent via-white/5 to-white/15"
+                aria-hidden="true"
+              />
 
-              {/* Zoom Button */}
+              {/* Size pill moved to top-left so it never collides with top-right room controls */}
+              <span className="absolute left-2 top-2 rounded-full bg-primary/92 px-2 py-0.5 font-label text-[9px] font-bold uppercase tracking-wider text-white shadow-sm backdrop-blur-xs">
+                {selectedSize.id} · Unframed
+              </span>
+
+              {/* Zoom Trigger */}
               <button
+                type="button"
                 onClick={() => setZoomModalOpen(true)}
-                className="absolute bottom-2 left-2 flex items-center gap-1 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded bg-black/75 hover:bg-black text-white text-[9px] sm:text-[10px] font-label font-medium backdrop-blur-sm transition-all"
+                aria-label="Inspect poster close-up"
+                className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-full bg-ink/75 px-2.5 py-1 font-label text-[10px] font-medium text-white backdrop-blur-sm transition-all hover:bg-ink hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
               >
-                <ZoomIn className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-primary-fixed" />
-                <span className="hidden xs:inline">Zoom In</span>
+                <ZoomIn className="h-3 w-3 text-primary-fixed" />
+                <span className="hidden xs:inline">Inspect</span>
               </button>
             </div>
           </div>
         </div>
 
-        {/* Room Selector */}
-        <div className="absolute top-2 right-2 sm:top-4 sm:right-4 flex items-center gap-1 bg-surface-container-lowest/90 backdrop-blur-md p-1 rounded-xl shadow-sm border border-surface-container z-20">
+        {/* Room Environment Selector (Top Center-Right, clear of poster badge) */}
+        <div
+          className="absolute right-3 top-3 z-20 flex items-center gap-1 rounded-2xl border border-surface-container bg-surface-container-lowest/92 p-1 shadow-sm backdrop-blur-md sm:right-4 sm:top-4"
+          role="group"
+          aria-label="Preview room setting"
+        >
           {ROOM_PREVIEWS.map((room) => {
             const Icon = room.icon;
             const isActive = activeRoom.id === room.id;
             return (
               <button
                 key={room.id}
+                type="button"
                 onClick={() => setActiveRoom(room)}
-                className={`p-1.5 sm:p-2 rounded-lg text-xs font-label flex items-center gap-1.5 transition-all ${
+                aria-pressed={isActive}
+                aria-label={room.name}
+                title={room.description}
+                className={`flex items-center gap-1.5 rounded-xl px-2 py-1.5 font-label text-[11px] font-medium transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:px-2.5 ${
                   isActive
                     ? 'bg-primary text-on-primary shadow-xs'
-                    : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container'
+                    : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface'
                 }`}
-                title={room.description}
               >
-                <Icon className="w-3.5 h-3.5" />
+                <Icon className="h-3.5 w-3.5" />
                 <span className="hidden md:inline">{room.name}</span>
               </button>
             );
           })}
         </div>
 
-        {/* Dimension Indicator */}
-        <div className="absolute bottom-2 left-2 sm:bottom-4 sm:left-4 bg-surface-container-lowest/90 backdrop-blur-md px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-[10px] sm:text-xs font-label text-on-surface shadow-sm border border-surface-container flex items-center gap-1.5 sm:gap-2 z-20">
-          <Layers className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-primary flex-shrink-0" />
-          <span className="truncate max-w-[120px] sm:max-w-none">{selectedSize.dimensions}</span>
+        {/* Dimension Scale Pill (Top Left on canvas, clear of poster) */}
+        <div className="absolute left-3 top-3 z-20 inline-flex items-center gap-1.5 rounded-2xl border border-surface-container bg-surface-container-lowest/92 px-2.5 py-1.5 font-label text-[10px] font-medium text-on-surface shadow-sm backdrop-blur-md sm:left-4 sm:top-4 sm:px-3 sm:text-xs">
+          <Layers className="h-3.5 w-3.5 shrink-0 text-primary" />
+          <span className="max-w-[115px] truncate sm:max-w-none">
+            {selectedSize.dimensions || selectedSize.name}
+          </span>
         </div>
       </div>
 
-      {/* Size Selection */}
-      <div className="bg-surface-container-low p-3.5 sm:p-5 rounded-2xl border border-surface-container space-y-2.5 sm:space-y-3">
-        <label className="text-[11px] sm:text-xs uppercase font-label font-bold tracking-wider text-on-surface block">
-          Choose Poster Size
-        </label>
-        <div className="grid grid-cols-3 gap-2 sm:gap-3">
+      {/* Size Switcher Strip */}
+      <div className="rounded-2xl border border-surface-container bg-surface-container-low/90 p-3.5 sm:p-5 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-label text-[11px] font-bold uppercase tracking-widest text-on-surface sm:text-xs">
+            Preview Poster Size
+          </span>
+          <span className="font-label text-[11px] text-on-surface-variant">
+            {activeRoom.name} · Unframed print
+          </span>
+        </div>
+        <div className="grid grid-cols-3 gap-2 sm:gap-3" role="radiogroup" aria-label="Preview poster size">
           {availableSizes.map((size) => {
             const isSelected = selectedSize.id === size.id;
             return (
               <button
                 key={size.id}
+                type="button"
+                role="radio"
+                aria-checked={isSelected}
                 onClick={() => setSelectedSize(size)}
-                className={`p-3 sm:p-4 rounded-xl border text-center transition-all ${
+                className={`relative rounded-xl border p-3 text-center transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:p-3.5 ${
                   isSelected
-                    ? 'bg-surface-container-lowest border-primary ring-1 ring-primary shadow-sm'
-                    : 'bg-surface border-surface-container hover:bg-surface-container'
+                    ? 'border-primary bg-surface-container-lowest shadow-subtle ring-1 ring-primary -translate-y-0.5'
+                    : 'border-surface-container bg-surface hover:border-primary/40 hover:bg-surface-container'
                 }`}
               >
-                <div className="flex items-center justify-center gap-1.5">
-                  <span className="text-sm sm:text-base font-headline font-bold text-on-surface">
+                <div className="flex flex-wrap items-center justify-center gap-1">
+                  <span className="font-headline text-sm font-bold text-on-surface sm:text-base">
                     {size.name}
                   </span>
                   {size.isPopular && (
-                    <span className="text-[7px] sm:text-[8px] bg-primary/10 text-primary font-bold px-1.5 py-0.2 rounded uppercase">
+                    <span className="rounded-full bg-primary/12 px-1.5 py-0.5 font-label text-[8px] font-bold uppercase tracking-wide text-primary sm:text-[9px]">
                       Popular
                     </span>
                   )}
                 </div>
-                <span className="text-[9px] sm:text-[10px] text-on-surface-variant block mt-0.5">
-                  {size.dimensions}
-                </span>
+                {size.dimensions && (
+                  <span className="mt-0.5 block font-label text-[9px] text-on-surface-variant sm:text-[10px]">
+                    {size.dimensions}
+                  </span>
+                )}
+                {size.basePrice > 0 && (
+                  <span className="mt-1 block font-label text-[11px] font-bold text-primary sm:text-xs">
+                    {formatINRPrice(size.basePrice)}
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* Zoom Modal */}
+      {/* Interactive Close-Up Zoom Modal */}
       {zoomModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="poster-zoom-title"
+        >
           <div
-            className="fixed inset-0 bg-black/60 backdrop-blur-md"
+            className="fixed inset-0 bg-ink/70 backdrop-blur-md animate-backdrop-in"
             onClick={() => setZoomModalOpen(false)}
+            aria-hidden="true"
           />
-          <div className="relative w-full max-w-xl bg-surface rounded-2xl shadow-2xl p-4 sm:p-6 border border-surface-container z-10 space-y-3 sm:space-y-4 animate-in zoom-in-95 duration-200">
+          <div className="relative z-10 w-full max-w-xl space-y-4 rounded-3xl border border-surface-container bg-surface p-4 shadow-2xl sm:p-6 animate-in zoom-in-95">
             <div className="flex items-center justify-between border-b border-surface-container pb-3">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 sm:w-5 sm:h-5 text-primary" />
-                <h3 className="font-headline text-lg sm:text-xl text-on-surface font-semibold">
-                  Poster Close-Up
+              <div className="flex items-center gap-2 min-w-0">
+                <Sparkles className="h-4 w-4 shrink-0 text-primary sm:h-5 sm:w-5" />
+                <h3
+                  id="poster-zoom-title"
+                  className="truncate font-headline text-lg font-medium text-on-surface sm:text-xl"
+                >
+                  {product.title} — Close-Up
                 </h3>
               </div>
               <button
+                type="button"
                 onClick={() => setZoomModalOpen(false)}
-                className="text-on-surface-variant hover:text-on-surface text-xs font-label font-bold px-2 py-1 rounded"
+                aria-label="Close zoom preview"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
               >
-                ✕ Close
+                <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="relative aspect-[3/4] w-full rounded-xl overflow-hidden shadow-inner border border-surface-container">
+            <div
+              className="relative aspect-[3/4] max-h-[65vh] w-full mx-auto overflow-hidden rounded-2xl border border-surface-container bg-surface-container shadow-inner cursor-zoom-in"
+              onMouseMove={handleZoomMove}
+              onMouseEnter={() => setIsMagnified(true)}
+              onMouseLeave={() => {
+                setIsMagnified(false);
+                setZoomOrigin('50% 50%');
+              }}
+              onClick={() => setIsMagnified((v) => !v)}
+            >
               {renderPosterImage(
-                'w-full h-full object-cover scale-125 transform origin-center transition-transform hover:scale-150 cursor-crosshair',
-                'Poster Close-Up',
+                'h-full w-full object-cover transition-transform duration-300 ease-out',
+                `${product.title} close-up`,
+                false,
+                {
+                  transformOrigin: zoomOrigin,
+                  transform: isMagnified ? 'scale(2)' : 'scale(1)',
+                },
               )}
-              <div className="absolute bottom-2 right-2 bg-black/80 text-white text-[8px] sm:text-[9px] font-label px-2 py-1 rounded">
-                Hover to magnify
-              </div>
+              <span className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-ink/80 px-3 py-1 font-label text-[10px] font-medium text-white backdrop-blur-sm">
+                {isMagnified ? 'Move cursor or click to reset' : 'Hover or click to magnify artwork'}
+              </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-3 text-xs font-label text-on-surface-variant pt-2">
-              <div className="p-2.5 sm:p-3 rounded-lg bg-surface-container">
-                <span className="block font-bold text-on-surface">Paper</span>
-                <span>Premium quality thick & durable paper</span>
-              </div>
-              <div className="p-2.5 sm:p-3 rounded-lg bg-surface-container">
-                <span className="block font-bold text-on-surface">Print</span>
-                <span>Vibrant long lasting colors</span>
-              </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-label text-on-surface-variant">
+              <span>Size preview: <strong className="text-on-surface">{selectedSize.name}</strong> ({selectedSize.dimensions})</span>
+              <span className="text-[11px]">Unframed poster print · Colours may vary slightly across screens</span>
             </div>
           </div>
         </div>

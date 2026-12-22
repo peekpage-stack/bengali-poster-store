@@ -28,9 +28,16 @@ from .token_bucket import TokenBucket
 # - Anonymous / General API: 60 burst, 2 tokens per second. Cost=1.
 # -----------------------------------------------------------------------
 
+_IS_DEV = getattr(settings, 'APP_ENV', 'development') == 'development'
+
 ENDPOINT_BUCKETS = {
     'auth_login': TokenBucket(capacity=5, refill_rate=5.0 / (15 * 60), cost=1.0, ttl_seconds=1800),
-    'auth_register': TokenBucket(capacity=3, refill_rate=3.0 / (30 * 60), cost=1.0, ttl_seconds=3600),
+    'auth_register': TokenBucket(
+        capacity=30 if _IS_DEV else 10,
+        refill_rate=(60.0 if _IS_DEV else 20.0) / 3600.0,
+        cost=1.0,
+        ttl_seconds=3600,
+    ),
     'auth_password_reset': TokenBucket(capacity=3, refill_rate=3.0 / (30 * 60), cost=1.0, ttl_seconds=3600),
     'auth_otp': TokenBucket(capacity=5, refill_rate=5.0 / (10 * 60), cost=1.0, ttl_seconds=1800),
     'order_create': TokenBucket(capacity=5, refill_rate=1.0 / 30.0, cost=1.0, ttl_seconds=600),

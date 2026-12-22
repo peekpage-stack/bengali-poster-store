@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Copy, Package, RefreshCw, Truck } from 'lucide-react';
+import { ArrowLeft, Package, RefreshCw, Truck } from 'lucide-react';
 import CustomerRoute from '../components/CustomerRoute';
 import OrderStatusTimeline from '../components/OrderStatusTimeline';
+import DeliveryBoyAnimation from '../components/DeliveryBoyAnimation';
+import CourierTrackingCard from '../components/CourierTrackingCard';
 import { useAuth } from '../context/AuthContext';
 import { ordersApi } from '../services/api';
 import { formatOrderAmount, formatOrderDate, getOrderStatusInfo } from '../utils/orderStatus';
@@ -42,7 +44,6 @@ function TrackingDetails({ id }) {
   const orderId = String(id ?? '');
   const validOrderId = /^[1-9]\d*$/.test(orderId);
   const [reloadVersion, setReloadVersion] = useState(0);
-  const [copyMessage, setCopyMessage] = useState('');
   const [request, setRequest] = useState({
     customerId: '',
     orderId: '',
@@ -97,6 +98,22 @@ function TrackingDetails({ id }) {
     };
   }, [customerId, orderId, reloadVersion, validOrderId]);
 
+  // Lightweight polling (20s while visible) + refresh on tab return; stops automatically on unmount
+  useEffect(() => {
+    if (!validOrderId) return undefined;
+    const refreshIfVisible = () => {
+      if (document.visibilityState === 'visible') {
+        setReloadVersion((version) => version + 1);
+      }
+    };
+    const timer = setInterval(refreshIfVisible, 20000);
+    document.addEventListener('visibilitychange', refreshIfVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshIfVisible);
+    };
+  }, [validOrderId]);
+
   const currentRequest = request.customerId === customerId && request.orderId === orderId;
   const order = currentRequest ? request.order : null;
   const loading = validOrderId && (!currentRequest || (!order && request.loading));
@@ -106,19 +123,8 @@ function TrackingDetails({ id }) {
   const status = order ? getOrderStatusInfo(order.status) : null;
 
   const refresh = () => {
-    setCopyMessage('');
     setRequest((previous) => ({ ...previous, loading: true, refreshError: '' }));
     setReloadVersion((version) => version + 1);
-  };
-
-  const copyTrackingNumber = async () => {
-    if (!order?.tracking_number) return;
-    try {
-      await navigator.clipboard.writeText(order.tracking_number);
-      setCopyMessage('Tracking number copied.');
-    } catch {
-      setCopyMessage('Could not copy the tracking number on this device.');
-    }
   };
 
   return (
@@ -185,8 +191,14 @@ function TrackingDetails({ id }) {
             </p>
           )}
 
+          <div className="mt-6">
+            <DeliveryBoyAnimation status={order.status} updatedAt={order.latest_status_at || order.updated_at} />
+          </div>
+
           <div className="mt-6 grid items-start gap-6 lg:grid-cols-12">
             <div className="space-y-6 lg:col-span-7">
+              <CourierTrackingCard order={order} />
+
               <section className="rounded-3xl border border-surface-container bg-surface-container-lowest p-5 shadow-subtle sm:p-7">
                 <div className="flex items-center gap-2 border-b border-surface-container pb-4">
                   <Truck className="h-5 w-5 text-primary" />
@@ -196,46 +208,8 @@ function TrackingDetails({ id }) {
                   <OrderStatusTimeline status={order.status} statusHistory={order.status_history} />
                 </div>
                 <p className="mt-4 text-xs text-on-surface-variant">
-                  Status was last retrieved from your order record. No live courier location or delivery estimate is available.
+                  Automatically checks for updates every 20 seconds while this page is open.
                 </p>
-              </section>
-
-              <section className="rounded-3xl border border-surface-container bg-surface-container-lowest p-5 shadow-subtle sm:p-7">
-                <h2 className="font-headline text-xl font-semibold text-on-surface">Courier details</h2>
-                <div className="mt-4 space-y-4 text-sm">
-                  <div>
-                    <p className="text-xs text-on-surface-variant">Courier partner</p>
-                    <p className="mt-1 font-medium text-on-surface">
-                      {order.courier_name || 'Courier partner not assigned yet.'}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-on-surface-variant">Tracking number</p>
-                    {order.tracking_number ? (
-                      <div className="mt-1 flex flex-wrap items-center gap-2">
-                        <span className="break-all font-mono font-semibold text-on-surface">{order.tracking_number}</span>
-                        <button
-                          type="button"
-                          onClick={copyTrackingNumber}
-                          className="inline-flex items-center gap-1 rounded-md border border-surface-container px-2 py-1 text-[11px] text-primary hover:bg-surface-container"
-                        >
-                          <Copy className="h-3 w-3" /> Copy
-                        </button>
-                      </div>
-                    ) : (
-                      <p className="mt-1 text-on-surface-variant">
-                        Tracking details will be available once your order has been dispatched.
-                      </p>
-                    )}
-                    {copyMessage && <p className="mt-1 text-xs text-on-surface-variant" role="status">{copyMessage}</p>}
-                  </div>
-                  {order.delivery_notes && (
-                    <div>
-                      <p className="text-xs text-on-surface-variant">Delivery information</p>
-                      <p className="mt-1 break-words text-on-surface">{order.delivery_notes}</p>
-                    </div>
-                  )}
-                </div>
               </section>
 
               <section className="rounded-3xl border border-surface-container bg-surface-container-lowest p-5 shadow-subtle sm:p-7">

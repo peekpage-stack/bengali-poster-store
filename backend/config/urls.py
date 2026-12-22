@@ -4,6 +4,7 @@ from django.conf import settings
 from django.conf.urls.static import static
 from django.http import JsonResponse
 from . import health
+from apps.site_content import seo_views
 
 
 def api_root(request):
@@ -81,8 +82,17 @@ urlpatterns = [
     # Admin Portal - Reports & Analytics
     path('api/admin-portal/reports/', include('apps.orders.report_urls')),
 
+    # Admin Portal - Backup & Disaster Recovery
+    path('api/admin-portal/backups/', include('apps.backups.urls')),
+
     # Public Site Content (no auth required)
     path('api/site-content/', include('apps.site_content.urls')),
+
+    # Technical SEO, AEO & crawler-friendly HTML renderer (dynamic from PostgreSQL)
+    path('sitemap.xml', seo_views.sitemap_xml, name='sitemap_xml'),
+    path('robots.txt', seo_views.robots_txt, name='robots_txt'),
+    path('llms.txt', seo_views.llms_txt, name='llms_txt'),
+    path('seo/render/', seo_views.seo_prerender_view, name='seo_prerender'),
 ]
 
 # When in DEBUG mode, allow Django to serve media files directly for local development

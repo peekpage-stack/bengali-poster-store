@@ -255,13 +255,43 @@ class AdminRoleDetailView(APIView):
                     {'detail': 'Reassign or deactivate administrators using this role first.'},
                     status=status.HTTP_409_CONFLICT,
                 )
+            import uuid
+            from apps.undo.models import UNDO_WINDOW_SECONDS, UndoAction
+            undo_action_id = str(uuid.uuid4())
+            msg = f'Role "{role.get("name", role_id)}" deleted successfully.'
+            UndoAction.objects.create(
+                action_id=undo_action_id,
+                action_type='ADMIN_ROLE_DELETE',
+                admin_username=request.admin_user['username'],
+                admin_id=str(request.admin_user.get('_id', '')),
+                affected_record_id=role_id,
+                affected_record_type='AdminRole',
+                description=msg,
+                previous_state={
+                    'id': role.get('id', role_id),
+                    'name': role.get('name', role_id),
+                    'permissions': list(role.get('permissions', [])),
+                },
+                restoration_data={'deleted': True},
+                expiry_at=django_timezone.now() + django_timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
+            )
             get_roles_collection().delete_one({'id': role_id})
             get_admin_logs_collection().insert_one({
                 'admin': request.admin_user['username'],
+                'admin_id': str(request.admin_user.get('_id', '')),
                 'action': 'ADMIN_ROLE_DELETED',
                 'target_role': role_id,
+                'record_type': 'AdminRole',
+                'record_id': role_id,
+                'status': 'pending_undo',
                 'timestamp': django_timezone.now(),
             })
         except PyMongoError:
             return Response({'detail': 'Role could not be deleted.'}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
-        return Response(status=status.HTTP_204_NO_CONTENT)
+        return Response({
+            'message': msg,
+            'undo': {
+                'action_id': undo_action_id,
+                'expires_in_seconds': UNDO_WINDOW_SECONDS,
+            },
+        }, status=status.HTTP_200_OK)

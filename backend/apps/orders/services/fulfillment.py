@@ -57,7 +57,7 @@ def allowed_next_statuses(current_status):
     return sorted(ALLOWED_STATUS_TRANSITIONS.get(current_status, set()))
 
 
-UNDO_WINDOW_SECONDS = 5
+UNDO_WINDOW_SECONDS = 30
 
 
 def _build_undo_action_for_cancel(order, actor_username, actor_id, pre_cancel_snapshot):
@@ -338,7 +338,7 @@ def update_order_fulfillment(order_id, actor_username, values, actor_id=''):
         except Exception:
             pass
 
-        # Phase 6: Notify verified lawful parent/guardian of minor's order status advancement
+        # Optional transactional notification to guardian of under-18 customer
         try:
             from apps.accounts.guardian_service import GuardianNotificationService
             GuardianNotificationService.send_order_status_notification(order, requested_status)

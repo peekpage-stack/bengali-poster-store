@@ -64,6 +64,7 @@ class CheckoutApiTests(TestCase):
             'pincode': '700001',
             'coupon_code': '',
             'expected_total': '172.45',
+            'terms_accepted': True,
             'items': [self.item(quantity)],
             **overrides,
         }
@@ -1416,6 +1417,7 @@ class CheckoutConcurrencyTests(TransactionTestCase):
             'city': 'Kolkata',
             'pincode': '700001',
             'expected_total': '149.00',
+            'terms_accepted': True,
             'items': [{
                 'poster_id': self.poster.pk,
                 'size': 'A4',
@@ -1563,6 +1565,7 @@ class AdminFulfillmentConcurrencyTests(TransactionTestCase):
                 'city': 'Kolkata',
                 'pincode': '700001',
                 'expected_total': '148.00',
+                'terms_accepted': True,
                 'items': [{
                     'poster_id': self.poster.pk,
                     'size': 'A4',

@@ -44,6 +44,11 @@ export default function CustomerManager() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [genderFilter, setGenderFilter] = useState('all');
+  const [ageGroupFilter, setAgeGroupFilter] = useState('all');
+  const [guardianFilter, setGuardianFilter] = useState('all');
+  const [consentFilter, setConsentFilter] = useState('all');
+  const [ordering, setOrdering] = useState('-created_at');
   const [page, setPage] = useState(1);
   const pageSize = 20;
 
@@ -87,8 +92,13 @@ export default function CustomerManager() {
       const params = {
         page,
         page_size: pageSize,
+        ordering,
       };
       if (statusFilter !== 'all') params.status = statusFilter;
+      if (genderFilter !== 'all') params.gender = genderFilter;
+      if (ageGroupFilter !== 'all') params.age_group = ageGroupFilter;
+      if (guardianFilter !== 'all') params.has_guardian = guardianFilter;
+      if (consentFilter !== 'all') params.consent = consentFilter;
       if (search.trim()) params.search = search.trim();
       if (statusFilter === 'deleted') params.include_deleted = 'true';
 
@@ -103,7 +113,7 @@ export default function CustomerManager() {
     } finally {
       setLoading(false);
     }
-  }, [page, statusFilter, search]);
+  }, [page, statusFilter, genderFilter, ageGroupFilter, guardianFilter, consentFilter, ordering, search]);
 
   useEffect(() => {
     loadCustomers();
@@ -189,11 +199,11 @@ export default function CustomerManager() {
     });
   };
 
-  const handlePromptDelete = (customer, permanent = false) => {
+  const handlePromptDelete = (customer) => {
     setConfirmDialog({
-      title: permanent ? 'Permanently Delete Customer Account' : 'Delete Customer Account',
-      message: `Are you sure you want to permanently delete "${customer.full_name || customer.email}" from the PostgreSQL database? This removes the customer account and associated records.`,
-      confirmText: permanent ? 'Delete Permanently' : 'Delete Customer',
+      title: 'Confirm Deletion',
+      message: `Are you sure you want to delete "${customer.full_name || customer.email}"? Historical orders and payments will be preserved. You will have 30 seconds to undo this operation after confirmation.`,
+      confirmText: 'Yes, Delete',
       confirmVariant: 'danger',
       onConfirm: async () => {
         setConfirmLoading(true);
@@ -240,15 +250,19 @@ export default function CustomerManager() {
   const handleDownloadCsv = async () => {
     setExportingCsv(true);
     try {
-      const params = {};
+      const params = { ordering };
       if (statusFilter !== 'all') params.status = statusFilter;
+      if (genderFilter !== 'all') params.gender = genderFilter;
+      if (ageGroupFilter !== 'all') params.age_group = ageGroupFilter;
+      if (guardianFilter !== 'all') params.has_guardian = guardianFilter;
+      if (consentFilter !== 'all') params.consent = consentFilter;
       if (search.trim()) params.search = search.trim();
       if (statusFilter === 'deleted') params.include_deleted = 'true';
 
       await customerApi.downloadCsv(params);
       setNotice({ type: 'success', text: 'Customer CSV export downloaded successfully.' });
-    } catch {
-      setNotice({ type: 'error', text: 'Failed to download customers CSV.' });
+    } catch (err) {
+      setNotice({ type: 'error', text: getApiErrorMessage(err, 'Failed to download customers CSV.') });
     } finally {
       setExportingCsv(false);
     }
@@ -272,9 +286,9 @@ export default function CustomerManager() {
   const handlePromptBulkDelete = () => {
     if (!selectedIds.length) return;
     setConfirmDialog({
-      title: `Delete ${selectedCount} Selected Customer${selectedCount === 1 ? '' : 's'}`,
-      message: `Are you sure you want to soft-delete ${selectedCount} selected customer account${selectedCount === 1 ? '' : 's'}? Their profiles and logins will be disabled, while all historical orders, payments, and invoices will be preserved.`,
-      confirmText: `Delete ${selectedCount} Customer${selectedCount === 1 ? '' : 's'}`,
+      title: 'Confirm Deletion',
+      message: `Are you sure you want to delete ${selectedCount} selected customer account${selectedCount === 1 ? '' : 's'}? Historical orders, payments, and invoices will be preserved. You will have 30 seconds to undo this operation after confirmation.`,
+      confirmText: 'Yes, Delete',
       confirmVariant: 'danger',
       onConfirm: async () => {
         setConfirmLoading(true);
@@ -370,7 +384,7 @@ export default function CustomerManager() {
             title="Download CSV"
           >
             <Download size={15} />
-            {exportingCsv ? 'Exporting...' : 'Export CSV'}
+            {exportingCsv ? 'Exporting...' : 'Export Customers CSV'}
           </button>
           <button
             onClick={() => loadCustomers()}
@@ -462,28 +476,89 @@ export default function CustomerManager() {
           ))}
         </div>
 
-        {/* Search Input */}
-        <div className="relative min-w-[280px] sm:w-80">
-          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setPage(1);
-            }}
-            placeholder="Search by name, email, phone..."
-            className="field pl-9 pr-8"
-          />
-          {search && (
-            <button
-              onClick={() => setSearch('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
-              aria-label="Clear search"
-            >
-              <X size={14} />
-            </button>
-          )}
+        {/* Extra Demographic & Consent Filters + Search */}
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            className="field !h-9 !w-auto text-xs py-0"
+            aria-label="Filter by gender"
+            value={genderFilter}
+            onChange={(e) => { setGenderFilter(e.target.value); setPage(1); }}
+          >
+            <option value="all">All Genders</option>
+            <option value="MALE">Male</option>
+            <option value="FEMALE">Female</option>
+            <option value="NON_BINARY">Non-binary</option>
+            <option value="PREFER_NOT_TO_SAY">Prefer not to say</option>
+          </select>
+
+          <select
+            className="field !h-9 !w-auto text-xs py-0"
+            aria-label="Filter by age group"
+            value={ageGroupFilter}
+            onChange={(e) => { setAgeGroupFilter(e.target.value); setPage(1); }}
+          >
+            <option value="all">All Ages</option>
+            <option value="under_18">Under 18</option>
+            <option value="adult">18+ Adults</option>
+          </select>
+
+          <select
+            className="field !h-9 !w-auto text-xs py-0"
+            aria-label="Filter by guardian details"
+            value={guardianFilter}
+            onChange={(e) => { setGuardianFilter(e.target.value); setPage(1); }}
+          >
+            <option value="all">All Guardian States</option>
+            <option value="yes">With Guardian Details</option>
+            <option value="no">Without Guardian Details</option>
+          </select>
+
+          <select
+            className="field !h-9 !w-auto text-xs py-0"
+            aria-label="Filter by consent"
+            value={consentFilter}
+            onChange={(e) => { setConsentFilter(e.target.value); setPage(1); }}
+          >
+            <option value="all">All Consents</option>
+            <option value="email">Email Updates On</option>
+            <option value="whatsapp">WhatsApp Updates On</option>
+            <option value="marketing">Marketing Consent On</option>
+          </select>
+
+          <select
+            className="field !h-9 !w-auto text-xs py-0"
+            aria-label="Sort customers"
+            value={ordering}
+            onChange={(e) => { setOrdering(e.target.value); setPage(1); }}
+          >
+            <option value="-created_at">Newest Registered</option>
+            <option value="created_at">Oldest Registered</option>
+            <option value="full_name">Name A–Z</option>
+            <option value="-full_name">Name Z–A</option>
+          </select>
+
+          <div className="relative min-w-[220px] sm:w-64">
+            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Search ID, name, email, phone..."
+              className="field !h-9 pl-9 pr-8 text-xs"
+            />
+            {search && (
+              <button
+                onClick={() => setSearch('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
+                aria-label="Clear search"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -533,7 +608,7 @@ export default function CustomerManager() {
       <div className="overflow-hidden rounded-xl border border-line/70 bg-white shadow-xs">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-line bg-sand/30 font-semibold text-muted">
+            <thead className="border-b border-line bg-sand/30 font-semibold text-muted whitespace-nowrap">
               <tr>
                 <th className="w-10 px-4 py-3.5">
                   <SelectAllCheckbox
@@ -543,26 +618,35 @@ export default function CustomerManager() {
                     label="Select all customers on current page"
                   />
                 </th>
-                <th className="px-5 py-3.5">Customer</th>
-                <th className="px-4 py-3.5">Contact</th>
-                <th className="px-4 py-3.5">Status</th>
-                <th className="px-4 py-3.5">Orders & Spending</th>
-                <th className="px-4 py-3.5">Registration</th>
+                <th className="px-4 py-3.5">Customer ID &amp; Name</th>
+                <th className="px-4 py-3.5">Email</th>
+                <th className="px-4 py-3.5">Phone</th>
+                <th className="px-4 py-3.5">WhatsApp</th>
+                <th className="px-4 py-3.5">DOB / Age</th>
+                <th className="px-4 py-3.5">Gender</th>
+                <th className="px-4 py-3.5">Account Status</th>
+                <th className="px-4 py-3.5">Orders &amp; Spending</th>
+                <th className="px-4 py-3.5">Latest Address</th>
+                <th className="px-4 py-3.5">City / PIN</th>
+                <th className="px-4 py-3.5">Guardian Status</th>
+                <th className="px-4 py-3.5">Guardian Details</th>
+                <th className="px-4 py-3.5">Consents</th>
+                <th className="px-4 py-3.5">Registered</th>
                 <th className="px-4 py-3.5">Last Order</th>
-                <th className="px-5 py-3.5 text-right">Actions</th>
+                <th className="px-5 py-3.5 text-right sticky right-0 bg-sand/90 backdrop-blur-xs">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line/60">
               {loading ? (
                 <tr>
-                  <td colSpan={8} className="p-12 text-center">
+                  <td colSpan={17} className="p-12 text-center">
                     <div className="inline-block h-6 w-6 animate-spin rounded-full border-2 border-terracotta border-t-transparent" />
                     <p className="mt-2 text-xs text-muted">Loading customer records...</p>
                   </td>
                 </tr>
               ) : customers.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="p-12 text-center text-muted">
+                  <td colSpan={17} className="p-12 text-center text-muted">
                     <Users size={32} className="mx-auto mb-2 text-faint" />
                     <p className="text-sm font-semibold text-ink">No customers found</p>
                     <p className="mt-1 text-xs">Try adjusting your search criteria or status filter.</p>
@@ -573,6 +657,8 @@ export default function CustomerManager() {
                   const isDeleted = c.is_deleted;
                   const isBanned = c.is_banned;
                   const isPermBan = c.account_status === 'BANNED_PERMANENT';
+                  const addr = c.primary_address;
+                  const guardian = c.guardian;
 
                   return (
                     <tr
@@ -590,10 +676,10 @@ export default function CustomerManager() {
                           className="h-4 w-4 rounded border-line text-terracotta focus:ring-terracotta cursor-pointer accent-terracotta"
                         />
                       </td>
-                      {/* Customer Name & Avatar */}
-                      <td className="px-5 py-3.5">
-                        <div className="flex items-center gap-3">
-                          <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full font-serif text-xs font-bold ${
+                      {/* Customer ID & Name */}
+                      <td className="px-4 py-3.5 whitespace-nowrap">
+                        <div className="flex items-center gap-2.5">
+                          <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full font-serif text-xs font-bold ${
                             isDeleted
                               ? 'bg-sand text-muted'
                               : isBanned
@@ -603,22 +689,47 @@ export default function CustomerManager() {
                             {(c.full_name || c.email || 'C').charAt(0).toUpperCase()}
                           </div>
                           <div className="min-w-0">
-                            <p className="truncate font-medium text-ink flex items-center gap-1.5">
-                              {c.full_name || 'Anonymous Customer'}
-                              <span className="font-mono text-[10px] text-muted">#{c.id}</span>
-                            </p>
-                            <p className="truncate text-[11px] text-muted">{c.email}</p>
+                            <p className="font-medium text-ink">{c.full_name || 'Anonymous Customer'}</p>
+                            <p className="font-mono text-[10px] text-muted">ID #{c.id}</p>
                           </div>
                         </div>
                       </td>
 
-                      {/* Contact Info */}
-                      <td className="px-4 py-3.5 text-muted">
-                        <p className="text-ink">{c.phone || '—'}</p>
+                      {/* Email */}
+                      <td className="px-4 py-3.5 text-ink whitespace-nowrap">
+                        {c.email || '—'}
+                      </td>
+
+                      {/* Phone */}
+                      <td className="px-4 py-3.5 text-ink whitespace-nowrap font-mono text-[11px]">
+                        {c.phone || '—'}
+                      </td>
+
+                      {/* WhatsApp */}
+                      <td className="px-4 py-3.5 text-ink whitespace-nowrap font-mono text-[11px]">
+                        {c.whatsapp_number ? `${c.whatsapp_country_code || '+91'} ${c.whatsapp_number}` : '—'}
+                      </td>
+
+                      {/* DOB / Age */}
+                      <td className="px-4 py-3.5 whitespace-nowrap">
+                        <p className="text-ink flex items-center gap-1">
+                          <span>{c.age !== null && c.age !== undefined ? `${c.age} yrs` : '—'}</span>
+                          {c.is_under_18 && (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-900">
+                              &lt;18
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-[11px] text-muted">{c.date_of_birth || '—'}</p>
+                      </td>
+
+                      {/* Gender */}
+                      <td className="px-4 py-3.5 whitespace-nowrap text-muted">
+                        {c.gender_display || '—'}
                       </td>
 
                       {/* Status Badge */}
-                      <td className="px-4 py-3.5">
+                      <td className="px-4 py-3.5 whitespace-nowrap">
                         {isDeleted ? (
                           <span className="inline-flex items-center gap-1 rounded-full bg-sand px-2.5 py-0.5 text-[11px] font-semibold text-muted border border-line">
                             Deleted
@@ -642,37 +753,116 @@ export default function CustomerManager() {
                       </td>
 
                       {/* Orders & Spending */}
-                      <td className="px-4 py-3.5">
+                      <td className="px-4 py-3.5 whitespace-nowrap">
                         <p className="font-semibold text-ink">
-                          ৳{(c.total_spent || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          ₹{(c.total_spent || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </p>
                         <p className="text-[11px] text-muted">{c.total_orders || 0} orders</p>
                       </td>
 
+                      {/* Latest Address */}
+                      <td className="px-4 py-3.5 max-w-[220px]">
+                        {addr ? (
+                          <div>
+                            <p className="truncate text-ink" title={addr.address}>{addr.address || '—'}</p>
+                            {c.shipping_addresses_count > 1 && (
+                              <span className="inline-block mt-0.5 rounded bg-sand px-1.5 py-0.5 text-[10px] font-semibold text-muted">
+                                +{c.shipping_addresses_count - 1} more address{c.shipping_addresses_count - 1 > 1 ? 'es' : ''}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-muted">—</span>
+                        )}
+                      </td>
+
+                      {/* City / PIN */}
+                      <td className="px-4 py-3.5 whitespace-nowrap">
+                        {addr ? (
+                          <div>
+                            <p className="text-ink">{addr.city || '—'}</p>
+                            <p className="font-mono text-[11px] text-muted">{addr.pincode || '—'}</p>
+                          </div>
+                        ) : (
+                          <span className="text-muted">—</span>
+                        )}
+                      </td>
+
+                      {/* Guardian Status */}
+                      <td className="px-4 py-3.5 whitespace-nowrap">
+                        {c.guardian_status === 'PROVIDED' ? (
+                          <span className="inline-flex items-center rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 px-2.5 py-0.5 text-[10px] font-bold">
+                            Provided
+                          </span>
+                        ) : c.guardian_status === 'WITHDRAWN' ? (
+                          <span className="inline-flex items-center rounded-full bg-rose-100 text-rose-800 border border-rose-200 px-2.5 py-0.5 text-[10px] font-bold">
+                            Withdrawn
+                          </span>
+                        ) : c.guardian_status === 'MISSING' ? (
+                          <span className="inline-flex items-center rounded-full bg-amber-100 text-amber-900 border border-amber-300 px-2.5 py-0.5 text-[10px] font-bold">
+                            Missing (&lt;18)
+                          </span>
+                        ) : (
+                          <span className="text-muted text-[11px]">N/A</span>
+                        )}
+                      </td>
+
+                      {/* Guardian Details */}
+                      <td className="px-4 py-3.5 whitespace-nowrap">
+                        {guardian ? (
+                          <div className="space-y-0.5">
+                            <p className="font-medium text-ink">
+                              {guardian.guardian_name}{' '}
+                              <span className="text-[10px] text-muted">({guardian.relationship_display || guardian.relationship})</span>
+                            </p>
+                            <p className="text-[11px] text-muted">{guardian.guardian_email}</p>
+                            <p className="font-mono text-[10px] text-muted">{guardian.guardian_phone}</p>
+                          </div>
+                        ) : (
+                          <span className="text-muted">—</span>
+                        )}
+                      </td>
+
+                      {/* Consents */}
+                      <td className="px-4 py-3.5 whitespace-nowrap">
+                        <div className="flex flex-wrap gap-1">
+                          <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${c.consent_email_transactional ? 'bg-emerald-100 text-emerald-800' : 'bg-sand text-muted'}`}>
+                            Email
+                          </span>
+                          <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${c.consent_whatsapp_transactional ? 'bg-emerald-100 text-emerald-800' : 'bg-sand text-muted'}`}>
+                            WA
+                          </span>
+                          <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${c.consent_marketing ? 'bg-emerald-100 text-emerald-800' : 'bg-sand text-muted'}`}>
+                            Mkt
+                          </span>
+                        </div>
+                      </td>
+
                       {/* Registration Date */}
-                      <td className="px-4 py-3.5 text-muted">
+                      <td className="px-4 py-3.5 text-muted whitespace-nowrap">
                         {c.created_at
                           ? new Date(c.created_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
                           : '—'}
                       </td>
 
                       {/* Last Order Date */}
-                      <td className="px-4 py-3.5 text-muted">
+                      <td className="px-4 py-3.5 text-muted whitespace-nowrap">
                         {c.last_order_date
                           ? new Date(c.last_order_date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
                           : 'No orders'}
                       </td>
 
                       {/* Actions */}
-                      <td className="px-5 py-3.5 text-right">
+                      <td className="px-5 py-3.5 text-right whitespace-nowrap sticky right-0 bg-white/95 backdrop-blur-xs">
                         <div className="flex items-center justify-end gap-1.5">
-                          {/* View Profile */}
+                          {/* View Full Details */}
                           <button
                             onClick={() => handleOpenProfile(c.id)}
-                            className="rounded p-1.5 text-muted hover:bg-sand hover:text-ink transition-colors"
-                            title="View Full Customer Profile"
+                            className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold text-terracotta hover:bg-sand transition-colors"
+                            title="View Full Details"
                           >
-                            <Eye size={16} />
+                            <Eye size={14} />
+                            <span>View Full Details</span>
                           </button>
 
                           {/* Ban / Unban */}

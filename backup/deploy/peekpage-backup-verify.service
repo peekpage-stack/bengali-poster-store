@@ -1,0 +1,20 @@
+[Unit]
+Description=PeekPage Weekly Restic Backup Integrity Verification
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=peekpage-backup
+Group=peekpage-backup
+Environment=PEEKPAGE_BACKUP_CONFIG=/etc/peekpage-backup/backup.conf
+Environment=TZ=Asia/Kolkata
+ExecStart=/srv/peekpage/backup/scripts/verify_backup.sh --full
+Nice=10
+IOSchedulingClass=idle
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+ReadWritePaths=/var/backups/peekpage
+ReadOnlyPaths=/etc/peekpage-backup /srv/peekpage
+TimeoutStartSec=3600

@@ -11,8 +11,9 @@ from rest_framework.response import Response
 from rest_framework.pagination import PageNumberPagination
 from django.utils import timezone
 
-from .models import SiteContent, SiteSetting, SocialMediaLink, StoreSettings
+from .models import ContactInquiry, SiteContent, SiteSetting, SocialMediaLink, StoreSettings
 from .serializers import (
+    ContactInquirySerializer,
     SiteContentSerializer,
     SiteContentCreateUpdateSerializer,
     SiteSettingSerializer,
@@ -97,18 +98,50 @@ class SiteContentDetailView(generics.RetrieveUpdateDestroyAPIView):
         except Exception:
             pass
 
-    def perform_destroy(self, instance):
+    def destroy(self, request, *args, **kwargs):
+        import uuid
+        from apps.undo.models import UNDO_WINDOW_SECONDS, UndoAction
+
+        instance = self.get_object()
+        undo_action_id = str(uuid.uuid4())
+        msg = f'Content block "{instance.key}" deleted successfully.'
+        UndoAction.objects.create(
+            action_id=undo_action_id,
+            action_type='SITE_CONTENT_DELETE',
+            admin_username=request.admin_user['username'],
+            admin_id=str(request.admin_user.get('_id', '')),
+            affected_record_id=str(instance.id),
+            affected_record_type='SiteContent',
+            description=msg,
+            previous_state={
+                'key': instance.key,
+                'title': instance.title,
+                'body': instance.body,
+                'effective_date': instance.effective_date.isoformat() if instance.effective_date else None,
+                'is_published': instance.is_published,
+            },
+            restoration_data={'deleted': True},
+            expiry_at=timezone.now() + timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
+        )
         try:
             from apps.admin_auth.mongo import get_admin_logs_collection
             get_admin_logs_collection().insert_one({
-                'admin': self.request.admin_user['username'],
+                'admin': request.admin_user['username'],
+                'admin_id': str(request.admin_user.get('_id', '')),
                 'action': 'SITE_CONTENT_DELETED',
                 'content_key': instance.key,
+                'record_type': 'SiteContent',
+                'record_id': str(instance.id),
+                'status': 'pending_undo',
                 'timestamp': timezone.now(),
             })
         except Exception:
             pass
         instance.delete()
+        return Response({
+            'message': msg,
+            'undo': {'action_id': undo_action_id, 'expires_in_seconds': UNDO_WINDOW_SECONDS},
+        }, status=status.HTTP_200_OK)
 
 
 # ============================================================================
@@ -174,18 +207,48 @@ class SiteSettingDetailView(generics.RetrieveUpdateDestroyAPIView):
         except Exception:
             pass
 
-    def perform_destroy(self, instance):
+    def destroy(self, request, *args, **kwargs):
+        import uuid
+        from apps.undo.models import UNDO_WINDOW_SECONDS, UndoAction
+
+        instance = self.get_object()
+        undo_action_id = str(uuid.uuid4())
+        msg = f'Setting "{instance.name}" deleted successfully.'
+        UndoAction.objects.create(
+            action_id=undo_action_id,
+            action_type='SITE_SETTING_DELETE',
+            admin_username=request.admin_user['username'],
+            admin_id=str(request.admin_user.get('_id', '')),
+            affected_record_id=str(instance.id),
+            affected_record_type='SiteSetting',
+            description=msg,
+            previous_state={
+                'name': instance.name,
+                'value': instance.value,
+                'description': instance.description,
+            },
+            restoration_data={'deleted': True},
+            expiry_at=timezone.now() + timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
+        )
         try:
             from apps.admin_auth.mongo import get_admin_logs_collection
             get_admin_logs_collection().insert_one({
-                'admin': self.request.admin_user['username'],
+                'admin': request.admin_user['username'],
+                'admin_id': str(request.admin_user.get('_id', '')),
                 'action': 'SITE_SETTING_DELETED',
                 'setting_name': instance.name,
+                'record_type': 'SiteSetting',
+                'record_id': str(instance.id),
+                'status': 'pending_undo',
                 'timestamp': timezone.now(),
             })
         except Exception:
             pass
         instance.delete()
+        return Response({
+            'message': msg,
+            'undo': {'action_id': undo_action_id, 'expires_in_seconds': UNDO_WINDOW_SECONDS},
+        }, status=status.HTTP_200_OK)
 
 
 # ============================================================================
@@ -253,18 +316,49 @@ class SocialMediaLinkDetailView(generics.RetrieveUpdateDestroyAPIView):
         except Exception:
             pass
 
-    def perform_destroy(self, instance):
+    def destroy(self, request, *args, **kwargs):
+        import uuid
+        from apps.undo.models import UNDO_WINDOW_SECONDS, UndoAction
+
+        instance = self.get_object()
+        undo_action_id = str(uuid.uuid4())
+        msg = f'Social link "{instance.platform}" deleted successfully.'
+        UndoAction.objects.create(
+            action_id=undo_action_id,
+            action_type='SOCIAL_LINK_DELETE',
+            admin_username=request.admin_user['username'],
+            admin_id=str(request.admin_user.get('_id', '')),
+            affected_record_id=str(instance.id),
+            affected_record_type='SocialMediaLink',
+            description=msg,
+            previous_state={
+                'platform': instance.platform,
+                'url': instance.url,
+                'display_order': instance.display_order,
+                'is_active': instance.is_active,
+            },
+            restoration_data={'deleted': True},
+            expiry_at=timezone.now() + timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
+        )
         try:
             from apps.admin_auth.mongo import get_admin_logs_collection
             get_admin_logs_collection().insert_one({
-                'admin': self.request.admin_user['username'],
+                'admin': request.admin_user['username'],
+                'admin_id': str(request.admin_user.get('_id', '')),
                 'action': 'SOCIAL_MEDIA_LINK_DELETED',
                 'platform': instance.platform,
+                'record_type': 'SocialMediaLink',
+                'record_id': str(instance.id),
+                'status': 'pending_undo',
                 'timestamp': timezone.now(),
             })
         except Exception:
             pass
         instance.delete()
+        return Response({
+            'message': msg,
+            'undo': {'action_id': undo_action_id, 'expires_in_seconds': UNDO_WINDOW_SECONDS},
+        }, status=status.HTTP_200_OK)
 
 
 @method_decorator(never_cache, name='dispatch')
@@ -307,3 +401,32 @@ class StoreSettingsAdminView(generics.RetrieveUpdateAPIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+@method_decorator(never_cache, name='dispatch')
+class ContactInquiryListView(generics.ListAPIView):
+    """
+    GET /api/admin-portal/site-content/inquiries/ - List Contact Us submissions.
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+    serializer_class = ContactInquirySerializer
+    pagination_class = SiteContentPagination
+
+    def get_queryset(self):
+        queryset = ContactInquiry.objects.all().order_by('-created_at')
+        inquiry_status = self.request.query_params.get('status', '').strip().upper()
+        if inquiry_status in ('NEW', 'IN_PROGRESS', 'RESOLVED'):
+            queryset = queryset.filter(status=inquiry_status)
+        return queryset
+
+
+@method_decorator(never_cache, name='dispatch')
+class ContactInquiryDetailView(generics.RetrieveUpdateAPIView):
+    """
+    GET/PATCH /api/admin-portal/site-content/inquiries/<pk>/ - Update inquiry status.
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+    serializer_class = ContactInquirySerializer
+    queryset = ContactInquiry.objects.all()

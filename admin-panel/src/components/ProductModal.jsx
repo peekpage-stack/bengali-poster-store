@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ImagePlus, RefreshCw, Trash2, X } from 'lucide-react';
 import { getApiErrorMessage, getApiFieldErrors } from '../services/api';
+import { adminProductsApi } from '../services/productManagementApi';
+import PricingConfigEditor, {
+  normalizePricingPayloadForSubmit,
+  validatePricingClient,
+} from './PricingConfigEditor';
 
 const DEFAULT_CATEGORIES = [
   'Classic Cinema',
@@ -20,7 +25,10 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
     descriptionBn: product?.descriptionBn || '',
     sku: product?.sku || '',
     tags: product?.tags || '',
-    category: product?.category || categories[0] || 'Classic Cinema',
+    category: product?.category || (typeof categories[0] === 'string' ? categories[0] : categories[0]?.name_en) || 'Classic Cinema',
+    categories: Array.isArray(product?.categories)
+      ? product.categories.map(Number)
+      : (product?.categoryFk ? [Number(product.categoryFk)] : []),
     basePrice: product?.basePrice ?? '',
     mrp: product?.mrp ?? '',
     costPrice: product?.costPrice ?? '',
@@ -41,6 +49,71 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const fileRef = useRef(null);
+
+  // Dynamic size & bulk pricing configuration (loaded from backend, never hardcoded)
+  const [pricingMode, setPricingMode] = useState(product?.pricingMode || 'STANDARD');
+  const [globalPricingTable, setGlobalPricingTable] = useState([]);
+  const [sizePricings, setSizePricings] = useState(() => (
+    Array.isArray(product?.sizePricings) ? product.sizePricings : []
+  ));
+  const [bulkDiscountEnabled, setBulkDiscountEnabled] = useState(product?.bulkDiscountEnabled ?? true);
+  const [allowIndividualPurchase, setAllowIndividualPurchase] = useState(product?.allowIndividualPurchase ?? true);
+  const [allowBulkPurchase, setAllowBulkPurchase] = useState(product?.allowBulkPurchase ?? true);
+  const [confirmUnusualPricing, setConfirmUnusualPricing] = useState(false);
+  const [pricingLoading, setPricingLoading] = useState(false);
+  const [pricingError, setPricingError] = useState('');
+  const [pricingWarnings, setPricingWarnings] = useState([]);
+
+  useEffect(() => {
+    let active = true;
+    adminProductsApi.getGlobalPricing()
+      .then((data) => {
+        if (active && Array.isArray(data?.size_pricings)) {
+          setGlobalPricingTable(data.size_pricings);
+        }
+      })
+      .catch(() => {});
+
+    const hasExisting = Array.isArray(product?.sizePricings) && product.sizePricings.length > 0;
+    if (hasExisting) {
+      setSizePricings(product.sizePricings);
+      return () => { active = false; };
+    }
+    setPricingLoading(true);
+    adminProductsApi.getPricingDefaults()
+      .then((data) => {
+        if (!active) return;
+        const defaults = data.size_pricings || [];
+        setSizePricings(defaults);
+        // Prefill regular basePrice from enabled A4 default for new posters
+        if (!product && !form.basePrice) {
+          const a4 = defaults.find((entry) => entry.size === 'A4') || defaults[0];
+          if (a4?.base_price) {
+            setForm((current) => (current.basePrice ? current : { ...current, basePrice: a4.base_price }));
+          }
+        }
+      })
+      .catch(() => {
+        if (active) setPricingError('Could not load default pricing from server.');
+      })
+      .finally(() => {
+        if (active) setPricingLoading(false);
+      });
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [product?.id]);
+
+  const handleLoadDefaultPricing = async () => {
+    setPricingError('');
+    setPricingWarnings([]);
+    setConfirmUnusualPricing(false);
+    try {
+      const data = await adminProductsApi.getPricingDefaults();
+      setSizePricings(data.size_pricings || []);
+    } catch {
+      setPricingError('Could not load default pricing from server.');
+    }
+  };
 
   useEffect(() => {
     const onKey = (event) => {
@@ -124,16 +197,39 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
     setError('');
     setFieldErrors({});
 
-    const price = Number(form.basePrice);
     const stock = Number(form.stock);
     const threshold = Number(form.lowStockThreshold);
     const validationErrors = {};
 
+    const pricingCheck = validatePricingClient(sizePricings, {
+      allowIndividualPurchase,
+      allowBulkPurchase,
+      bulkDiscountEnabled,
+      pricingMode,
+    });
+    const enabledA4 = sizePricings.find((entry) => entry.size === 'A4' && entry.is_enabled);
+    const firstEnabled = sizePricings.find((entry) => entry.is_enabled);
+    const derivedBasePrice = Number(form.basePrice || enabledA4?.base_price || firstEnabled?.base_price || 0);
+
     if (!form.title.trim()) validationErrors.title = 'English title is required.';
-    if (!Number.isFinite(price) || price <= 0) validationErrors.base_price = 'Enter a selling price greater than zero.';
+    if (!Number.isFinite(derivedBasePrice) || derivedBasePrice <= 0) validationErrors.base_price = 'Enter a selling price greater than zero.';
     if (!Number.isInteger(stock) || stock < 0) validationErrors.stock = 'Stock must be a non-negative whole number.';
     if (!Number.isInteger(threshold) || threshold < 0) validationErrors.low_stock_threshold = 'Threshold must be 0 or more.';
     if (!product && !imageFile && !preview) validationErrors.image = 'Upload a product image (exactly one required).';
+
+    if (pricingCheck.errors.length > 0) {
+      setPricingError(pricingCheck.errors[0]);
+      validationErrors.size_pricings = pricingCheck.errors[0];
+    } else {
+      setPricingError('');
+    }
+    if (pricingCheck.warnings.length > 0 && !confirmUnusualPricing) {
+      setPricingWarnings(pricingCheck.warnings);
+      setPricingError('Review and confirm the unusual pricing warning before saving.');
+      validationErrors.size_pricings = 'Confirm unusual pricing to continue.';
+    } else {
+      setPricingWarnings([]);
+    }
 
     if (form.mrp) {
       const mrpNum = Number(form.mrp);
@@ -159,9 +255,16 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
         sku: form.sku.trim(),
         tags: form.tags.trim(),
         category: form.category,
-        basePrice: form.basePrice,
+        categories: Array.isArray(form.categories) ? form.categories : [],
+        basePrice: form.basePrice || String(derivedBasePrice),
         mrp: form.mrp === '' ? null : form.mrp,
         costPrice: form.costPrice === '' ? null : form.costPrice,
+        pricingMode,
+        bulkDiscountEnabled,
+        allowIndividualPurchase,
+        allowBulkPurchase,
+        sizePricings: normalizePricingPayloadForSubmit(sizePricings, pricingMode),
+        confirmUnusualPricing,
         stock: form.stock,
         lowStockThreshold: form.lowStockThreshold,
         isActive: form.isActive,
@@ -173,6 +276,10 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
         imageRemoved,
       });
     } catch (saveError) {
+      const respWarnings = saveError?.response?.data?.warnings;
+      if (Array.isArray(respWarnings)) {
+        setPricingWarnings(respWarnings);
+      }
       setFieldErrors(getApiFieldErrors(saveError));
       setError(getApiErrorMessage(saveError, 'Could not save this product.'));
     } finally {
@@ -187,7 +294,7 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
   return (
     <div className="fixed inset-0 z-50 grid place-items-center p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label={product ? 'Edit poster' : 'Add poster'}>
       <div className="fixed inset-0 animate-fadeIn bg-ink/50" onClick={() => !saving && onClose()} />
-      <form onSubmit={submit} className="relative max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-line bg-linen p-6 shadow-float sm:p-8 my-auto">
+      <form onSubmit={submit} className="relative max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-xl border border-line bg-linen p-6 shadow-float sm:p-8 my-auto">
         <div className="mb-6 flex items-center justify-between border-b border-line pb-4">
           <div>
             <h2 className="text-2xl sm:text-3xl">{product ? 'Edit poster' : 'Add a new poster'}</h2>
@@ -327,12 +434,22 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
               {fieldError('sku')}
             </div>
             <div>
-              <label className="label" htmlFor="category">Category *</label>
+              <label className="label" htmlFor="category">Primary Category *</label>
               <select
                 id="category"
                 className="field"
                 value={form.category}
-                onChange={set('category')}
+                onChange={(event) => {
+                  const chosenName = event.target.value;
+                  const match = categories.find((c) => (typeof c === 'string' ? c : c.name_en) === chosenName);
+                  setForm((current) => {
+                    const nextIds = Array.isArray(current.categories) ? [...current.categories] : [];
+                    if (match && typeof match === 'object' && match.id && !nextIds.includes(Number(match.id))) {
+                      nextIds.unshift(Number(match.id));
+                    }
+                    return { ...current, category: chosenName, categories: nextIds };
+                  });
+                }}
               >
                 {categories.map((cat) => {
                   const val = typeof cat === 'string' ? cat : cat.name_en;
@@ -341,6 +458,51 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
               </select>
               {fieldError('category')}
             </div>
+
+            {/* Multi-Category Assignment Checkboxes */}
+            {categories.some((c) => typeof c === 'object' && c.id) && (
+              <div className="sm:col-span-2">
+                <span className="label">Assigned Categories (Select one or more)</span>
+                <div className="flex flex-wrap gap-2 mt-1">
+                  {categories
+                    .filter((c) => typeof c === 'object' && c.id)
+                    .map((cat) => {
+                      const cid = Number(cat.id);
+                      const checked = (form.categories || []).includes(cid);
+                      return (
+                        <label
+                          key={cid}
+                          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors ${
+                            checked
+                              ? 'border-terracotta bg-terracotta-tint/50 text-ink font-semibold'
+                              : 'border-line bg-white text-muted hover:border-terracotta/50 hover:text-ink'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            className="h-3.5 w-3.5 accent-terracotta"
+                            checked={checked}
+                            onChange={(e) => {
+                              setForm((current) => {
+                                const prev = Array.isArray(current.categories) ? current.categories : [];
+                                const next = e.target.checked
+                                  ? [...new Set([...prev, cid])]
+                                  : prev.filter((id) => id !== cid);
+                                return { ...current, categories: next };
+                              });
+                            }}
+                          />
+                          <span>{cat.name_en}</span>
+                          {!cat.is_active && (
+                            <span className="text-[9px] text-muted">(Inactive)</span>
+                          )}
+                        </label>
+                      );
+                    })}
+                </div>
+                {fieldError('categories')}
+              </div>
+            )}
 
             {/* Tags */}
             <div className="sm:col-span-2">
@@ -419,6 +581,32 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
                   )}
                 </div>
               )}
+
+              {/* Dynamic Size & Bulk Tier Pricing Configuration */}
+              <div className="mt-4 pt-3 border-t border-line/60">
+                <p className="text-xs font-bold uppercase tracking-wider text-muted mb-2">
+                  Dynamic Size & Bulk Discount Pricing (A5 / A4 / A3)
+                </p>
+                <PricingConfigEditor
+                  pricingMode={pricingMode}
+                  onChangePricingMode={setPricingMode}
+                  globalPricingTable={globalPricingTable}
+                  sizePricings={sizePricings}
+                  onChangeSizePricings={setSizePricings}
+                  bulkDiscountEnabled={bulkDiscountEnabled}
+                  onToggleBulkDiscount={setBulkDiscountEnabled}
+                  allowIndividualPurchase={allowIndividualPurchase}
+                  onToggleIndividualPurchase={setAllowIndividualPurchase}
+                  allowBulkPurchase={allowBulkPurchase}
+                  onToggleBulkPurchase={setAllowBulkPurchase}
+                  confirmUnusualPricing={confirmUnusualPricing}
+                  onToggleConfirmUnusual={setConfirmUnusualPricing}
+                  loading={pricingLoading}
+                  errorText={pricingError}
+                  serverWarnings={pricingWarnings}
+                  onResetDefaults={handleLoadDefaultPricing}
+                />
+              </div>
             </div>
 
             {/* INVENTORY SECTION */}

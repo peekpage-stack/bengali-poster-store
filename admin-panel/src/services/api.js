@@ -58,7 +58,7 @@ api.interceptors.response.use(
         detail: {
           actionId,
           message: data.message || data.detail || 'Action completed.',
-          expiresInSeconds: data.undo?.expires_in_seconds || data.expires_in_seconds || 5,
+          expiresInSeconds: data.undo?.expires_in_seconds || data.expires_in_seconds || 30,
         },
       }));
     }

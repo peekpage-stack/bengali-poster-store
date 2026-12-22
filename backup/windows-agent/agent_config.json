@@ -1,0 +1,48 @@
+{
+  "agent": {
+    "host": "127.0.0.1",
+    "port": 8765,
+    "pairing_ttl_seconds": 300,
+    "max_pairing_attempts": 5,
+    "pairing_lockout_seconds": 60,
+    "session_ttl_seconds": 7200,
+    "allowed_origins": [
+      "http://localhost:5174",
+      "http://127.0.0.1:5174",
+      "https://admin.example.com"
+    ]
+  },
+  "vps": {
+    "api_report_url": "http://127.0.0.1:8000/api/admin-portal/backups/agent-report/",
+    "pull_source_dir": "",
+    "ssh_host": "",
+    "ssh_port": 22,
+    "ssh_user": "peekpage-sync",
+    "ssh_key_path": "~/.ssh/peekpage_backup_sync_ed25519",
+    "remote_repo_path": "/var/backups/peekpage/restic-repo",
+    "remote_manifest_path": "/var/backups/peekpage/sync-export/manifests"
+  },
+  "local": {
+    "selected_folder": "E:\\New folder",
+    "min_free_gb": 2,
+    "retention_days": 30,
+    "min_snapshots": 3
+  },
+  "usb": {
+    "selected_drive_letter": "G:",
+    "selected_drive_id": "06A7-FB2C",
+    "selected_drive_label": "Priyamay Sa",
+    "selected_folder": "G:\\PeekPage_Backups",
+    "marker_filename": ".peekpage_backup_drive_id",
+    "marker_token": "3b603fa0-6076-46bd-b57b-09b2787e87c5",
+    "min_free_gb": 2,
+    "retention_days": 60,
+    "min_snapshots": 3,
+    "never_auto_format_or_delete": true
+  },
+  "encryption": {
+    "restic_binary": "restic",
+    "restic_password_file": "",
+    "verify_after_sync": true
+  }
+}

@@ -8,6 +8,8 @@ import {
   Eye,
   EyeOff,
   Filter,
+  Globe,
+  Layers,
   Pencil,
   Plus,
   RotateCcw,
@@ -25,6 +27,10 @@ import {
   SelectAllCheckbox,
 } from '../components/BulkActionToolbar.jsx';
 import ProductModal from '../components/ProductModal.jsx';
+import PricingModal from '../components/PricingModal.jsx';
+import GlobalPricingModal from '../components/GlobalPricingModal.jsx';
+import DeleteConfirmationModal from '../components/DeleteConfirmationModal.jsx';
+import BulkPricingModal from '../components/BulkPricingModal.jsx';
 
 const formatUpdatedAt = (value) => {
   if (!value) return '—';
@@ -36,17 +42,22 @@ export default function ProductManager() {
   const location = useLocation();
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
+  const [categoryObjects, setCategoryObjects] = useState([]);
   const [lowStockThreshold, setLowStockThreshold] = useState(null);
   const [q, setQ] = useState('');
   const [statusFilter, setStatusFilter] = useState('all'); // all, active, inactive, archived
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [stockFilter, setStockFilter] = useState('all'); // all, low, out
   const [badgeFilter, setBadgeFilter] = useState('all'); // all, featured, new, bestseller
+  const [pricingModeFilter, setPricingModeFilter] = useState('all'); // all, STANDARD, SPECIAL
 
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState('');
   const [modalOpen, setModalOpen] = useState(Boolean(location.state?.add));
   const [editingProduct, setEditingProduct] = useState(null);
+  const [pricingProduct, setPricingProduct] = useState(null);
+  const [globalPricingOpen, setGlobalPricingOpen] = useState(false);
+  const [bulkPricingOpen, setBulkPricingOpen] = useState(false);
   const [editLoading, setEditLoading] = useState(false);
   const [failedEditId, setFailedEditId] = useState(null);
   const [editError, setEditError] = useState('');
@@ -65,6 +76,7 @@ export default function ProductManager() {
       setProducts(productRes.products);
       setLowStockThreshold(productRes.lowStockThreshold);
       if (categoryRes && categoryRes.length > 0) {
+        setCategoryObjects(categoryRes);
         setCategories(categoryRes.map((c) => c.name_en || c));
       }
       return true;
@@ -106,8 +118,13 @@ export default function ProductManager() {
       if (statusFilter === 'archived' && !product.isArchived) return false;
       if (statusFilter === 'all' && product.isArchived) return false; // Hide archived in 'all' view
 
-      // Category filter
-      if (categoryFilter !== 'all' && product.category !== categoryFilter) return false;
+      // Category filter (checks primary category + multi-category assignments)
+      if (categoryFilter !== 'all') {
+        const matchesPrimary = product.category === categoryFilter;
+        const matchesM2M = Array.isArray(product.categoryDetails)
+          && product.categoryDetails.some((c) => c.name_en === categoryFilter || c.slug === categoryFilter);
+        if (!matchesPrimary && !matchesM2M) return false;
+      }
 
       // Stock filter
       const threshold = product.lowStockThreshold ?? lowStockThreshold ?? 5;
@@ -119,9 +136,12 @@ export default function ProductManager() {
       if (badgeFilter === 'new' && !product.isNewArrival) return false;
       if (badgeFilter === 'bestseller' && !product.isBestSeller) return false;
 
+      // Pricing mode filter
+      if (pricingModeFilter !== 'all' && (product.pricingMode || 'STANDARD') !== pricingModeFilter) return false;
+
       return true;
     });
-  }, [products, q, statusFilter, categoryFilter, stockFilter, badgeFilter, lowStockThreshold]);
+  }, [products, q, statusFilter, categoryFilter, stockFilter, badgeFilter, pricingModeFilter, lowStockThreshold]);
 
   const {
     selectedIds,
@@ -138,7 +158,9 @@ export default function ProductManager() {
   const [bulkConfirm, setBulkConfirm] = useState(null);
   const [bulkLoading, setBulkLoading] = useState(false);
   const [bulkCategoryModalOpen, setBulkCategoryModalOpen] = useState(false);
+  const [bulkCategoryAction, setBulkCategoryAction] = useState('assign_category'); // assign_category | replace_category | add_category | remove_category | clear_categories
   const [bulkCategoryValue, setBulkCategoryValue] = useState('');
+  const [bulkCategoryConfirmStep, setBulkCategoryConfirmStep] = useState(false);
   const [bulkFlagsModalOpen, setBulkFlagsModalOpen] = useState(false);
   const [bulkFlags, setBulkFlags] = useState({
     is_featured: null,
@@ -169,9 +191,11 @@ export default function ProductManager() {
     if (!selectedIds.length) return;
     setBulkConfirm({
       action,
-      title: `${label} ${selectedCount} Product${selectedCount === 1 ? '' : 's'}`,
-      message: `Apply "${label}" to ${selectedCount} selected product${selectedCount === 1 ? '' : 's'}? Existing images, prices, and stock levels will not be altered.`,
-      confirmText: label,
+      title: action === 'archive' ? 'Confirm Deletion' : `${label} ${selectedCount} Product${selectedCount === 1 ? '' : 's'}`,
+      message: action === 'archive'
+        ? `Are you sure you want to delete/archive ${selectedCount} selected product${selectedCount === 1 ? '' : 's'}? Historical order items will remain safe, and you will have 30 seconds to undo this operation after confirmation.`
+        : `Apply "${label}" to ${selectedCount} selected product${selectedCount === 1 ? '' : 's'}? Existing images, prices, and stock levels will not be altered.`,
+      confirmText: action === 'archive' ? 'Yes, Delete' : label,
       variant: action === 'archive' ? 'danger' : 'primary',
     });
   };
@@ -231,18 +255,26 @@ export default function ProductManager() {
     loadProducts();
   };
 
-  const remove = async (product) => {
-    if (!window.confirm(`Delete and archive "${product.title}"? You will have 5 seconds to undo.`)) return;
+  const [deleteTarget, setDeleteTarget] = useState(null);
+
+  const remove = (product) => {
+    setDeleteTarget(product);
+  };
+
+  const confirmRemove = async () => {
+    if (!deleteTarget) return;
     setNotice(null);
-    setActionLoadingId(product.id);
+    setActionLoadingId(deleteTarget.id);
     try {
-      await adminProductsApi.delete(product.id);
+      await adminProductsApi.delete(deleteTarget.id);
+      setDeleteTarget(null);
       loadProducts();
     } catch (error) {
       setNotice({
         type: 'error',
         text: getApiErrorMessage(error, 'Could not delete this product.'),
       });
+      setDeleteTarget(null);
     } finally {
       setActionLoadingId(null);
     }
@@ -319,7 +351,14 @@ export default function ProductManager() {
             {archivedCount > 0 && ` · ${archivedCount} archived`}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            className="btn btn-outline btn-sm !h-10 text-xs font-semibold"
+            onClick={() => setGlobalPricingOpen(true)}
+            title="Edit global mixed-design pricing table"
+          >
+            <Globe size={15} /> Global Pricing
+          </button>
           <button
             className="btn btn-outline btn-sm !h-10 text-xs font-semibold"
             onClick={exportCsv}
@@ -427,6 +466,18 @@ export default function ProductManager() {
             <option value="new">New Arrivals Only</option>
             <option value="bestseller">Best Sellers Only</option>
           </select>
+
+          {/* Pricing mode dropdown */}
+          <select
+            className="field !h-10 !w-auto text-xs py-0"
+            aria-label="Filter by pricing type"
+            value={pricingModeFilter}
+            onChange={(e) => setPricingModeFilter(e.target.value)}
+          >
+            <option value="all">All Pricing Types</option>
+            <option value="STANDARD">Standard Global</option>
+            <option value="SPECIAL">Special Pricing</option>
+          </select>
         </div>
       </div>
 
@@ -458,13 +509,22 @@ export default function ProductManager() {
           </button>
           <button
             type="button"
+            onClick={() => setBulkPricingOpen(true)}
+            className="btn btn-outline btn-sm border-terracotta text-terracotta hover:bg-terracotta-tint/40"
+          >
+            <Layers size={14} /> Bulk Pricing
+          </button>
+          <button
+            type="button"
             onClick={() => {
-              setBulkCategoryValue(categories[0] || 'Cinema');
+              setBulkCategoryAction('assign_category');
+              setBulkCategoryValue(categoryObjects[0]?.id ? String(categoryObjects[0].id) : (categories[0] || ''));
+              setBulkCategoryConfirmStep(false);
               setBulkCategoryModalOpen(true);
             }}
             className="btn btn-outline btn-sm"
           >
-            Change Category
+            Manage Categories
           </button>
           <button
             type="button"
@@ -604,8 +664,21 @@ export default function ProductManager() {
                   </td>
 
                   {/* Category */}
-                  <td className="px-4 py-3.5 text-xs font-medium text-muted whitespace-nowrap">
-                    {product.category}
+                  <td className="px-4 py-3.5 text-xs font-medium text-muted">
+                    {Array.isArray(product.categoryDetails) && product.categoryDetails.length > 0 ? (
+                      <div className="flex flex-wrap gap-1 max-w-[180px]">
+                        {product.categoryDetails.map((cat) => (
+                          <span
+                            key={cat.id}
+                            className="inline-block rounded-full bg-sand/80 px-2 py-0.5 text-[10px] font-semibold text-ink whitespace-nowrap"
+                          >
+                            {cat.name_en}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="whitespace-nowrap">{product.category}</span>
+                    )}
                   </td>
 
                   {/* Price & Margins */}
@@ -624,6 +697,23 @@ export default function ProductManager() {
                       <p className="text-[10px] font-bold text-emerald-700">
                         {product.discountPct}% OFF
                       </p>
+                    )}
+                    {Array.isArray(product.sizePricings) && product.sizePricings.length > 0 && (
+                      <p className="text-[10px] text-muted mt-0.5">
+                        {product.sizePricings
+                          .filter((sp) => sp.is_enabled)
+                          .map((sp) => `${sp.size} ₹${Number(sp.base_price).toLocaleString('en-IN')}`)
+                          .join(' · ')}
+                      </p>
+                    )}
+                    {product.pricingMode === 'SPECIAL' ? (
+                      <span className="inline-flex items-center gap-1 mt-0.5 rounded bg-amber-100 px-1.5 py-0.2 text-[9px] font-bold text-amber-900">
+                        <Tag size={9} /> Special Price
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 mt-0.5 rounded bg-terracotta-tint px-1.5 py-0.2 text-[9px] font-semibold text-terracotta-dark">
+                        <Globe size={9} /> Global Bulk
+                      </span>
                     )}
                     {product.costPrice && (
                       <p className="text-[10px] text-muted">
@@ -675,6 +765,17 @@ export default function ProductManager() {
                   {/* Action buttons */}
                   <td className="px-4 py-3.5 whitespace-nowrap">
                     <div className="flex items-center justify-end gap-1">
+                      {/* Quick Pricing Management */}
+                      <button
+                        className="rounded p-1.5 text-muted hover:text-terracotta hover:bg-terracotta-tint/50 transition-colors"
+                        aria-label={`Manage pricing for ${product.title}`}
+                        onClick={() => setPricingProduct(product)}
+                        disabled={actionLoadingId === product.id}
+                        title="Manage sizes & bulk pricing"
+                      >
+                        <Tag size={15} />
+                      </button>
+
                       {/* Edit */}
                       <button
                         className="rounded p-1.5 text-muted hover:text-ink hover:bg-sand transition-colors"
@@ -748,11 +849,59 @@ export default function ProductManager() {
       {modalOpen && (
         <ProductModal
           product={editingProduct}
-          categories={categories}
+          categories={categoryObjects.length > 0 ? categoryObjects : categories}
           onSave={save}
           onClose={() => {
             setModalOpen(false);
             setEditingProduct(null);
+          }}
+        />
+      )}
+
+      {/* STANDALONE PRICING MODAL */}
+      {pricingProduct && (
+        <PricingModal
+          product={pricingProduct}
+          onClose={() => setPricingProduct(null)}
+          onSaved={() => {
+            const title = pricingProduct.title;
+            setPricingProduct(null);
+            setNotice({
+              type: 'success',
+              text: `Pricing configuration updated for "${title}". New prices apply to future orders.`,
+            });
+            loadProducts();
+          }}
+        />
+      )}
+
+      {/* GLOBAL MIXED-DESIGN PRICING MODAL */}
+      {globalPricingOpen && (
+        <GlobalPricingModal
+          onClose={() => setGlobalPricingOpen(false)}
+          onSaved={() => {
+            setGlobalPricingOpen(false);
+            setNotice({
+              type: 'success',
+              text: 'Global pricing table updated. All Standard Global posters now use the new tiers; Special posters remain untouched.',
+            });
+            loadProducts();
+          }}
+        />
+      )}
+
+      {/* BULK PRICING ACTION MODAL */}
+      {bulkPricingOpen && (
+        <BulkPricingModal
+          selectedIds={selectedIds}
+          selectedCount={selectedCount}
+          onClose={() => setBulkPricingOpen(false)}
+          onExecute={async (payload) => {
+            const resp = await adminProductsApi.bulkPricingAction(payload);
+            setBulkResult(resp);
+            setBulkPricingOpen(false);
+            clearSelection();
+            await loadProducts();
           }}
         />
       )}
@@ -793,62 +942,151 @@ export default function ProductManager() {
         </div>
       )}
 
-      {/* BULK CHANGE CATEGORY MODAL */}
-      {bulkCategoryModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-        >
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              runBulkProductAction({
-                action: 'change_category',
-                ids: selectedIds,
-                category: bulkCategoryValue,
-              });
-            }}
-            className="w-full max-w-md rounded-xl border border-line bg-paper p-6 shadow-xl space-y-4"
+      {/* BULK CATEGORY MANAGEMENT MODAL (All 5 Actions + Confirmation) */}
+      {bulkCategoryModalOpen && (() => {
+        const selectedCatObj = categoryObjects.find((c) => String(c.id) === String(bulkCategoryValue));
+        const selectedCatName = selectedCatObj?.name_en || bulkCategoryValue;
+        const needsCategory = bulkCategoryAction !== 'clear_categories';
+        const actionLabels = {
+          assign_category: 'Assign Category',
+          replace_category: 'Replace Category',
+          add_category: 'Add Category',
+          remove_category: 'Remove Category',
+          clear_categories: 'Clear All Categories',
+        };
+        const actionDescriptions = {
+          assign_category: `Assign "${selectedCatName}" to ${selectedCount} selected product${selectedCount === 1 ? '' : 's'}.`,
+          replace_category: `Replace existing category assignments with "${selectedCatName}" on ${selectedCount} selected product${selectedCount === 1 ? '' : 's'}.`,
+          add_category: `Add "${selectedCatName}" alongside existing categories on ${selectedCount} selected product${selectedCount === 1 ? '' : 's'}.`,
+          remove_category: `Remove "${selectedCatName}" from ${selectedCount} selected product${selectedCount === 1 ? '' : 's'}.`,
+          clear_categories: `Remove ALL category assignments from ${selectedCount} selected product${selectedCount === 1 ? '' : 's'}. Products themselves will not be deleted.`,
+        };
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4 backdrop-blur-xs"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Bulk Category Management"
           >
-            <div>
-              <h3 className="font-serif text-lg font-semibold text-ink">
-                Change Category ({selectedCount} Product{selectedCount === 1 ? '' : 's'})
-              </h3>
-              <p className="mt-1 text-xs text-muted">
-                Images, prices, and stock quantities will remain unchanged.
-              </p>
-            </div>
-            <div>
-              <label htmlFor="bulk-product-category" className="label">Target Category</label>
-              <select
-                id="bulk-product-category"
-                className="field"
-                value={bulkCategoryValue}
-                onChange={(e) => setBulkCategoryValue(e.target.value)}
-                required
-              >
-                {(categories.length ? categories : ['Cinema', 'Literature', 'Music', 'Art', 'Typography']).map((cat) => (
-                  <option key={cat} value={cat}>{cat}</option>
-                ))}
-              </select>
-            </div>
-            <div className="flex items-center justify-end gap-2.5 pt-2">
-              <button
-                type="button"
-                onClick={() => setBulkCategoryModalOpen(false)}
-                disabled={bulkLoading}
-                className="btn btn-outline btn-sm"
-              >
-                Cancel
-              </button>
-              <button type="submit" disabled={bulkLoading} className="btn btn-primary btn-sm">
-                {bulkLoading ? 'Updating…' : 'Apply Category'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!bulkCategoryConfirmStep) {
+                  setBulkCategoryConfirmStep(true);
+                  return;
+                }
+                const payload = {
+                  action: bulkCategoryAction,
+                  ids: selectedIds,
+                };
+                if (needsCategory) {
+                  if (selectedCatObj?.id) payload.category_id = selectedCatObj.id;
+                  else payload.category = bulkCategoryValue;
+                }
+                runBulkProductAction(payload);
+              }}
+              className="w-full max-w-lg rounded-xl border border-line bg-paper p-6 shadow-xl space-y-4"
+            >
+              <div>
+                <h3 className="font-serif text-lg font-semibold text-ink">
+                  Bulk Category Management ({selectedCount} Product{selectedCount === 1 ? '' : 's'})
+                </h3>
+                <p className="mt-1 text-xs text-muted">
+                  Images, prices, and stock quantities will remain untouched.
+                </p>
+              </div>
+
+              {!bulkCategoryConfirmStep ? (
+                <>
+                  <div className="space-y-2 text-xs">
+                    <span className="label">Choose Action</span>
+                    {[
+                      ['assign_category', 'Assign Category', 'Set the selected category on all chosen products.'],
+                      ['replace_category', 'Replace Category', 'Replace existing category assignments with the new category.'],
+                      ['add_category', 'Add Category', 'Add another category without removing existing categories.'],
+                      ['remove_category', 'Remove Category', 'Remove the chosen category from selected products.'],
+                      ['clear_categories', 'Clear Categories', 'Remove all category assignments from selected products.'],
+                    ].map(([val, title, desc]) => (
+                      <label
+                        key={val}
+                        className={`flex items-start gap-2.5 rounded-lg border p-2.5 cursor-pointer transition-colors ${
+                          bulkCategoryAction === val ? 'border-terracotta bg-white' : 'border-line bg-linen/40'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="bulkCategoryAction"
+                          checked={bulkCategoryAction === val}
+                          onChange={() => setBulkCategoryAction(val)}
+                          className="mt-0.5 accent-terracotta"
+                        />
+                        <span>
+                          <strong className="text-ink block">{title}</strong>
+                          <span className="text-muted text-[11px]">{desc}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+
+                  {needsCategory && (
+                    <div>
+                      <label htmlFor="bulk-product-category" className="label">Target Category</label>
+                      <select
+                        id="bulk-product-category"
+                        className="field"
+                        value={bulkCategoryValue}
+                        onChange={(e) => setBulkCategoryValue(e.target.value)}
+                        required
+                      >
+                        {categoryObjects.length > 0
+                          ? categoryObjects.map((cat) => (
+                              <option key={cat.id} value={String(cat.id)}>
+                                {cat.name_en}{cat.name_bn ? ` (${cat.name_bn})` : ''}{!cat.is_active ? ' [Inactive]' : ''}
+                              </option>
+                            ))
+                          : categories.map((cat) => (
+                              <option key={cat} value={cat}>{cat}</option>
+                            ))}
+                      </select>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 space-y-1.5">
+                  <p className="font-bold text-sm">Confirm: {actionLabels[bulkCategoryAction]}</p>
+                  <p className="leading-relaxed">{actionDescriptions[bulkCategoryAction]}</p>
+                  <p className="text-[11px] text-amber-800">Changes are saved directly to PostgreSQL with per-product reporting.</p>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-line/60">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (bulkCategoryConfirmStep) setBulkCategoryConfirmStep(false);
+                    else setBulkCategoryModalOpen(false);
+                  }}
+                  disabled={bulkLoading}
+                  className="btn btn-outline btn-sm"
+                >
+                  {bulkCategoryConfirmStep ? 'Back' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={bulkLoading || (needsCategory && !bulkCategoryValue)}
+                  className={`btn btn-sm ${bulkCategoryAction === 'clear_categories' && bulkCategoryConfirmStep ? 'bg-danger text-white hover:bg-red-700' : 'btn-primary'}`}
+                >
+                  {bulkLoading
+                    ? 'Updating…'
+                    : bulkCategoryConfirmStep
+                      ? `Confirm (${selectedCount})`
+                      : 'Review Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* BULK UPDATE FLAGS MODAL */}
       {bulkFlagsModalOpen && (
@@ -921,6 +1159,19 @@ export default function ProductManager() {
             </div>
           </form>
         </div>
+      )}
+
+      {deleteTarget && (
+        <DeleteConfirmationModal
+          title="Confirm Deletion"
+          itemLabel={deleteTarget.title}
+          message={`Are you sure you want to delete "${deleteTarget.title}"? Historical order items will remain safe. You will have 30 seconds to undo this operation after confirmation.`}
+          confirmText="Yes, Delete"
+          cancelText="Cancel"
+          loading={actionLoadingId === deleteTarget.id}
+          onConfirm={confirmRemove}
+          onCancel={() => setDeleteTarget(null)}
+        />
       )}
     </div>
   );

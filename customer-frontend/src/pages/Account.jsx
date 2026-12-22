@@ -16,7 +16,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useWishlist } from '../context/WishlistContext';
-import { ordersApi, authApi } from '../services/api';
+import { ordersApi } from '../services/api';
+import { isValidEmail, isValidPhone } from '../utils/customerValidation';
 import { formatOrderAmount, formatOrderDate, getOrderStatusInfo } from '../utils/orderStatus';
 
 function getOrdersResponse(data) {
@@ -40,8 +41,19 @@ export default function Account() {
   const [retryVersion, setRetryVersion] = useState(0);
   const [prefLoading, setPrefLoading] = useState(false);
   const [prefMsg, setPrefMsg] = useState('');
-  const [resendingGuardian, setResendingGuardian] = useState(false);
-  const [guardianNoticeMsg, setGuardianNoticeMsg] = useState('');
+  const [editingGuardian, setEditingGuardian] = useState(false);
+  const [savingGuardian, setSavingGuardian] = useState(false);
+  const [guardianMsg, setGuardianMsg] = useState('');
+  const [guardianError, setGuardianError] = useState('');
+  const [guardianForm, setGuardianForm] = useState({
+    guardian_name: '',
+    guardian_email: '',
+    guardian_phone: '',
+    relationship: '',
+    notify_order_placed: true,
+    notify_order_status: true,
+    notify_payment: true,
+  });
   const [result, setResult] = useState({
     customerId: '',
     loading: true,
@@ -49,17 +61,67 @@ export default function Account() {
     error: '',
   });
 
-  const handleResendGuardian = async () => {
-    setResendingGuardian(true);
-    setGuardianNoticeMsg('');
-    try {
-      const res = await authApi.resendGuardianVerification();
-      setGuardianNoticeMsg(res.message || 'Verification link sent to guardian.');
-      setTimeout(() => setGuardianNoticeMsg(''), 5000);
-    } catch (err) {
-      setGuardianNoticeMsg(err.response?.data?.error || 'Unable to resend verification link.');
-    } finally {
-      setResendingGuardian(false);
+  const openGuardianEdit = () => {
+    const g = user?.guardian || {};
+    setGuardianForm({
+      guardian_name: g.guardian_name || '',
+      guardian_email: g.guardian_email || '',
+      guardian_phone: g.guardian_phone || '',
+      relationship: g.relationship || '',
+      notify_order_placed: g.notify_order_placed ?? true,
+      notify_order_status: g.notify_order_status ?? true,
+      notify_payment: g.notify_payment ?? true,
+    });
+    setGuardianError('');
+    setGuardianMsg('');
+    setEditingGuardian(true);
+  };
+
+  const handleSaveGuardian = async (e) => {
+    e.preventDefault();
+    if (!updateProfile || savingGuardian) return;
+    setGuardianError('');
+    setGuardianMsg('');
+
+    const gName = guardianForm.guardian_name.trim();
+    const gEmail = guardianForm.guardian_email.trim();
+    const gPhone = guardianForm.guardian_phone.trim();
+    if (!gName) {
+      setGuardianError('Parent or legal guardian full name is required.');
+      return;
+    }
+    if (!isValidEmail(gEmail)) {
+      setGuardianError('Please enter a valid guardian email address.');
+      return;
+    }
+    if (!isValidPhone(gPhone)) {
+      setGuardianError('Please enter a valid guardian phone / WhatsApp number.');
+      return;
+    }
+    if (!guardianForm.relationship) {
+      setGuardianError('Please select the relationship with the customer.');
+      return;
+    }
+
+    setSavingGuardian(true);
+    const res = await updateProfile({
+      guardian: {
+        guardian_name: gName,
+        guardian_email: gEmail,
+        guardian_phone: gPhone,
+        relationship: guardianForm.relationship,
+        notify_order_placed: guardianForm.notify_order_placed,
+        notify_order_status: guardianForm.notify_order_status,
+        notify_payment: guardianForm.notify_payment,
+      },
+    });
+    setSavingGuardian(false);
+    if (res?.success) {
+      setEditingGuardian(false);
+      setGuardianMsg('Guardian details saved successfully.');
+      setTimeout(() => setGuardianMsg(''), 4000);
+    } else {
+      setGuardianError(res?.error || 'Could not update guardian details.');
     }
   };
 
@@ -132,7 +194,7 @@ export default function Account() {
               <span>Customer account</span>
             </div>
             <h1 className="font-headline text-2xl font-normal text-on-surface sm:text-4xl lg:text-5xl">
-              Welcome back, <span className="font-serif italic text-primary">{user?.fullName || user?.name || 'Collector'}</span>
+              Welcome back, <span className="italic text-primary">{user?.fullName || user?.name || 'Collector'}</span>
             </h1>
             <p className="font-bengali text-xs font-medium text-primary sm:text-sm">
               বাংলার সিনেমা, সাহিত্য ও স্থাপত্যের ব্যক্তিগত শিল্প সংগ্রহশালা
@@ -159,24 +221,24 @@ export default function Account() {
         </div>
 
         <div className="my-6 grid grid-cols-2 gap-3 sm:my-8 sm:gap-4 lg:grid-cols-4">
-          <div className="flex flex-col justify-between rounded-2xl border border-surface-container bg-surface-container-low p-4 sm:p-5">
-            <span className="text-[10px] uppercase tracking-widest text-on-surface-variant">Orders placed</span>
-            <span className="mt-2 font-headline text-2xl font-semibold text-on-surface sm:text-3xl">
+          <div className="atelier-card flex flex-col justify-between rounded-2xl p-4 sm:p-5 hover:-translate-y-0.5">
+            <span className="font-label text-[10px] font-bold uppercase tracking-widest text-on-surface-variant">Orders placed</span>
+            <span className="mt-2 font-headline text-3xl font-semibold text-on-surface sm:text-4xl">
               {isLoading ? '—' : orders.length}
             </span>
           </div>
-          <div className="flex flex-col justify-between rounded-2xl border border-surface-container bg-surface-container-low p-4 sm:p-5">
-            <span className="text-[10px] uppercase tracking-widest text-on-surface-variant">Poster units ordered</span>
-            <span className="mt-2 font-headline text-2xl font-semibold text-on-surface sm:text-3xl">
+          <div className="atelier-card flex flex-col justify-between rounded-2xl p-4 sm:p-5 hover:-translate-y-0.5">
+            <span className="font-label text-[10px] font-bold uppercase tracking-widest text-on-surface-variant">Poster units ordered</span>
+            <span className="mt-2 font-headline text-3xl font-semibold text-on-surface sm:text-4xl">
               {isLoading ? '—' : posterUnits}
             </span>
           </div>
-          <div className="flex flex-col justify-between rounded-2xl border border-surface-container bg-surface-container-low p-4 sm:p-5">
-            <span className="text-[10px] uppercase tracking-widest text-on-surface-variant">Saved in folio</span>
-            <span className="mt-2 font-headline text-2xl font-semibold text-on-surface sm:text-3xl">{wishlistCount}</span>
+          <div className="atelier-card flex flex-col justify-between rounded-2xl p-4 sm:p-5 hover:-translate-y-0.5">
+            <span className="font-label text-[10px] font-bold uppercase tracking-widest text-on-surface-variant">Saved in wishlist</span>
+            <span className="mt-2 font-headline text-3xl font-semibold text-on-surface sm:text-4xl">{wishlistCount}</span>
           </div>
-          <div className="flex flex-col justify-between rounded-2xl border border-primary/20 bg-primary/10 p-4 sm:p-5">
-            <span className="text-[10px] font-bold uppercase tracking-widest text-primary">Account email</span>
+          <div className="flex flex-col justify-between rounded-2xl border border-primary/25 bg-gradient-to-br from-primary/10 to-surface-container-low p-4 shadow-subtle sm:p-5">
+            <span className="font-label text-[10px] font-bold uppercase tracking-widest text-primary">Account email</span>
             <span className="mt-2 break-all text-xs font-semibold text-on-surface sm:text-sm">
               {user?.email || 'Not provided'}
             </span>
@@ -293,64 +355,177 @@ export default function Account() {
               </div>
             </section>
 
-            {/* Minor Customer Lawful Guardian Section (DPDP Act 2023) */}
-            {(user?.isUnder18 || (user?.age && user.age < 18)) && (
+            {/* Parent / Legal Guardian Details (Under-18 customers only; no OTP verification) */}
+            {(user?.isUnder18 || (user?.age !== null && user?.age !== undefined && user.age < 18)) && (
               <section className="space-y-3 rounded-3xl border border-surface-container bg-surface-container-low p-5 sm:p-6">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 font-headline text-base text-on-surface sm:text-lg">
                     <ShieldCheck className="h-4 w-4 text-primary" />
-                    <span>Guardian Verification</span>
+                    <span>Parent / Legal Guardian</span>
                   </div>
-                  <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
-                    user?.isGuardianVerified
-                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                      : user?.guardian?.verification_status === 'WITHDRAWN'
-                      ? 'bg-error/20 text-error'
-                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                  }`}>
-                    {user?.isGuardianVerified ? 'Verified' : user?.guardian?.verification_status === 'WITHDRAWN' ? 'Revoked' : 'Pending'}
-                  </span>
+                  {!editingGuardian && (
+                    <button
+                      type="button"
+                      onClick={openGuardianEdit}
+                      className="text-xs font-semibold text-primary hover:underline"
+                    >
+                      {user?.guardian ? 'Edit' : 'Add Details'}
+                    </button>
+                  )}
                 </div>
 
-                <p className="text-[11px] text-on-surface-variant leading-relaxed">
-                  Under Section 9 of the Digital Personal Data Protection Act, 2023, orders by patrons under 18 require verifiable parental consent.
-                </p>
-
-                {guardianNoticeMsg && (
-                  <div className="flex items-center gap-1.5 text-[11px] text-primary">
+                {guardianMsg && (
+                  <div className="flex items-center gap-1.5 text-[11px] text-emerald-600 dark:text-emerald-400">
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    <span>{guardianNoticeMsg}</span>
+                    <span>{guardianMsg}</span>
                   </div>
                 )}
 
-                {user?.guardian && (
+                {guardianError && (
+                  <div className="flex items-start gap-1.5 rounded-xl bg-error/10 p-2.5 text-[11px] text-error" role="alert">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                    <span>{guardianError}</span>
+                  </div>
+                )}
+
+                {editingGuardian ? (
+                  <form onSubmit={handleSaveGuardian} className="space-y-2.5 text-xs">
+                    <div>
+                      <label htmlFor="account-guardian-name" className="block text-[10px] font-bold uppercase text-on-surface-variant mb-1">
+                        Guardian Full Name *
+                      </label>
+                      <input
+                        id="account-guardian-name"
+                        type="text"
+                        value={guardianForm.guardian_name}
+                        onChange={(e) => setGuardianForm((p) => ({ ...p, guardian_name: e.target.value }))}
+                        className="w-full rounded-xl border border-surface-container bg-surface-container-lowest px-3 py-2 text-xs outline-none focus:border-primary"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="account-guardian-relationship" className="block text-[10px] font-bold uppercase text-on-surface-variant mb-1">
+                        Relationship *
+                      </label>
+                      <select
+                        id="account-guardian-relationship"
+                        value={guardianForm.relationship}
+                        onChange={(e) => setGuardianForm((p) => ({ ...p, relationship: e.target.value }))}
+                        className="w-full rounded-xl border border-surface-container bg-surface-container-lowest px-3 py-2 text-xs outline-none focus:border-primary"
+                        required
+                      >
+                        <option value="">Select Relationship</option>
+                        <option value="FATHER">Father</option>
+                        <option value="MOTHER">Mother</option>
+                        <option value="LEGAL_GUARDIAN">Legal Guardian</option>
+                        <option value="OTHER">Other</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="account-guardian-email" className="block text-[10px] font-bold uppercase text-on-surface-variant mb-1">
+                        Guardian Email *
+                      </label>
+                      <input
+                        id="account-guardian-email"
+                        type="email"
+                        value={guardianForm.guardian_email}
+                        onChange={(e) => setGuardianForm((p) => ({ ...p, guardian_email: e.target.value }))}
+                        className="w-full rounded-xl border border-surface-container bg-surface-container-lowest px-3 py-2 text-xs outline-none focus:border-primary"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="account-guardian-phone" className="block text-[10px] font-bold uppercase text-on-surface-variant mb-1">
+                        Guardian WhatsApp / Phone *
+                      </label>
+                      <input
+                        id="account-guardian-phone"
+                        type="tel"
+                        value={guardianForm.guardian_phone}
+                        onChange={(e) => setGuardianForm((p) => ({ ...p, guardian_phone: e.target.value }))}
+                        className="w-full rounded-xl border border-surface-container bg-surface-container-lowest px-3 py-2 text-xs outline-none focus:border-primary"
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1.5 pt-1">
+                      <label className="flex items-center gap-2 text-[11px] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={guardianForm.notify_order_placed}
+                          onChange={(e) => setGuardianForm((p) => ({ ...p, notify_order_placed: e.target.checked }))}
+                          className="rounded text-primary h-3.5 w-3.5"
+                        />
+                        <span>Order placed notifications</span>
+                      </label>
+                      <label className="flex items-center gap-2 text-[11px] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={guardianForm.notify_order_status}
+                          onChange={(e) => setGuardianForm((p) => ({ ...p, notify_order_status: e.target.checked }))}
+                          className="rounded text-primary h-3.5 w-3.5"
+                        />
+                        <span>Order status notifications</span>
+                      </label>
+                      <label className="flex items-center gap-2 text-[11px] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={guardianForm.notify_payment}
+                          onChange={(e) => setGuardianForm((p) => ({ ...p, notify_payment: e.target.checked }))}
+                          className="rounded text-primary h-3.5 w-3.5"
+                        />
+                        <span>Payment notifications</span>
+                      </label>
+                    </div>
+                    <div className="flex gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setEditingGuardian(false)}
+                        disabled={savingGuardian}
+                        className="flex-1 rounded-xl border border-surface-container py-2 text-xs font-semibold text-on-surface-variant hover:bg-surface-container"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={savingGuardian}
+                        className="flex-1 rounded-xl bg-primary py-2 text-xs font-semibold text-on-primary hover:bg-primary-hover disabled:opacity-50"
+                      >
+                        {savingGuardian ? 'Saving...' : 'Save Details'}
+                      </button>
+                    </div>
+                  </form>
+                ) : user?.guardian ? (
                   <div className="space-y-1.5 rounded-2xl bg-surface-container-lowest p-3 text-xs">
-                    <div className="flex justify-between">
+                    <div className="flex justify-between gap-2">
                       <span className="text-on-surface-variant text-[11px]">Guardian:</span>
-                      <span className="font-semibold text-on-surface">{user.guardian.guardian_name} ({user.guardian.relationship})</span>
+                      <span className="font-semibold text-on-surface text-right">
+                        {user.guardian.guardian_name} ({user.guardian.relationship_display || user.guardian.relationship})
+                      </span>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-on-surface-variant text-[11px]">Contact:</span>
-                      <span className="text-on-surface text-[11px] font-mono">{user.guardian.guardian_email}</span>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-on-surface-variant text-[11px]">Email:</span>
+                      <span className="text-on-surface text-[11px] font-mono break-all text-right">{user.guardian.guardian_email}</span>
                     </div>
-                    {user.guardian.verified_at && (
-                      <div className="flex justify-between text-[11px] text-on-surface-variant">
-                        <span>Verified on:</span>
-                        <span>{new Date(user.guardian.verified_at).toLocaleDateString()}</span>
-                      </div>
-                    )}
+                    <div className="flex justify-between gap-2">
+                      <span className="text-on-surface-variant text-[11px]">Phone:</span>
+                      <span className="text-on-surface text-[11px] font-mono">{user.guardian.guardian_phone}</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 pt-2 border-t border-surface-container/60">
+                      <span className="rounded-full bg-surface-container px-2 py-0.5 text-[10px]">
+                        Order: {user.guardian.notify_order_placed ? 'On' : 'Off'}
+                      </span>
+                      <span className="rounded-full bg-surface-container px-2 py-0.5 text-[10px]">
+                        Status: {user.guardian.notify_order_status ? 'On' : 'Off'}
+                      </span>
+                      <span className="rounded-full bg-surface-container px-2 py-0.5 text-[10px]">
+                        Payment: {user.guardian.notify_payment ? 'On' : 'Off'}
+                      </span>
+                    </div>
                   </div>
-                )}
-
-                {!user?.isGuardianVerified && (
-                  <button
-                    type="button"
-                    disabled={resendingGuardian}
-                    onClick={handleResendGuardian}
-                    className="w-full py-2 px-3 rounded-xl bg-primary text-on-primary text-xs font-semibold hover:bg-primary-hover disabled:opacity-50 transition-colors"
-                  >
-                    {resendingGuardian ? 'Sending verification...' : 'Resend Guardian Verification Link'}
-                  </button>
+                ) : (
+                  <p className="text-[11px] text-on-surface-variant leading-relaxed">
+                    No parent or legal guardian details have been added yet. Click &ldquo;Add Details&rdquo; to provide them.
+                  </p>
                 )}
               </section>
             )}
@@ -374,9 +549,11 @@ export default function Account() {
               <div className="space-y-2 pt-1">
                 <button
                   type="button"
+                  role="switch"
+                  aria-checked={user?.consentWhatsappTransactional !== false}
                   disabled={prefLoading}
                   onClick={() => handleTogglePreference('consentWhatsappTransactional', user?.consentWhatsappTransactional ?? true)}
-                  className="flex w-full items-center justify-between rounded-xl border border-surface-container bg-surface-container-lowest p-2.5 text-left text-xs transition-colors hover:bg-surface-container"
+                  className="flex w-full items-center justify-between rounded-xl border border-surface-container bg-surface-container-lowest p-2.5 text-left text-xs transition-colors hover:border-primary/40 hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >
                   <div className="flex items-center gap-2">
                     <MessageSquare className="h-3.5 w-3.5 text-primary" />
@@ -389,9 +566,11 @@ export default function Account() {
 
                 <button
                   type="button"
+                  role="switch"
+                  aria-checked={user?.consentEmailTransactional !== false}
                   disabled={prefLoading}
                   onClick={() => handleTogglePreference('consentEmailTransactional', user?.consentEmailTransactional ?? true)}
-                  className="flex w-full items-center justify-between rounded-xl border border-surface-container bg-surface-container-lowest p-2.5 text-left text-xs transition-colors hover:bg-surface-container"
+                  className="flex w-full items-center justify-between rounded-xl border border-surface-container bg-surface-container-lowest p-2.5 text-left text-xs transition-colors hover:border-primary/40 hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >
                   <div className="flex items-center gap-2">
                     <Mail className="h-3.5 w-3.5 text-primary" />
@@ -404,9 +583,11 @@ export default function Account() {
 
                 <button
                   type="button"
+                  role="switch"
+                  aria-checked={Boolean(user?.consentMarketing)}
                   disabled={prefLoading}
                   onClick={() => handleTogglePreference('consentMarketing', user?.consentMarketing ?? false)}
-                  className="flex w-full items-center justify-between rounded-xl border border-surface-container bg-surface-container-lowest p-2.5 text-left text-xs transition-colors hover:bg-surface-container"
+                  className="flex w-full items-center justify-between rounded-xl border border-surface-container bg-surface-container-lowest p-2.5 text-left text-xs transition-colors hover:border-primary/40 hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >
                   <div className="flex items-center gap-2">
                     <Sparkles className="h-3.5 w-3.5 text-primary" />
@@ -422,12 +603,12 @@ export default function Account() {
             <section className="space-y-2.5 rounded-3xl border border-surface-container bg-secondary-container/60 p-5 sm:p-6">
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-primary">
                 <Sparkles className="h-4 w-4" />
-                <span>Curator liaison</span>
+                <span>Customer support</span>
               </div>
               <p className="text-xs leading-relaxed text-on-surface-variant">
-                Contact our team for questions about your order or the artwork in our catalogue.
+                Contact our team for questions about your order or the posters in our catalog.
               </p>
-              <Link to="/contact" className="inline-flex items-center gap-2 text-xs font-bold text-primary hover:underline">
+              <Link to="/contact-us" className="inline-flex items-center gap-2 text-xs font-bold text-primary hover:underline">
                 <span>Contact the team</span>
                 <Award className="h-3.5 w-3.5" />
               </Link>

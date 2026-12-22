@@ -647,13 +647,13 @@ class AdminPortalOrderCancelView(APIView):
             'order': AdminOrderDetailSerializer(order, context={'request': request}).data,
         }
         if result.get('undo_action_id'):
-            resp_data['message'] = f'Order #{order.pk} cancellation completed.'
+            resp_data['message'] = f'Order #{order.pk} cancelled successfully.'
             resp_data['undo'] = {
                 'action_id': result['undo_action_id'],
-                'expires_in_seconds': 5,
+                'expires_in_seconds': 30,
                 'hint': (
                     f"POST /api/admin-portal/undo/{result['undo_action_id']}/ "
-                    "within 5 seconds to reverse this cancellation."
+                    "within 30 seconds to reverse this cancellation."
                 ),
             }
         return Response(resp_data, status=status.HTTP_200_OK)

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, KeyRound, Pencil, Plus, Shield, UserPlus, Users, X } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { useAdminAuth } from '../context/AdminAuthContext';
+import DeleteConfirmationModal from '../components/DeleteConfirmationModal.jsx';
 import api, { getApiErrorMessage } from '../services/api';
 
 const EMPTY_USER = {
@@ -128,19 +129,38 @@ export default function AdminUsers() {
     }
   };
 
-  const deactivateUser = async (username) => {
-    if (!window.confirm(`Deactivate ${username}? They will no longer be able to sign in.`)) return;
-    setBusy(true);
-    setError('');
-    try {
-      await api.delete(`/admin-portal/admin-users/${encodeURIComponent(username)}/`);
-      setNotice(`${username} was deactivated.`);
-      await loadUsers();
-    } catch (requestError) {
-      setError(getApiErrorMessage(requestError));
-    } finally {
-      setBusy(false);
-    }
+  useEffect(() => {
+    const refreshAfterUndo = () => {
+      loadUsers();
+      loadRoles();
+    };
+    window.addEventListener('admin:undo-completed', refreshAfterUndo);
+    return () => window.removeEventListener('admin:undo-completed', refreshAfterUndo);
+  }, [loadUsers, loadRoles]);
+
+  const [deleteDialog, setDeleteDialog] = useState(null);
+
+  const deactivateUser = (username) => {
+    setDeleteDialog({
+      title: 'Confirm Deletion',
+      message: `Are you sure you want to deactivate administrator "${username}"? They will no longer be able to sign in, and audit history will be preserved. You will have 30 seconds to undo this operation after confirmation.`,
+      confirmText: 'Yes, Delete',
+      onConfirm: async () => {
+        setBusy(true);
+        setError('');
+        try {
+          await api.delete(`/admin-portal/admin-users/${encodeURIComponent(username)}/`);
+          setNotice(`${username} was deactivated.`);
+          setDeleteDialog(null);
+          await loadUsers();
+        } catch (requestError) {
+          setError(getApiErrorMessage(requestError));
+          setDeleteDialog(null);
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
   };
 
   const resetPassword = async (event) => {
@@ -181,19 +201,27 @@ export default function AdminUsers() {
     }
   };
 
-  const deleteRole = async (role) => {
-    if (!window.confirm(`Delete the ${role.name} role?`)) return;
-    setBusy(true);
-    setError('');
-    try {
-      await api.delete(`/admin-portal/roles/${encodeURIComponent(role.id)}/`);
-      setNotice(`${role.name} was deleted.`);
-      await loadRoles();
-    } catch (requestError) {
-      setError(getApiErrorMessage(requestError));
-    } finally {
-      setBusy(false);
-    }
+  const deleteRole = (role) => {
+    setDeleteDialog({
+      title: 'Confirm Deletion',
+      message: `Are you sure you want to delete the "${role.name}" role? You will have 30 seconds to undo this operation after confirmation.`,
+      confirmText: 'Yes, Delete',
+      onConfirm: async () => {
+        setBusy(true);
+        setError('');
+        try {
+          await api.delete(`/admin-portal/roles/${encodeURIComponent(role.id)}/`);
+          setNotice(`${role.name} was deleted.`);
+          setDeleteDialog(null);
+          await loadRoles();
+        } catch (requestError) {
+          setError(getApiErrorMessage(requestError));
+          setDeleteDialog(null);
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
   };
 
   const saveProfile = async (event) => {
@@ -438,6 +466,18 @@ export default function AdminUsers() {
             <div className="flex justify-end gap-2"><button type="button" className="btn btn-outline" onClick={() => setRoleForm(null)}>Cancel</button><button type="submit" className="btn btn-primary" disabled={busy}>Save role</button></div>
           </form>
         </div>
+      )}
+
+      {deleteDialog && (
+        <DeleteConfirmationModal
+          title={deleteDialog.title}
+          message={deleteDialog.message}
+          confirmText={deleteDialog.confirmText}
+          cancelText="Cancel"
+          loading={busy}
+          onConfirm={deleteDialog.onConfirm}
+          onCancel={() => setDeleteDialog(null)}
+        />
       )}
     </section>
   );

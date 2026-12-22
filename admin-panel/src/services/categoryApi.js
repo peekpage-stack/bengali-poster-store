@@ -57,8 +57,11 @@ export const categoryApi = {
     return response.data;
   },
 
-  async deleteCategory(id) {
-    const response = await api.delete(`/admin-portal/categories/${id}/`);
+  async deleteCategory(id, options = {}) {
+    const params = {};
+    if (options.reassign_to) params.reassign_to = options.reassign_to;
+    if (options.mode) params.mode = options.mode;
+    const response = await api.delete(`/admin-portal/categories/${id}/`, { params });
     return response.data;
   },
 

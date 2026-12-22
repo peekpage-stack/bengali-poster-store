@@ -7,6 +7,20 @@ export default {
   darkMode: "class",
   theme: {
     extend: {
+      screens: {
+        xs: "420px",
+      },
+      spacing: {
+        "0.2": "0.05rem",
+        "18": "4.5rem",
+        "22": "5.5rem",
+        "26": "6.5rem",
+      },
+      opacity: {
+        "8": "0.08",
+        "12": "0.12",
+        "98": "0.98",
+      },
       colors: {
         // Primary Terracotta / Burnt Sienna Palette
         primary: {
@@ -59,7 +73,7 @@ export default {
         "on-tertiary": "#ffffff",
         "inverse-surface": "#3a302a",
         "inverse-on-surface": "#faf5ee",
-        
+
         // Outlines & Borders
         outline: "#9a9088",
         "outline-variant": "#d8d0c8",
@@ -98,12 +112,15 @@ export default {
         full: "9999px",
       },
       boxShadow: {
-        atelier: "0 20px 45px -15px rgba(24, 20, 15, 0.08), 0 0 1px 1px rgba(24, 20, 15, 0.04)",
+        xs: "0 1px 2px 0 rgba(58, 48, 42, 0.06)",
+        atelier: "0 20px 45px -15px rgba(24, 20, 15, 0.1), 0 0 1px 1px rgba(24, 20, 15, 0.05)",
         subtle: "0 4px 20px -2px rgba(24, 20, 15, 0.05)",
-        float: "0 30px 60px -20px rgba(194, 101, 42, 0.12)",
-        frame: "0 22px 48px -12px rgba(17, 17, 17, 0.22), 0 0 0 1px rgba(17, 17, 17, 0.08)",
+        float: "0 30px 60px -20px rgba(194, 101, 42, 0.14)",
+        frame: "0 22px 48px -12px rgba(17, 17, 17, 0.24), 0 0 0 1px rgba(17, 17, 17, 0.08)",
+        gallery: "0 24px 50px -18px rgba(58, 48, 42, 0.28), 0 6px 14px -6px rgba(58, 48, 42, 0.14)",
         glass: "0 8px 32px 0 rgba(58, 48, 42, 0.08)",
         nav: "0 1px 8px rgba(58, 48, 42, 0.04)",
+        "nav-scrolled": "0 8px 28px -12px rgba(58, 48, 42, 0.14)",
       },
       backdropBlur: {
         xs: "2px",
@@ -111,4 +128,4 @@ export default {
     },
   },
   plugins: [],
-}
+};

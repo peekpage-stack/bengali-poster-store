@@ -159,7 +159,9 @@ class CustomerAdminApiViewTests(TestCase):
             ban_history=Mock(),
         )
         fake_user.orders.count.return_value = 0
+        fake_user.orders.all.return_value = []
         fake_user.orders.exclude.return_value.aggregate.return_value = {'sum': None}
+        fake_user.guardian = None
         order_qs_mock = Mock()
         order_qs_mock.first.return_value = None
         order_qs_mock.__iter__ = Mock(return_value=iter([]))
@@ -238,7 +240,9 @@ class CustomerAdminApiViewTests(TestCase):
             save=Mock(),
         )
         fake_user.orders.count.return_value = 0
+        fake_user.orders.all.return_value = []
         fake_user.orders.exclude.return_value.aggregate.return_value = {'sum': None}
+        fake_user.guardian = None
         order_qs_mock = Mock()
         order_qs_mock.first.return_value = None
         order_qs_mock.__iter__ = Mock(return_value=iter([]))
@@ -334,7 +338,9 @@ class CustomerAdminApiViewTests(TestCase):
 
         fake_user.ban_history.filter.return_value = [fake_ban]
         fake_user.orders.count.return_value = 0
+        fake_user.orders.all.return_value = []
         fake_user.orders.exclude.return_value.aggregate.return_value = {'sum': None}
+        fake_user.guardian = None
         order_qs_mock = Mock()
         order_qs_mock.first.return_value = None
         order_qs_mock.__iter__ = Mock(return_value=iter([]))
@@ -381,16 +387,28 @@ class CustomerAdminApiViewTests(TestCase):
              patch('apps.accounts.models.CustomerBanHistory.objects.filter') as mock_ban_filter:
             mock_ban_filter.return_value.filter.return_value.values_list.return_value = []
             mock_qs = Mock()
-            mock_all.return_value.prefetch_related.return_value.order_by.return_value = mock_qs
-            mock_qs.filter.return_value = [fake_user]
+            mock_qs.filter.return_value = mock_qs
+            mock_qs.distinct.return_value = mock_qs
+            mock_qs.order_by.return_value = [fake_user]
+            mock_all.return_value.select_related.return_value.prefetch_related.return_value = mock_qs
+            fake_user.guardian = None
+            fake_order.id = 101
+            fake_order.full_name = 'Rabindranath Tagore'
+            fake_order.phone = '01700000001'
+            fake_order.address = 'Shantiniketan'
+            fake_order.billing_address = ''
+            fake_order.city = 'Bolpur'
+            fake_order.pincode = '731204'
 
             view = CustomerExportCsvView.as_view()
             response = view(request)
 
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response['Content-Type'], 'text/csv; charset=utf-8')
-            content = response.content.decode('utf-8')
-            self.assertIn('Customer ID,Full Name,Email,Phone,Status', content)
+            self.assertIn('peekpage_customers_', response['Content-Disposition'])
+            content = b''.join(response.streaming_content).decode('utf-8')
+            self.assertTrue(content.startswith('\ufeff'))
+            self.assertIn('Customer ID,Full Name,Email,Phone Number', content)
             self.assertIn('Rabindranath Tagore', content)
             self.assertIn('tagore@example.com', content)
 

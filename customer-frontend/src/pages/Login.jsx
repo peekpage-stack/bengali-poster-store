@@ -8,8 +8,11 @@ import {
   ShoppingBag,
   Info,
   CheckCircle2,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import AuthMoodCharacter from '../components/AuthMoodCharacter';
 import RecaptchaWidget, { requireRecaptchaToken } from '../components/RecaptchaWidget';
 import { isValidEmail, isValidPhone } from '../utils/customerValidation';
 import { getSafeInternalRedirect } from '../utils/safeRedirect';
@@ -35,6 +38,7 @@ export default function Login() {
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [captchaToken, setCaptchaToken] = useState('');
   const [captchaReset, setCaptchaReset] = useState(0);
   const [fieldErrors, setFieldErrors] = useState({});
@@ -42,6 +46,8 @@ export default function Login() {
   const [attempted, setAttempted] = useState(false);
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [mood, setMood] = useState('wave');
+  const [moodCaption, setMoodCaption] = useState('Welcome back!');
 
   const validationErrors = {
     identifier: getIdentifierError(identifier),
@@ -57,12 +63,16 @@ export default function Login() {
     setIdentifier(value);
     setFieldErrors((previous) => ({ ...previous, identifier: '' }));
     setError('');
+    setMood(value.length > 0 ? 'typing' : 'thinking');
+    setMoodCaption(value.length > 0 ? 'Checking your email or phone…' : 'Enter your email or phone');
   };
 
   const handlePasswordChange = (event) => {
     setPassword(event.target.value);
     setFieldErrors((previous) => ({ ...previous, password: '' }));
     setError('');
+    setMood('coverEyes');
+    setMoodCaption("Don't worry, I'm not peeking!");
   };
 
   const handleBlur = (field) => {
@@ -88,22 +98,28 @@ export default function Login() {
     const result = await login({ email: cleanedIdentifier, password });
     setIsSubmitting(false);
     if (result.success) {
-      navigate(redirectTarget, { replace: true });
+      setMood('success');
+      setMoodCaption('Great to see you again!');
+      setTimeout(() => navigate(redirectTarget, { replace: true }), 650);
     } else {
       setCaptchaReset((value) => value + 1);
       setCaptchaToken('');
       setFieldErrors(result.fieldErrors || {});
       setError(result.error || 'Invalid login credentials. Please try again.');
+      setMood('error');
+      setMoodCaption('Hmm, let’s double-check your details.');
     }
   };
 
   return (
-    <div className="min-h-[calc(100vh-140px)] py-8 sm:py-16 bg-surface flex items-center justify-center w-full max-w-full overflow-x-hidden">
-      <div className="max-w-md w-full mx-auto px-4">
+    <div className="relative min-h-[calc(100vh-140px)] py-10 sm:py-16 bg-surface flex items-center justify-center w-full max-w-full overflow-x-hidden">
+      <div className="pointer-events-none absolute inset-0 paper-grain opacity-60" aria-hidden="true" />
+      <div className="relative max-w-md w-full mx-auto px-4 animate-hero-rise">
         <div className="p-6 sm:p-10 rounded-3xl bg-surface-container-lowest border border-surface-container shadow-atelier space-y-5 sm:space-y-6">
           <div className="text-center space-y-2">
+            <AuthMoodCharacter mood={mood} caption={moodCaption} />
             <Link to="/" className="inline-block">
-              <img src="/logo.png" alt="Peel page" className="h-10 mx-auto w-auto object-contain" />
+              <img src="/logo.png" alt="PeekPage" className="h-10 mx-auto w-auto object-contain" />
             </Link>
             <span className="font-bengali text-xs sm:text-sm text-primary block">
               বাংলার শিল্প সংগ্রাহক প্রবেশদ্বার
@@ -162,6 +178,12 @@ export default function Login() {
                   autoComplete="username"
                   value={identifier}
                   onChange={handleIdentifierChange}
+                  onFocus={() => {
+                    if (mood !== 'success') {
+                      setMood(identifier ? 'typing' : 'thinking');
+                      setMoodCaption('Enter your email or phone');
+                    }
+                  }}
                   onBlur={() => handleBlur('identifier')}
                   placeholder="patron@example.com or +91 98301 23456"
                   aria-invalid={Boolean(visibleError('identifier'))}
@@ -190,17 +212,31 @@ export default function Login() {
                 <input
                   id="login-password"
                   name="password"
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
                   required
                   autoComplete="current-password"
                   value={password}
                   onChange={handlePasswordChange}
+                  onFocus={() => {
+                    if (mood !== 'success') {
+                      setMood('coverEyes');
+                      setMoodCaption("I'm covering my eyes while you type!");
+                    }
+                  }}
                   onBlur={() => handleBlur('password')}
                   placeholder="••••••••••••"
                   aria-invalid={Boolean(visibleError('password'))}
                   aria-describedby={visibleError('password') ? 'login-password-error' : undefined}
-                  className={`w-full bg-surface-container-low text-on-surface text-xs font-body pl-10 pr-3.5 py-3 rounded-xl border outline-none focus:border-primary focus:bg-surface transition-colors ${visibleError('password') ? 'border-error' : 'border-surface-container'}`}
+                  className={`w-full bg-surface-container-low text-on-surface text-xs font-body pl-10 pr-11 py-3 rounded-xl border outline-none transition-all focus:border-primary focus:bg-surface focus:ring-2 focus:ring-primary/15 ${visibleError('password') ? 'border-error' : 'border-surface-container'}`}
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 rounded p-0.5 text-on-surface-variant transition-colors hover:text-on-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
               </div>
               {visibleError('password') && (
                 <p id="login-password-error" className="mt-1 text-[11px] text-error" role="alert">
@@ -221,7 +257,7 @@ export default function Login() {
             <button
               type="submit"
               disabled={isSubmitting}
-              className="w-full py-3.5 rounded-xl bg-primary hover:bg-primary-hover text-on-primary font-label text-xs sm:text-sm font-semibold tracking-wider flex items-center justify-center gap-2 shadow-subtle transition-all active:scale-[0.98] disabled:opacity-50"
+              className="btn-atelier-cta w-full py-3.5 rounded-xl font-label text-xs sm:text-sm font-semibold tracking-wider flex items-center justify-center gap-2 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
             >
               <span>{isSubmitting ? 'Verifying Patron...' : 'Enter Curatorial Dossier'}</span>
               <ArrowRight className="w-4 h-4" />

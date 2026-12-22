@@ -77,14 +77,20 @@ class Poster(models.Model):
         default='Classic Cinema',
         help_text="Primary storefront category classification (legacy enum)."
     )
-    # Legacy category field - will be deprecated in favor of category_fk
+    # Legacy category field - will be deprecated in favor of category_fk / categories M2M
     category_fk = models.ForeignKey(
         'products.Category',
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
         related_name='posters',
-        help_text="Modern category classification (new admin interface)."
+        help_text="Primary modern category classification (new admin interface)."
+    )
+    categories = models.ManyToManyField(
+        'products.Category',
+        blank=True,
+        related_name='assigned_posters',
+        help_text="One or more dynamic categories assigned to this poster."
     )
 
     # Single primary artwork image uploaded manually by the admin[cite: 1]
@@ -127,6 +133,34 @@ class Poster(models.Model):
     low_stock_threshold = models.PositiveIntegerField(
         default=5,
         help_text="Alert threshold: products at or below this count are flagged as low stock."
+    )
+
+    # Dynamic pricing & purchase mode flags
+    PRICING_MODE_STANDARD = 'STANDARD'
+    PRICING_MODE_SPECIAL = 'SPECIAL'
+    PRICING_MODE_CHOICES = [
+        (PRICING_MODE_STANDARD, 'Standard Global Pricing'),
+        (PRICING_MODE_SPECIAL, 'Special Admin-Controlled Pricing'),
+    ]
+
+    pricing_mode = models.CharField(
+        max_length=16,
+        choices=PRICING_MODE_CHOICES,
+        default=PRICING_MODE_STANDARD,
+        db_index=True,
+        help_text="STANDARD uses global mixed-design bulk pricing; SPECIAL uses individual fixed size prices."
+    )
+    bulk_discount_enabled = models.BooleanField(
+        default=True,
+        help_text="Master toggle enabling quantity-based bulk discount tiers for this poster."
+    )
+    allow_individual_purchase = models.BooleanField(
+        default=True,
+        help_text="Allow customers to purchase single/small individual quantities."
+    )
+    allow_bulk_purchase = models.BooleanField(
+        default=True,
+        help_text="Allow customers to purchase bulk quantities and receive bulk discount tiers."
     )
 
     # Status flags
@@ -193,6 +227,7 @@ class Category(models.Model):
     is_active = models.BooleanField(default=True)
     product_count = models.PositiveIntegerField(default=0, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         db_table = 'products_category'
@@ -282,3 +317,190 @@ class CollectionItem(models.Model):
 
     def __str__(self):
         return f"{self.collection.name_en}: {self.poster.title}"
+
+
+class PosterSizePricing(models.Model):
+    """
+    Stores per-product, per-size dynamic base pricing configuration.
+    Supports A5, A4, and A3 with independent enablement and bulk-discount toggles.
+    """
+
+    SIZE_A5 = 'A5'
+    SIZE_A4 = 'A4'
+    SIZE_A3 = 'A3'
+    SIZE_CHOICES = [
+        (SIZE_A5, 'A5'),
+        (SIZE_A4, 'A4'),
+        (SIZE_A3, 'A3'),
+    ]
+    SIZE_ORDER = {SIZE_A5: 0, SIZE_A4: 1, SIZE_A3: 2}
+
+    poster = models.ForeignKey(
+        Poster,
+        on_delete=models.CASCADE,
+        related_name='size_pricings',
+        help_text="Poster product this size pricing configuration belongs to.",
+    )
+    size = models.CharField(
+        max_length=10,
+        choices=SIZE_CHOICES,
+        help_text="Poster print size (A5, A4, or A3).",
+    )
+    base_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        help_text="Regular single-poster price in INR for this size.",
+    )
+    is_enabled = models.BooleanField(
+        default=True,
+        help_text="Controls whether this size is available for purchase.",
+    )
+    bulk_discount_enabled = models.BooleanField(
+        default=True,
+        help_text="Controls whether bulk quantity tiers apply to this size.",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'products_postersizepricing'
+        verbose_name = 'Poster Size Pricing'
+        verbose_name_plural = 'Poster Size Pricings'
+        ordering = ['poster', 'size']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['poster', 'size'],
+                name='unique_poster_size_pricing',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(base_price__gt=0),
+                name='poster_size_base_price_gt_0',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['poster', 'is_enabled'], name='size_pricing_poster_active_idx'),
+        ]
+
+    def __str__(self):
+        return f"{self.poster.title} [{self.size}] — ₹{self.base_price}"
+
+
+class PosterPricingTier(models.Model):
+    """
+    Stores arbitrary custom quantity-based pricing tiers for a poster size.
+    max_quantity=None represents an open-ended tier (e.g., 7+ or 21+).
+    """
+
+    size_pricing = models.ForeignKey(
+        PosterSizePricing,
+        on_delete=models.CASCADE,
+        related_name='tiers',
+        help_text="Parent poster size pricing configuration.",
+    )
+    min_quantity = models.PositiveIntegerField(
+        help_text="Minimum quantity (inclusive) for this tier. Must be at least 1.",
+    )
+    max_quantity = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Maximum quantity (inclusive), or blank for unlimited (N+).",
+    )
+    tier_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        help_text="Per-poster price in INR when quantity falls in this tier.",
+    )
+    is_active = models.BooleanField(
+        default=True,
+        help_text="Controls whether this tier participates in pricing calculations.",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'products_posterpricingtier'
+        verbose_name = 'Poster Pricing Tier'
+        verbose_name_plural = 'Poster Pricing Tiers'
+        ordering = ['min_quantity', 'id']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(min_quantity__gte=1),
+                name='pricing_tier_min_qty_gte_1',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(max_quantity__isnull=True) | models.Q(max_quantity__gte=models.F('min_quantity')),
+                name='pricing_tier_max_gte_min',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(tier_price__gte=0),
+                name='pricing_tier_price_gte_0',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['size_pricing', 'is_active', 'min_quantity'], name='tier_lookup_idx'),
+        ]
+
+    def __str__(self):
+        range_label = f"{self.min_quantity}+" if self.max_quantity is None else f"{self.min_quantity}-{self.max_quantity}"
+        return f"{self.size_pricing.poster.title} [{self.size_pricing.size}] {range_label}: ₹{self.tier_price}"
+
+
+class GlobalPosterPricingTier(models.Model):
+    """
+    Shared global pricing table for all STANDARD-priced posters.
+    Eligible standard posters of the same size are summed across different designs
+    in a customer's cart to determine the applicable tier price.
+    """
+
+    size = models.CharField(
+        max_length=10,
+        choices=PosterSizePricing.SIZE_CHOICES,
+        db_index=True,
+        help_text="Poster print size (A5, A4, or A3).",
+    )
+    min_quantity = models.PositiveIntegerField(
+        help_text="Minimum combined quantity (inclusive) of eligible standard posters of this size.",
+    )
+    max_quantity = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Maximum combined quantity (inclusive), or blank for unlimited (N+).",
+    )
+    price_per_poster = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        help_text="Global price per poster in INR when combined quantity falls in this tier.",
+    )
+    is_active = models.BooleanField(
+        default=True,
+        help_text="Controls whether this global tier participates in pricing calculations.",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'products_globalposterpricingtier'
+        verbose_name = 'Global Poster Pricing Tier'
+        verbose_name_plural = 'Global Poster Pricing Tiers'
+        ordering = ['size', 'min_quantity', 'id']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(min_quantity__gte=1),
+                name='global_tier_min_qty_gte_1',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(max_quantity__isnull=True) | models.Q(max_quantity__gte=models.F('min_quantity')),
+                name='global_tier_max_gte_min',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(price_per_poster__gte=0),
+                name='global_tier_price_gte_0',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['size', 'is_active', 'min_quantity'], name='global_tier_lookup_idx'),
+        ]
+
+    def __str__(self):
+        range_label = f"{self.min_quantity}+" if self.max_quantity is None else f"{self.min_quantity}-{self.max_quantity}"
+        return f"Global [{self.size}] {range_label}: ₹{self.price_per_poster}"

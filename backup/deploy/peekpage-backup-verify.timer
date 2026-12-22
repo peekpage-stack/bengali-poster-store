@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly PeekPage Backup Repository Verification (Sunday 03:30 AM Asia/Kolkata)
+
+[Timer]
+OnCalendar=Sun *-*-* 03:30:00 Asia/Kolkata
+Persistent=true
+Unit=peekpage-backup-verify.service
+
+[Install]
+WantedBy=timers.target

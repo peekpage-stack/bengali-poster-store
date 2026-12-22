@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Sparkles, ArrowRight } from 'lucide-react';
+import { Sparkles, ArrowRight, Palette } from 'lucide-react';
+import RevealOnScroll from '../components/RevealOnScroll';
+import SeoHead from '../components/SeoHead';
 import { productsApi } from '../services/api';
 
 export default function Collections() {
@@ -25,77 +27,125 @@ export default function Collections() {
     };
   }, []);
 
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const breadcrumbSchema = {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
+      { '@type': 'ListItem', position: 2, name: 'Collections', item: `${origin}/collections` },
+    ],
+  };
+
   return (
-    <div className="min-h-screen pb-16 sm:pb-20 bg-surface w-full max-w-full overflow-x-hidden">
-      <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 w-full">
-        
-        {/* Header */}
-        <div className="py-6 sm:py-8 border-b border-surface-container max-w-3xl">
-          <div className="inline-flex items-center gap-2 text-xs font-label uppercase tracking-widest text-primary font-bold">
-            <Sparkles className="w-4 h-4" />
-            <span>Permanent Archival Archives</span>
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-surface pb-16 sm:pb-24">
+      <SeoHead
+        title="Bengali Poster Collections & Categories | PeekPage"
+        description="Explore curated Bengali poster categories and collections at PeekPage with transparent INR pricing and flat ₹69 India-wide shipping."
+        canonicalPath="/collections"
+        schemas={[breadcrumbSchema]}
+      />
+
+      <section className="relative border-b border-surface-container bg-gradient-to-b from-surface-container-low/80 to-surface py-8 sm:py-12">
+        <div className="pointer-events-none absolute inset-0 paper-grain opacity-65" aria-hidden="true" />
+        <div className="relative mx-auto w-full max-w-7xl px-4 sm:px-8 lg:px-12">
+          <div className="max-w-3xl space-y-2.5 animate-hero-rise">
+            <div className="atelier-badge bg-primary/10 px-3 py-1 text-primary">
+              <Sparkles className="h-3 w-3" />
+              <span>Exhibition Archives</span>
+            </div>
+            <h1 className="font-headline text-3xl font-normal text-on-surface sm:text-5xl">
+              Curated Bengali Art Collections
+            </h1>
+            <p className="font-body text-xs leading-relaxed text-on-surface-variant sm:text-sm">
+              Browse active Bengali poster listings grouped into thematic exhibitions — from cinema nostalgia and literary classics to bold modern typography.
+            </p>
           </div>
-          <h1 className="font-headline text-3xl sm:text-5xl text-on-surface font-normal mt-2">
-            Curated Bengali Art Collections
-          </h1>
-          <p className="text-xs sm:text-sm font-body text-on-surface-variant mt-2 sm:mt-3 leading-relaxed">
-            Browse active Bengali poster listings by their catalog category.
+        </div>
+      </section>
+
+      <div className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-8 sm:py-12 lg:px-12">
+        {loading ? (
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-2 sm:gap-8" role="status" aria-label="Loading collections">
+            {[0, 1, 2, 3].map((idx) => (
+              <div key={idx} className="overflow-hidden rounded-3xl border border-surface-container bg-surface-container-lowest">
+                <div className="atelier-skeleton aspect-[16/9] w-full" />
+                <div className="space-y-3 p-6 sm:p-8">
+                  <div className="atelier-skeleton h-4 w-4/5 rounded" />
+                  <div className="atelier-skeleton h-3 w-2/3 rounded" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : error ? (
+          <p className="rounded-2xl border border-error/20 bg-error/5 py-12 text-center text-sm text-error" role="alert">
+            {error}
           </p>
-        </div>
+        ) : collections.length === 0 ? (
+          <p className="rounded-2xl border border-surface-container bg-surface-container-low py-12 text-center text-sm text-on-surface-variant">
+            No active poster categories are available yet.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-2 sm:gap-8">
+            {collections.map((col, idx) => (
+              <RevealOnScroll key={col.id} delay={Math.min(idx * 70, 280)}>
+                <Link
+                  to={`/collections/${col.id}`}
+                  className="atelier-card group flex h-full flex-col overflow-hidden rounded-3xl hover:-translate-y-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                >
+                  <div className="relative aspect-[16/9] w-full overflow-hidden bg-surface-container">
+                    {col.heroImage ? (
+                      <img
+                        src={col.heroImage}
+                        alt={col.name}
+                        loading="lazy"
+                        className="h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.07]"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-primary-fixed via-surface-container-low to-surface-container">
+                        <Palette className="h-12 w-12 text-primary/45" />
+                      </div>
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-t from-ink/85 via-ink/30 to-transparent" />
+                    <span className="absolute right-4 top-4 rounded-full bg-surface-container-lowest/90 px-3 py-1 font-label text-[10px] font-bold text-on-surface shadow-sm backdrop-blur-sm">
+                      {col.count} {col.count === 1 ? 'Plate' : 'Plates'}
+                    </span>
+                    <div className="absolute bottom-4 left-5 right-5 space-y-1 text-white transition-transform duration-300 group-hover:-translate-y-0.5 sm:bottom-6 sm:left-6 sm:right-6">
+                      {col.bengaliName && (
+                        <span className="block font-bengali text-xs text-primary-fixed sm:text-sm">
+                          {col.bengaliName}
+                        </span>
+                      )}
+                      <h2 className="font-headline text-2xl font-medium leading-tight sm:text-3xl">
+                        {col.name}
+                      </h2>
+                      {col.tagline && (
+                        <p className="font-label text-[11px] uppercase tracking-wider text-white/80 sm:text-xs">
+                          {col.tagline}
+                        </p>
+                      )}
+                    </div>
+                  </div>
 
-        {/* Collections Gallery */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 sm:gap-8 my-8 sm:my-12">
-          {loading ? (
-            <p className="col-span-full py-12 text-center text-sm text-on-surface-variant">Loading categories…</p>
-          ) : error ? (
-            <p className="col-span-full py-12 text-center text-sm text-error" role="alert">{error}</p>
-          ) : collections.length === 0 ? (
-            <p className="col-span-full py-12 text-center text-sm text-on-surface-variant">No active poster categories are available yet.</p>
-          ) : collections.map((col) => (
-            <Link
-              key={col.id}
-              to={`/collections/${col.id}`}
-              className="group rounded-3xl overflow-hidden bg-surface-container-low border border-surface-container shadow-subtle hover:shadow-atelier transition-all duration-500 flex flex-col justify-between"
-            >
-              <div className="relative aspect-[16/9] w-full overflow-hidden bg-surface-container">
-                <img
-                  src={col.heroImage}
-                  alt={col.name}
-                  className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
-                <div className="absolute bottom-4 sm:bottom-6 left-4 sm:left-6 right-4 sm:right-6 text-white space-y-1">
-                  <span className="font-bengali text-xs sm:text-sm text-primary-fixed block">
-                    {col.bengaliName}
-                  </span>
-                  <h3 className="font-headline text-xl sm:text-3xl font-medium leading-tight">
-                    {col.name}
-                  </h3>
-                  <p className="text-[11px] sm:text-xs font-label text-white/80 uppercase tracking-wider">
-                    {col.tagline}
-                  </p>
-                </div>
-              </div>
-
-              <div className="p-5 sm:p-8 flex-1 flex flex-col justify-between space-y-4">
-                <p className="text-xs sm:text-sm font-body text-on-surface-variant leading-relaxed">
-                  {col.description}
-                </p>
-
-                <div className="pt-3 sm:pt-4 border-t border-surface-container flex items-center justify-between">
-                  <span className="text-xs font-label text-on-surface-variant font-medium">
-                    {col.count} Archival Plates
-                  </span>
-                  <span className="text-xs font-label font-bold text-primary group-hover:translate-x-1.5 transition-transform flex items-center gap-1">
-                    <span>Explore Exhibition</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </span>
-                </div>
-              </div>
-            </Link>
-          ))}
-        </div>
-
+                  <div className="flex flex-1 flex-col justify-between space-y-4 p-5 sm:p-7">
+                    <p className="font-body text-xs leading-relaxed text-on-surface-variant sm:text-sm">
+                      {col.description}
+                    </p>
+                    <div className="flex items-center justify-between border-t border-surface-container pt-4 font-label text-xs">
+                      <span className="font-medium text-on-surface-variant">
+                        {col.count} Active Poster{col.count === 1 ? '' : 's'}
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-bold text-primary transition-transform duration-300 group-hover:translate-x-1.5">
+                        <span>Explore Exhibition</span>
+                        <ArrowRight className="h-4 w-4" />
+                      </span>
+                    </div>
+                  </div>
+                </Link>
+              </RevealOnScroll>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

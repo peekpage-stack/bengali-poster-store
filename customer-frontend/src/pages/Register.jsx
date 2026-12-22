@@ -14,9 +14,30 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import AuthMoodCharacter from '../components/AuthMoodCharacter';
 import RecaptchaWidget, { requireRecaptchaToken } from '../components/RecaptchaWidget';
 import { isValidEmail, isValidPhone } from '../utils/customerValidation';
 import { getSafeInternalRedirect } from '../utils/safeRedirect';
+
+const calculateAgeFromDob = (dateStr) => {
+  if (!dateStr || typeof dateStr !== 'string') return null;
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return null;
+  const [y, m, d] = parts;
+  const dob = new Date(y, m - 1, d);
+  const today = new Date();
+  const todayLocal = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  if (Number.isNaN(dob.getTime()) || dob.getFullYear() !== y || dob.getMonth() !== m - 1 || dob.getDate() !== d) {
+    return null;
+  }
+  if (dob >= todayLocal) return -1;
+  let age = todayLocal.getFullYear() - dob.getFullYear();
+  const monthDiff = todayLocal.getMonth() - dob.getMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && todayLocal.getDate() < dob.getDate())) {
+    age -= 1;
+  }
+  return age;
+};
 
 const validateRegistration = (values, confirmPassword, captchaToken) => {
   const errors = {};
@@ -48,31 +69,26 @@ const validateRegistration = (values, confirmPassword, captchaToken) => {
   }
 
   if (dateOfBirth) {
-    const dob = new Date(dateOfBirth);
-    const today = new Date();
-    if (Number.isNaN(dob.getTime()) || dob >= today) {
+    const age = calculateAgeFromDob(dateOfBirth);
+    if (age === null || age < 0) {
       errors.dateOfBirth = 'Please enter a valid past date of birth.';
-    } else {
-      let age = today.getFullYear() - dob.getFullYear();
-      const m = today.getMonth() - dob.getMonth();
-      if (m < 0 || (m === 0 && today.getDate() < dob.getDate())) {
-        age--;
+    } else if (age < 13) {
+      errors.dateOfBirth = 'Patrons must be at least 13 years of age.';
+    } else if (age > 125) {
+      errors.dateOfBirth = 'Please provide a valid date of birth.';
+    } else if (age < 18) {
+      // Parent / legal guardian details required for customers under 18 (no OTP required)
+      if (!values.guardianName?.trim()) {
+        errors.guardianName = 'Parent or legal guardian full name is required for customers under 18.';
       }
-      if (age < 13) {
-        errors.dateOfBirth = 'Patrons must be at least 13 years of age.';
-      } else if (age > 125) {
-        errors.dateOfBirth = 'Please provide a valid date of birth.';
-      } else if (age < 18) {
-        // Lawful guardian verification mandatory under DPDP Act 2023 §9
-        if (!values.guardianName?.trim()) {
-          errors.guardianName = 'Parent or legal guardian name is required for patrons under 18.';
-        }
-        if (!values.guardianEmail?.trim() || !isValidEmail(values.guardianEmail.trim())) {
-          errors.guardianEmail = 'A valid parent/guardian email address is required.';
-        }
-        if (!values.guardianPhone?.trim() || !isValidPhone(values.guardianPhone.trim())) {
-          errors.guardianPhone = 'A valid parent/guardian contact number is required.';
-        }
+      if (!values.guardianEmail?.trim() || !isValidEmail(values.guardianEmail.trim())) {
+        errors.guardianEmail = 'A valid parent or legal guardian email address is required.';
+      }
+      if (!values.guardianPhone?.trim() || !isValidPhone(values.guardianPhone.trim())) {
+        errors.guardianPhone = 'A valid parent or legal guardian phone/WhatsApp number is required.';
+      }
+      if (!values.guardianRelationship?.trim()) {
+        errors.guardianRelationship = 'Please select the relationship with the customer.';
       }
     }
   }
@@ -116,7 +132,10 @@ export default function Register() {
     guardianName: '',
     guardianEmail: '',
     guardianPhone: '',
-    guardianRelationship: 'LEGAL_GUARDIAN',
+    guardianRelationship: '',
+    guardianNotifyOrderPlaced: true,
+    guardianNotifyOrderStatus: true,
+    guardianNotifyPayment: true,
   });
   const [confirmPassword, setConfirmPassword] = useState('');
   const [captchaToken, setCaptchaToken] = useState('');
@@ -130,6 +149,8 @@ export default function Register() {
   const [attempted, setAttempted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [mood, setMood] = useState('wave');
+  const [moodCaption, setMoodCaption] = useState("Let's create your account!");
 
   const interestOptions = [
     'Cinema Classics (Satyajit Ray)',
@@ -216,6 +237,8 @@ export default function Register() {
 
     setFormData(values);
     setIsSubmitting(true);
+    const calculatedAge = calculateAgeFromDob(values.dateOfBirth);
+    const isUnder18 = calculatedAge !== null && calculatedAge >= 13 && calculatedAge < 18;
     const result = await register({
       full_name: values.fullName,
       email: values.email || null,
@@ -229,19 +252,28 @@ export default function Register() {
       consent_whatsapp_transactional: values.consentWhatsapp,
       consent_email_transactional: values.consentEmail,
       consent_marketing: values.consentMarketing,
-      guardian_name: values.guardianName || '',
-      guardian_email: values.guardianEmail || '',
-      guardian_phone: values.guardianPhone || '',
-      guardian_relationship: values.guardianRelationship || 'LEGAL_GUARDIAN',
+      ...(isUnder18 ? {
+        guardian_name: values.guardianName.trim(),
+        guardian_email: values.guardianEmail.trim(),
+        guardian_phone: values.guardianPhone.trim(),
+        guardian_relationship: values.guardianRelationship,
+        guardian_notify_order_placed: values.guardianNotifyOrderPlaced,
+        guardian_notify_order_status: values.guardianNotifyOrderStatus,
+        guardian_notify_payment: values.guardianNotifyPayment,
+      } : {}),
     });
     setIsSubmitting(false);
     if (result.success) {
-      navigate(redirectTarget, { replace: true });
+      setMood('success');
+      setMoodCaption('Welcome aboard! Your poster journey starts here.');
+      setTimeout(() => navigate(redirectTarget, { replace: true }), 900);
     } else {
       setCaptchaReset((value) => value + 1);
       setCaptchaToken('');
       setServerFieldErrors(result.fieldErrors || {});
       setError(result.error || 'Registration failed. Please try again.');
+      setMood('error');
+      setMoodCaption('Please check the highlighted details.');
     }
   };
 
@@ -250,8 +282,9 @@ export default function Register() {
       <div className="max-w-lg w-full mx-auto px-4">
         <div className="p-6 sm:p-10 rounded-3xl bg-surface-container-lowest border border-surface-container shadow-atelier space-y-5 sm:space-y-6">
           <div className="text-center space-y-2">
+            <AuthMoodCharacter mood={mood} caption={moodCaption} />
             <Link to="/" className="inline-block">
-              <img src="/logo.png" alt="Peel page" className="h-10 mx-auto w-auto object-contain" />
+              <img src="/logo.png" alt="PeekPage" className="h-10 mx-auto w-auto object-contain" />
             </Link>
             <span className="font-bengali text-xs sm:text-sm text-primary block">
               বাংলার ঐতিহ্য সংগ্রাহক সমাজ
@@ -286,6 +319,12 @@ export default function Register() {
                   name="fullName"
                   value={formData.fullName}
                   onChange={handleInputChange}
+                  onFocus={() => {
+                    if (mood !== 'success') {
+                      setMood('smile');
+                      setMoodCaption('Nice to meet you!');
+                    }
+                  }}
                   onBlur={() => handleBlur('fullName')}
                   placeholder="e.g. Smt. Nandita Ray"
                   {...errorProps('fullName')}
@@ -309,6 +348,12 @@ export default function Register() {
                     name="email"
                     value={formData.email}
                     onChange={handleInputChange}
+                    onFocus={() => {
+                      if (mood !== 'success') {
+                        setMood('thinking');
+                        setMoodCaption('Where should we send order updates?');
+                      }
+                    }}
                     onBlur={() => handleBlur('email')}
                     placeholder="patron@gmail.com"
                     autoComplete="email"
@@ -389,26 +434,20 @@ export default function Register() {
               </div>
             </div>
 
-            {/* Lawful Guardian Section for Minors (DPDP Act 2023 §9) */}
+            {/* Parent / Legal Guardian Details Section (Under 18 only, no OTP verification) */}
             {(() => {
-              if (!formData.dateOfBirth) return false;
-              const dob = new Date(formData.dateOfBirth);
-              const today = new Date();
-              if (Number.isNaN(dob.getTime()) || dob >= today) return false;
-              let a = today.getFullYear() - dob.getFullYear();
-              const m = today.getMonth() - dob.getMonth();
-              if (m < 0 || (m === 0 && today.getDate() < dob.getDate())) a--;
-              return a < 18;
+              const a = calculateAgeFromDob(formData.dateOfBirth);
+              return a !== null && a >= 13 && a < 18;
             })() && (
               <div className="p-3.5 sm:p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-3">
                 <div className="flex items-start gap-2.5">
                   <ShieldCheck className="w-4 h-4 text-primary mt-0.5 flex-shrink-0" />
                   <div>
                     <h4 className="font-label text-xs font-bold text-on-surface">
-                      Parent / Lawful Guardian Verification (Under 18)
+                      Parent / Legal Guardian Details
                     </h4>
                     <p className="text-[11px] text-on-surface-variant leading-relaxed mt-0.5">
-                      Under Section 9 of India's Digital Personal Data Protection Act, 2023 (DPDP Act), verifiable parental consent is required prior to order processing for patrons under 18 years of age. A single-use verification link and security code will be sent to your guardian.
+                      For customers under 18 years of age, please provide your parent or legal guardian&apos;s contact information. No OTP verification is required to complete registration.
                     </p>
                   </div>
                 </div>
@@ -416,7 +455,7 @@ export default function Register() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                   <div>
                     <label htmlFor="register-guardian-name" className="block text-[10px] uppercase font-label font-bold text-on-surface mb-1">
-                      Parent / Guardian Name
+                      Guardian Full Name *
                     </label>
                     <input
                       id="register-guardian-name"
@@ -434,24 +473,29 @@ export default function Register() {
 
                   <div>
                     <label htmlFor="register-guardian-rel" className="block text-[10px] uppercase font-label font-bold text-on-surface mb-1">
-                      Relationship to Minor
+                      Relationship with Customer *
                     </label>
                     <select
                       id="register-guardian-rel"
                       name="guardianRelationship"
                       value={formData.guardianRelationship}
                       onChange={handleInputChange}
-                      className="w-full bg-surface-container-low text-on-surface text-xs font-body px-3 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary"
+                      onBlur={() => handleBlur('guardianRelationship')}
+                      {...errorProps('guardianRelationship')}
+                      className={`w-full bg-surface-container-low text-on-surface text-xs font-body px-3 py-2.5 rounded-xl border outline-none focus:border-primary ${visibleError('guardianRelationship') ? 'border-error' : 'border-surface-container'}`}
                     >
-                      <option value="MOTHER">Mother</option>
+                      <option value="">Select Relationship</option>
                       <option value="FATHER">Father</option>
+                      <option value="MOTHER">Mother</option>
                       <option value="LEGAL_GUARDIAN">Legal Guardian</option>
+                      <option value="OTHER">Other</option>
                     </select>
+                    {fieldError('guardianRelationship')}
                   </div>
 
                   <div>
                     <label htmlFor="register-guardian-email" className="block text-[10px] uppercase font-label font-bold text-on-surface mb-1">
-                      Guardian Verified Email
+                      Guardian Email Address *
                     </label>
                     <input
                       id="register-guardian-email"
@@ -469,7 +513,7 @@ export default function Register() {
 
                   <div>
                     <label htmlFor="register-guardian-phone" className="block text-[10px] uppercase font-label font-bold text-on-surface mb-1">
-                      Guardian Contact / WhatsApp
+                      Guardian WhatsApp / Phone Number *
                     </label>
                     <input
                       id="register-guardian-phone"
@@ -478,12 +522,48 @@ export default function Register() {
                       value={formData.guardianPhone}
                       onChange={handleInputChange}
                       onBlur={() => handleBlur('guardianPhone')}
-                      placeholder="Mobile contact number"
+                      placeholder="e.g. +91 98301 23456"
                       {...errorProps('guardianPhone')}
                       className={`w-full bg-surface-container-low text-on-surface text-xs font-body px-3 py-2.5 rounded-xl border outline-none focus:border-primary ${visibleError('guardianPhone') ? 'border-error' : 'border-surface-container'}`}
                     />
                     {fieldError('guardianPhone')}
                   </div>
+                </div>
+
+                <div className="space-y-1.5 pt-2 border-t border-amber-500/20">
+                  <span className="block text-[10px] uppercase font-label font-bold text-on-surface">
+                    Guardian Notification Preferences
+                  </span>
+                  <label className="flex items-center gap-2 text-[11px] font-body text-on-surface cursor-pointer">
+                    <input
+                      type="checkbox"
+                      name="guardianNotifyOrderPlaced"
+                      checked={formData.guardianNotifyOrderPlaced}
+                      onChange={handleInputChange}
+                      className="rounded border-surface-container text-primary focus:ring-primary h-3.5 w-3.5"
+                    />
+                    <span>Notify guardian when an order is placed</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-[11px] font-body text-on-surface cursor-pointer">
+                    <input
+                      type="checkbox"
+                      name="guardianNotifyOrderStatus"
+                      checked={formData.guardianNotifyOrderStatus}
+                      onChange={handleInputChange}
+                      className="rounded border-surface-container text-primary focus:ring-primary h-3.5 w-3.5"
+                    />
+                    <span>Notify guardian about shipping and order status updates</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-[11px] font-body text-on-surface cursor-pointer">
+                    <input
+                      type="checkbox"
+                      name="guardianNotifyPayment"
+                      checked={formData.guardianNotifyPayment}
+                      onChange={handleInputChange}
+                      className="rounded border-surface-container text-primary focus:ring-primary h-3.5 w-3.5"
+                    />
+                    <span>Notify guardian about payment receipts and invoices</span>
+                  </label>
                 </div>
               </div>
             )}
@@ -590,6 +670,12 @@ export default function Register() {
                   name="password"
                   value={formData.password}
                   onChange={handleInputChange}
+                  onFocus={() => {
+                    if (mood !== 'success') {
+                      setMood('coverEyes');
+                      setMoodCaption("Not peeking! Choose a strong password.");
+                    }
+                  }}
                   onBlur={() => setTouched((previous) => ({ ...previous, password: true }))}
                   placeholder="At least 6 characters"
                   {...errorProps('password')}
@@ -615,6 +701,12 @@ export default function Register() {
                   onChange={(event) => {
                     setConfirmPassword(event.target.value);
                     setServerFieldErrors((previous) => ({ ...previous, confirmPassword: '' }));
+                  }}
+                  onFocus={() => {
+                    if (mood !== 'success') {
+                      setMood('coverEyes');
+                      setMoodCaption('Confirm your secret passcode!');
+                    }
                   }}
                   onBlur={() => setTouched((previous) => ({ ...previous, confirmPassword: true }))}
                   {...errorProps('confirmPassword')}
@@ -672,6 +764,13 @@ export default function Register() {
               <span>{isSubmitting ? 'Registering Patron Docket...' : 'Complete Atelier Registration'}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
+            <p className="text-[11px] font-body text-on-surface-variant text-center leading-relaxed">
+              By creating an account, you acknowledge our{' '}
+              <Link to="/privacy-policy" className="text-primary font-semibold hover:underline">Privacy Policy</Link>
+              {' '}and{' '}
+              <Link to="/terms-and-conditions" className="text-primary font-semibold hover:underline">Terms &amp; Conditions</Link>.
+              Marketing emails are strictly optional.
+            </p>
           </form>
 
           <div className="text-center pt-1 text-xs font-label text-on-surface-variant">

@@ -31,7 +31,9 @@ from rest_framework.permissions import AllowAny
 from .mongo import get_admin_collection, get_admin_logs_collection
 from .permissions import ADMIN_ACCESS_COOKIE_NAME, IsMongoDBAdminAuthenticated
 from .roles import get_admin_role_id, get_role
+from .captcha import generate_admin_captcha, verify_admin_captcha
 from apps.accounts.throttles import (
+    AdminCaptchaIPThrottle,
     AdminLoginIPThrottle,
     AdminLoginSustainedThrottle,
     AdminLoginUsernameThrottle,
@@ -68,6 +70,26 @@ class AdminCsrfTokenView(APIView):
 
     def get(self, request):
         return Response({'csrfToken': get_token(request._request)})
+
+
+@method_decorator(never_cache, name='dispatch')
+class AdminCaptchaChallengeView(APIView):
+    """
+    GET /api/admin-portal/captcha/
+    Generates an interactive symbol-selection CAPTCHA challenge for the
+    Admin Panel login page. Passing ?previous_challenge_id=<id> invalidates
+    the previous challenge immediately.
+    """
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [AdminCaptchaIPThrottle]
+
+    def get(self, request):
+        from utils.rate_limiting.config import ClientIdentityResolver
+        client_ip = ClientIdentityResolver.get_trusted_client_ip(request)
+        previous_id = request.query_params.get('previous_challenge_id', '').strip() or None
+        challenge = generate_admin_captcha(client_ip, previous_challenge_id=previous_id)
+        return Response(challenge, status=status.HTTP_200_OK)
 
 
 _ADMIN_DUMMY_HASH = bcrypt.hashpw(b'AdminDummyConstantTimeSecret!2026', bcrypt.gensalt(rounds=12))
@@ -150,6 +172,33 @@ class AdminLoginView(APIView):
             )
 
         client_ip = ClientIdentityResolver.get_trusted_client_ip(request)
+
+        # Validate interactive CAPTCHA server-side BEFORE checking credentials
+        captcha_id = request.data.get('captcha_id')
+        captcha_selection = request.data.get('captcha_selection')
+        captcha_ok, captcha_code, captcha_error = verify_admin_captcha(
+            captcha_id,
+            captcha_selection,
+            client_ip,
+        )
+        if not captcha_ok:
+            try:
+                get_admin_logs_collection().insert_one({
+                    'admin': username or 'unknown',
+                    'action': 'ADMIN_CAPTCHA_FAILED',
+                    'result': 'failure',
+                    'success': False,
+                    'reason': captcha_code,
+                    'ip_address': client_ip,
+                    'timestamp': datetime.now(timezone.utc),
+                })
+            except PyMongoError:
+                pass
+            return Response(
+                {'error': captcha_error, 'code': captcha_code},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         digest = hashlib.sha256(username.lower().encode('utf-8')).hexdigest()
         lock_expiry = cache.get(f'admin_auth:lock:{digest}')
         now_ts = int(datetime.now(timezone.utc).timestamp())
@@ -342,6 +391,8 @@ def _infer_log_module(action):
         return 'Content'
     if act.startswith('NOTIFICATION'):
         return 'Notifications'
+    if act.startswith('BACKUP_'):
+        return 'Backups'
     if 'ADMIN_' in act or 'LOGIN' in act or 'LOGOUT' in act or 'ROLE' in act:
         return 'Admin & Auth'
     return 'System'

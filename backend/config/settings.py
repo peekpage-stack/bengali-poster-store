@@ -145,6 +145,7 @@ INSTALLED_APPS = [
     'apps.notifications',
     'apps.undo',
     'apps.site_content',
+    'apps.backups',
 ]
 
 MIDDLEWARE = [
@@ -275,13 +276,17 @@ REST_FRAMEWORK = {
     'DEFAULT_THROTTLE_RATES': {
         'customer_login_ip': '10/minute',
         'customer_login_identifier': '5/hour',
-        'customer_registration': '5/hour',
+        'customer_registration': os.getenv(
+            'CUSTOMER_REGISTRATION_THROTTLE_RATE',
+            '20/hour' if APP_ENV == 'production' else '60/hour',
+        ).strip(),
         'customer_token_refresh': '60/hour',
         'customer_logout': '30/hour',
         'checkout_user': '20/hour',
         'admin_login_ip': '5/minute',
         'admin_login_hour': '20/hour',
         'admin_login_identifier': '10/hour',
+        'admin_captcha_ip': '20/minute',
         'password_reset_ip': '10/hour',
         'password_reset_email': '3/hour',
         'password_reset_confirm': '10/hour',
@@ -361,7 +366,12 @@ CORS_ALLOWED_ORIGINS = [CUSTOMER_FRONTEND_URL, ADMIN_FRONTEND_URL]
 CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOW_HEADERS = [*default_headers, 'idempotency-key']
-CORS_EXPOSE_HEADERS = ['X-Low-Stock-Threshold']
+CORS_EXPOSE_HEADERS = [
+    'X-Low-Stock-Threshold',
+    'Retry-After',
+    'X-RateLimit-Limit',
+    'X-RateLimit-Remaining',
+]
 CSRF_TRUSTED_ORIGINS = CORS_ALLOWED_ORIGINS
 
 EMAIL_BACKEND = os.getenv(

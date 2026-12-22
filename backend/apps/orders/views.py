@@ -23,7 +23,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 
-from .models import Order, OrderItem, OrderStatusHistory
+from .models import Order, OrderItem, OrderStatusHistory, OrderTermsAcceptance, get_current_terms_policy_snapshot
 from apps.inventory.models import StockMovement
 from .serializers import (
     AdminOrderDeliveryUpdateSerializer,
@@ -58,18 +58,6 @@ class CheckoutPreviewView(APIView):
                 {
                     'error': f'Your account is suspended from placing orders. Reason: {ban.reason if ban else "Suspended by administrator."}',
                     'code': 'account_banned',
-                },
-                status=status.HTTP_403_FORBIDDEN,
-            )
-
-        # DPDP Act 2023: Under-18 customer parental verification check
-        if getattr(request.user, 'is_under_18', False) and not request.user.is_guardian_verified():
-            guardian = getattr(request.user, 'guardian', None)
-            return Response(
-                {
-                    'error': 'Parental consent verification is required before placing orders for customers under 18 years of age (DPDP Act 2023 §9).',
-                    'code': 'guardian_verification_required',
-                    'guardian_status': guardian.verification_status if guardian else 'NOT_REGISTERED',
                 },
                 status=status.HTTP_403_FORBIDDEN,
             )
@@ -174,18 +162,6 @@ class CustomerOrderCreateView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        # DPDP Act 2023: Under-18 customer parental verification check
-        if getattr(request.user, 'is_under_18', False) and not request.user.is_guardian_verified():
-            guardian = getattr(request.user, 'guardian', None)
-            return Response(
-                {
-                    'error': 'Parental consent verification is required before placing orders for customers under 18 years of age (DPDP Act 2023 §9).',
-                    'code': 'guardian_verification_required',
-                    'guardian_status': guardian.verification_status if guardian else 'NOT_REGISTERED',
-                },
-                status=status.HTTP_403_FORBIDDEN,
-            )
-
         serializer = CreateOrderSerializer(data=request.data)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -210,6 +186,7 @@ class CustomerOrderCreateView(APIView):
             'pincode': data['pincode'],
             'coupon_code': data['coupon_code'].strip().upper(),
             'expected_total': f"{data['expected_total']:.2f}",
+            'terms_accepted': True,
             'items': [
                 {
                     'poster_id': item['poster_id'],
@@ -255,6 +232,7 @@ class CustomerOrderCreateView(APIView):
                 poster_ids = sorted({item['poster_id'] for item in data['items']})
                 locked_posters = list(
                     Poster.objects.select_for_update()
+                    .prefetch_related('size_pricings__tiers')
                     .filter(pk__in=poster_ids)
                     .order_by('pk')
                 )
@@ -318,6 +296,19 @@ class CustomerOrderCreateView(APIView):
                     changed_by=str(request.user.pk),
                 )
 
+                # Store immutable, versioned Terms & Conditions acceptance record
+                # using strictly server-generated timestamp & policy revision snapshot.
+                policy_snapshot = get_current_terms_policy_snapshot()
+                OrderTermsAcceptance.objects.create(
+                    order=order,
+                    customer=request.user,
+                    accepted=True,
+                    policy_version=policy_snapshot['policy_version'],
+                    policy_effective_date=policy_snapshot['policy_effective_date'],
+                    policy_revision_hash=policy_snapshot['policy_revision_hash'],
+                    ip_address=request.META.get('REMOTE_ADDR') or None,
+                )
+
                 for item in quote['items']:
                     poster = poster_map[item['poster_id']]
                     OrderItem.objects.create(
@@ -326,7 +317,14 @@ class CustomerOrderCreateView(APIView):
                         poster_title=poster.title,
                         size=item['size'],
                         frame_type=item['frame_type'],
+                        pricing_mode=item.get('pricing_mode', 'STANDARD'),
+                        regular_unit_price=item.get('regular_unit_price', item['unit_price']),
                         price=item['unit_price'],
+                        applied_tier_label=item.get('applied_tier_label', ''),
+                        applied_tier_min_qty=item.get('applied_tier_min_qty'),
+                        applied_tier_max_qty=item.get('applied_tier_max_qty'),
+                        discount_amount=item.get('bulk_savings', 0),
+                        total_price=item['subtotal'],
                         quantity=item['quantity'],
                     )
 
@@ -364,7 +362,7 @@ class CustomerOrderCreateView(APIView):
                 except Exception:
                     pass
 
-                # Phase 6: Notify verified lawful parent/guardian of minor's order
+                # Optional transactional notification to guardian of under-18 customer
                 try:
                     from apps.accounts.guardian_service import GuardianNotificationService
                     GuardianNotificationService.send_order_placed_notification(order)

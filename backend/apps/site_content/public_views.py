@@ -1,22 +1,35 @@
 """
 Public Site Content API Views
 -----------------------------
-Provides read-only access to website content for the public storefront.
+Provides read-only access to published website content for the public storefront
+and handles Contact Us submissions securely.
 """
 
+import logging
+
+from django.conf import settings
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.mail import send_mail
+from django.core.validators import validate_email
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from rest_framework import generics, status
-from rest_framework.response import Response
 from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import SiteContent, SiteSetting, SocialMediaLink
-from .serializers import SiteContentSerializer, SiteSettingSerializer, SocialMediaLinkSerializer
+from .models import ContactInquiry, SiteContent, SiteSetting, SocialMediaLink, StoreSettings
+from .serializers import SiteContentSerializer, SocialMediaLinkSerializer
 from utils.rate_limiting import TokenBucketThrottle, BotProtectionService
+from utils.security_validation import sanitize_text
+
+logger = logging.getLogger(__name__)
 
 
 class PublicContactFormView(APIView):
     """
     POST /api/site-content/contact/ - Customer contact and feedback form submission.
+    Persists inquiry in PostgreSQL and sends email notification when SMTP/email is configured.
     Protected with TokenBucket rate limiting, honeypot detection, and duplicate submission guard.
     """
     permission_classes = [AllowAny]
@@ -34,44 +47,80 @@ class PublicContactFormView(APIView):
         if is_dup:
             return Response({'error': dup_err, 'code': 'duplicate_submission'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
 
-        # 3. Strict validation & sanitization
-        from django.core.exceptions import ValidationError as DjangoValidationError
-        from django.core.validators import validate_email
-        from utils.security_validation import sanitize_text
-
         if not isinstance(request.data, dict):
             return Response({'error': 'Invalid request payload.'}, status=status.HTTP_400_BAD_REQUEST)
 
         raw_name = request.data.get('name', '')
         raw_email = request.data.get('email', '')
+        raw_order_id = request.data.get('order_id', '')
+        raw_subject = request.data.get('subject', '')
         raw_message = request.data.get('message', '')
+
         if not all(isinstance(v, str) for v in (raw_name, raw_email, raw_message)):
             return Response({'error': 'Name, email, and message must be strings.'}, status=status.HTTP_400_BAD_REQUEST)
 
         name = sanitize_text(raw_name, max_length=150)
         email = raw_email.strip().lower()
-        message = sanitize_text(raw_message, max_length=2000)
+        order_id = sanitize_text(str(raw_order_id or ''), max_length=50)
+        subject = sanitize_text(str(raw_subject or ''), max_length=200) or 'General Enquiry'
+        message = sanitize_text(raw_message, max_length=4000)
+
         if not name or not email or not message:
-            return Response({'error': 'Name, email, and message are required.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': 'Full name, email address, and message are required.'}, status=status.HTTP_400_BAD_REQUEST)
         try:
             validate_email(email)
         except DjangoValidationError:
             return Response({'error': 'Please enter a valid email address.'}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Persist in PostgreSQL so enquiries are never lost
+        ip_addr = request.META.get('REMOTE_ADDR')
+        inquiry = ContactInquiry.objects.create(
+            full_name=name,
+            email=email,
+            order_id=order_id,
+            subject=subject,
+            message=message,
+            ip_address=ip_addr if ip_addr else None,
+        )
+
+        # Best-effort email notification to official support address
+        try:
+            store_cfg = StoreSettings.get_solo()
+            support_email = store_cfg.contact_email or 'peekpagewebsite@gmail.com'
+            email_body = (
+                f"New PeekPage Contact Enquiry #{inquiry.id}\n"
+                f"Name: {name}\n"
+                f"Email: {email}\n"
+                f"Order ID: {order_id or 'N/A'}\n"
+                f"Subject: {subject}\n\n"
+                f"Message:\n{message}\n"
+            )
+            send_mail(
+                subject=f"[PeekPage Support #{inquiry.id}] {subject}",
+                message=email_body,
+                from_email=getattr(settings, 'DEFAULT_FROM_EMAIL', 'noreply@peekpage.in'),
+                recipient_list=[support_email],
+                fail_silently=True,
+            )
+        except Exception:
+            logger.warning('Contact inquiry #%s saved, email notification failed.', inquiry.id)
+
         return Response({
-            'message': 'Thank you for reaching out. We have received your inquiry.'
-        }, status=status.HTTP_200_OK)
+            'id': inquiry.id,
+            'message': 'Thank you for reaching out to PeekPage. We have received your enquiry and our 24/7 support team will respond shortly.',
+        }, status=status.HTTP_201_CREATED)
 
 
+@method_decorator(never_cache, name='dispatch')
 class PublicSiteContentView(generics.ListAPIView):
     """
-    GET /api/site-content/ - Retrieve all site content.
-    Used by frontend to fetch editable content blocks.
+    GET /api/site-content/ - Retrieve all PUBLISHED site content blocks.
+    Draft (is_published=False) content is NEVER exposed publicly.
     """
     permission_classes = [AllowAny]
 
     def get(self, request, *args, **kwargs):
-        site_content = SiteContent.objects.all().order_by('key')
+        site_content = SiteContent.objects.filter(is_published=True).order_by('key')
         content_dict = {}
         for item in site_content:
             content_dict[item.key] = {
@@ -79,39 +128,65 @@ class PublicSiteContentView(generics.ListAPIView):
                 'title_bn': item.title_bn,
                 'content_en': item.content_en,
                 'content_bn': item.content_bn,
+                'effective_date': item.effective_date.isoformat() if item.effective_date else None,
+                'updated_at': item.updated_at.isoformat() if item.updated_at else None,
             }
         return Response(content_dict)
 
 
+@method_decorator(never_cache, name='dispatch')
 class PublicSiteContentDetailView(generics.RetrieveAPIView):
     """
-    GET /api/site-content/<key>/ - Retrieve specific content by key.
+    GET /api/site-content/<key>/ - Retrieve a single PUBLISHED content block by key.
     """
     permission_classes = [AllowAny]
 
     def get(self, request, key, *args, **kwargs):
-        try:
-            content = SiteContent.objects.get(key=key)
-            serializer = SiteContentSerializer(content)
-            return Response(serializer.data)
-        except SiteContent.DoesNotExist:
+        content = SiteContent.objects.filter(key=key, is_published=True).first()
+        if not content:
             return Response({'error': 'Content not found'}, status=404)
+        serializer = SiteContentSerializer(content)
+        return Response(serializer.data)
 
 
+@method_decorator(never_cache, name='dispatch')
 class PublicSettingsView(generics.ListAPIView):
     """
-    GET /api/settings/ - Retrieve public settings.
+    GET /api/site-content/settings/ - Retrieve non-secret public store & business info.
     """
     permission_classes = [AllowAny]
 
     def get(self, request, *args, **kwargs):
-        settings_dict = SiteSetting.objects.all().values_list('name', 'value')
-        return Response(dict(settings_dict))
+        settings_dict = dict(SiteSetting.objects.all().values_list('name', 'value'))
+        try:
+            store = StoreSettings.get_solo()
+            settings_dict.update({
+                'store_name': store.store_name,
+                'store_tagline': store.store_tagline,
+                'contact_email': store.contact_email,
+                'contact_phone': store.contact_phone,
+                'whatsapp_number': store.whatsapp_number,
+                'store_address': store.store_address,
+                'business_hours': store.business_hours,
+                'currency_code': store.currency_code,
+                'currency_symbol': store.currency_symbol,
+                'gst_enabled': store.gst_enabled,
+                'tax_inclusive': store.tax_inclusive,
+                'default_shipping_charge': f'{store.default_shipping_charge:.2f}',
+                'free_shipping_threshold': f'{store.free_shipping_threshold:.2f}',
+                'estimated_delivery_days': store.estimated_delivery_days,
+                'cod_enabled': store.cod_enabled,
+                'cancellation_window_hours': store.cancellation_window_hours,
+            })
+        except Exception:
+            pass
+        return Response(settings_dict)
 
 
+@method_decorator(never_cache, name='dispatch')
 class PublicSocialMediaLinksView(generics.ListAPIView):
     """
-    GET /api/social-links/ - Retrieve active social media links for footer.
+    GET /api/site-content/social-links/ - Retrieve active social media links for footer.
     """
     permission_classes = [AllowAny]
     serializer_class = SocialMediaLinkSerializer

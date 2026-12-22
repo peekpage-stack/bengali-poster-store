@@ -10,22 +10,36 @@ import {
   Share2,
   Star,
   ChevronRight,
-  AlertCircle
+  AlertCircle,
+  Check,
+  Loader2,
+  Sparkles,
+  Minus,
+  Plus,
 } from 'lucide-react';
 import FrameVisualizer from '../components/FrameVisualizer';
 import ProductCard from '../components/ProductCard';
+import QuickViewModal from '../components/QuickViewModal';
+import RevealOnScroll from '../components/RevealOnScroll';
+import SeoHead from '../components/SeoHead';
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
 import {
   productsApi,
-  PRODUCT_SIZES,
   FRAME_FINISHES,
   MAT_OPTIONS
 } from '../services/api';
+import {
+  evaluatePosterPricing,
+  formatINRPrice,
+  formatTierLabel,
+  getAvailableSizeOptions,
+  getMinOrderQuantity,
+} from '../utils/posterPricing';
 
 export default function ProductDetail() {
   const { id } = useParams();
-  const { addToCart, calculateUnitPrice } = useCart();
+  const { addToCart, globalPricingTable, getStandardCartQtyForSize, priceRevision } = useCart();
   const { toggleWishlist, isInWishlist } = useWishlist();
 
   const [product, setProduct] = useState(null);
@@ -34,35 +48,85 @@ export default function ProductDetail() {
   const [relatedProducts, setRelatedProducts] = useState([]);
 
   // Customization state
-  const [selectedSize, setSelectedSize] = useState(PRODUCT_SIZES[1]); // Default A4
-  const [selectedFrame, setSelectedFrame] = useState(FRAME_FINISHES[0]); // Default unframed
-  const [selectedMat, setSelectedMat] = useState(MAT_OPTIONS[0]); // Default flush
+  const [selectedSizeId, setSelectedSizeId] = useState('A4');
+  const [selectedFrame] = useState(FRAME_FINISHES[0]); // Unframed
+  const [selectedMat] = useState(MAT_OPTIONS[0]); // Full bleed
   const [quantity, setQuantity] = useState(1);
+  const [serverQuote, setServerQuote] = useState(null);
   const [activeTab, setActiveTab] = useState('provenance');
   const [copiedNotice, setCopiedNotice] = useState(false);
+  const [addState, setAddState] = useState('idle'); // idle | loading | success
+  const [rippleKey, setRippleKey] = useState(0);
+  const [pricePulseKey, setPricePulseKey] = useState(0);
+  const [heartKey, setHeartKey] = useState(0);
+  const [quickViewProduct, setQuickViewProduct] = useState(null);
 
   useEffect(() => {
-    window.scrollTo(0, 0);
-    setLoading(true);
-    setError(null);
+    let active = true;
+    if (priceRevision === 0) {
+      window.scrollTo(0, 0);
+      setLoading(true);
+      setError(null);
+      setServerQuote(null);
+    }
     productsApi
       .getById(id)
       .then((data) => {
+        if (!active) return;
         if (!data) {
           setError('Artwork not found in the atelier archives.');
           setProduct(null);
         } else {
           setProduct(data);
+          if (priceRevision === 0) {
+            const options = getAvailableSizeOptions(data);
+            const defaultOpt = options.find((opt) => opt.id === 'A4') || options[0];
+            if (defaultOpt) {
+              setSelectedSizeId(defaultOpt.id);
+              setQuantity(getMinOrderQuantity(data, defaultOpt.id));
+            }
+          }
         }
         setLoading(false);
       })
       .catch((err) => {
+        if (!active) return;
         const notFound = err?.response?.status === 404;
         setError(notFound ? 'Artwork not found in the atelier archives.' : (err.message || 'Unable to consult archival folio.'));
         setProduct(null);
         setLoading(false);
       });
-  }, [id]);
+    return () => { active = false; };
+  }, [id, priceRevision]);
+
+  const isSpecialPricing = product?.pricingMode === 'SPECIAL';
+  const existingCartSizeQty = product && !isSpecialPricing
+    ? getStandardCartQtyForSize(selectedSizeId)
+    : 0;
+
+  // Verify live quote with backend whenever product, size, quantity, cart qty, or priceRevision changes
+  useEffect(() => {
+    if (!product?.id || !selectedSizeId) return undefined;
+    let active = true;
+    const timer = setTimeout(() => {
+      productsApi.calculatePrice({
+        posterId: product.id,
+        size: selectedSizeId,
+        quantity,
+        cartSizeQuantity: existingCartSizeQty,
+      })
+        .then((quote) => {
+          if (active) setServerQuote(quote);
+        })
+        .catch(() => {
+          if (active) setServerQuote(null);
+        });
+    }, 100);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [product?.id, selectedSizeId, quantity, existingCartSizeQty, priceRevision]);
 
   useEffect(() => {
     if (product) {
@@ -116,15 +180,68 @@ export default function ProductDetail() {
   }
 
   const isFavorited = isInWishlist(product.id);
-  const currentPrice = calculateUnitPrice(product.price, selectedSize, selectedFrame, selectedMat);
+  const availableSizes = getAvailableSizeOptions(product);
+  const hasEnabledSizes = Array.isArray(product.sizePricings)
+    ? product.sizePricings.some((sp) => sp.is_enabled !== false)
+    : availableSizes.length > 0;
+  const selectedSize = availableSizes.find((size) => size.id === selectedSizeId) || availableSizes[0];
+  const isSelectedSizeValid = Boolean(hasEnabledSizes && selectedSize && availableSizes.some((s) => s.id === selectedSize.id));
+  const minOrderQty = getMinOrderQuantity(product, selectedSize.id);
+  const localPricing = evaluatePosterPricing(product, selectedSize.id, quantity, {
+    globalPricingTable,
+    extraCartQty: existingCartSizeQty,
+  });
+  const activeQuoteMatches = (
+    serverQuote
+    && Number(serverQuote.poster_id) === Number(product.id)
+    && serverQuote.size === selectedSize.id
+    && Number(serverQuote.quantity) === Number(quantity)
+    && (
+      isSpecialPricing
+      || Number(serverQuote.global_group_quantity ?? quantity) === Number(quantity + existingCartSizeQty)
+    )
+  );
+  const unitPrice = activeQuoteMatches ? Number(serverQuote.unit_price) : localPricing.unitPrice;
+  const regularUnitPrice = activeQuoteMatches ? Number(serverQuote.regular_unit_price) : localPricing.regularUnitPrice;
+  const totalPrice = activeQuoteMatches ? Number(serverQuote.total_price) : localPricing.totalPrice;
+  const savings = activeQuoteMatches ? Number(serverQuote.savings) : localPricing.savings;
+  const bulkDiscountApplied = activeQuoteMatches ? Boolean(serverQuote.bulk_discount_applied) : localPricing.bulkDiscountApplied;
+  const appliedTierLabel = activeQuoteMatches ? serverQuote.applied_tier_label : localPricing.appliedTierLabel;
+  const nextTier = activeQuoteMatches ? serverQuote.next_tier : localPricing.nextTier;
+
+  const handleSelectSize = (sizeObj) => {
+    setSelectedSizeId(sizeObj.id);
+    const nextMin = getMinOrderQuantity(product, sizeObj.id);
+    setQuantity((prev) => Math.max(nextMin, prev));
+    setPricePulseKey((k) => k + 1);
+  };
+
+  const handleQuantityChange = (nextVal) => {
+    const clamped = Math.min(500, Math.max(minOrderQty, nextVal));
+    setQuantity(clamped);
+    setPricePulseKey((k) => k + 1);
+  };
 
   const handleAddToCart = () => {
-    addToCart(product, {
-      size: selectedSize,
-      frame: selectedFrame,
-      mat: selectedMat,
-      quantity,
-    });
+    if (!isSelectedSizeValid || addState === 'loading') return;
+    setRippleKey((k) => k + 1);
+    setAddState('loading');
+    setTimeout(() => {
+      const result = addToCart(product, {
+        size: selectedSize,
+        frame: selectedFrame,
+        mat: selectedMat,
+        quantity,
+        openDrawer: false,
+        showToast: true,
+      });
+      if (result?.success) {
+        setAddState('success');
+        setTimeout(() => setAddState('idle'), 1700);
+      } else {
+        setAddState('idle');
+      }
+    }, 220);
   };
 
   const handleShare = () => {
@@ -133,8 +250,52 @@ export default function ProductDetail() {
     setTimeout(() => setCopiedNotice(false), 2500);
   };
 
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const seoPrice = Number(unitPrice || product.price || 0).toFixed(2);
+  const seoDescription = (
+    product.description ||
+    `Shop ${product.title} at PeekPage. Explore Bengali poster art and culture designs with flat ₹69 shipping across India.`
+  ).slice(0, 160);
+  const productSchema = {
+    '@context': 'https://schema.org',
+    '@type': 'Product',
+    name: product.title,
+    description: seoDescription,
+    url: `${origin}/product/${product.id}`,
+    brand: { '@type': 'Brand', name: 'PeekPage' },
+    offers: {
+      '@type': 'Offer',
+      url: `${origin}/product/${product.id}`,
+      priceCurrency: 'INR',
+      price: seoPrice,
+      availability: Number(product.stock) > 0
+        ? 'https://schema.org/InStock'
+        : 'https://schema.org/OutOfStock',
+      itemCondition: 'https://schema.org/NewCondition',
+    },
+    ...(product.image ? { image: [product.image] } : {}),
+    ...(product.sku ? { sku: product.sku } : {}),
+  };
+  const breadcrumbSchema = {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
+      { '@type': 'ListItem', position: 2, name: 'Shop Posters', item: `${origin}/shop` },
+      { '@type': 'ListItem', position: 3, name: product.title, item: `${origin}/product/${product.id}` },
+    ],
+  };
+
   return (
     <div className="min-h-screen pb-16 sm:pb-20 bg-surface w-full max-w-full overflow-x-hidden">
+      <SeoHead
+        title={`${product.title} | Bengali Poster Online – PeekPage`}
+        description={seoDescription}
+        canonicalPath={`/product/${product.id}`}
+        image={product.image}
+        ogType="product"
+        schemas={[productSchema, breadcrumbSchema]}
+      />
       <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 w-full">
         
         {/* Curatorial Breadcrumbs */}
@@ -149,17 +310,15 @@ export default function ProductDetail() {
         {/* 2-Column Art Layout: Left Visualizer & Right Purchase Architecture */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-14 items-start w-full">
           
-          {/* Left Column: Interactive Frame Visualizer */}
-          <div className="lg:col-span-7 w-full max-w-full">
+          {/* Left Column: Interactive Poster Preview (sticky on desktop) */}
+          <div className="w-full max-w-full lg:col-span-7 lg:sticky lg:top-[132px]">
             <FrameVisualizer
               product={product}
               selectedSize={selectedSize}
-              setSelectedSize={setSelectedSize}
-              availableSizes={PRODUCT_SIZES.filter((size) => size.id === 'A4')}
+              setSelectedSize={handleSelectSize}
+              availableSizes={availableSizes}
               selectedFrame={selectedFrame}
-              setSelectedFrame={setSelectedFrame}
               selectedMat={selectedMat}
-              setSelectedMat={setSelectedMat}
             />
           </div>
 
@@ -185,108 +344,379 @@ export default function ProductDetail() {
                 {product.bengaliTitle}
               </p>
 
-              {/* Rating & Reviews (Displayed when provided; otherwise clean curatorial note) */}
+              {/* Rating & Reviews (Displayed strictly when provided by backend) */}
               {product.rating ? (
                 <div className="flex items-center gap-2 sm:gap-3 pt-1">
-                  <div className="flex items-center text-amber-600">
+                  <div className="flex items-center text-gold-dark" aria-label={`Rated ${product.rating} out of 5`}>
                     {[...Array(5)].map((_, i) => (
-                      <Star key={i} className="w-3.5 h-3.5 fill-current" />
+                      <Star
+                        key={i}
+                        className={`w-3.5 h-3.5 ${
+                          i < Math.round(Number(product.rating))
+                            ? 'fill-current'
+                            : 'text-outline-variant'
+                        }`}
+                      />
                     ))}
                   </div>
                   <span className="text-xs font-label font-bold text-on-surface">{product.rating}</span>
-                  <span className="text-xs font-label text-on-surface-variant">
-                    ({product.reviewsCount} Patron Reviews)
-                  </span>
+                  {product.reviewsCount ? (
+                    <span className="text-xs font-label text-on-surface-variant">
+                      ({product.reviewsCount} Review{Number(product.reviewsCount) === 1 ? '' : 's'})
+                    </span>
+                  ) : null}
                 </div>
               ) : (
                 <div className="pt-1">
                   <span className="text-xs font-label text-on-surface-variant italic">
-                    Original archival acquisition • Direct from atelier
+                    Unframed poster print • Ships across India (₹69 flat)
                   </span>
                 </div>
               )}
             </div>
 
-            {/* Pricing Summary */}
-            <div className="p-4 sm:p-5 rounded-2xl bg-surface-container-low border border-surface-container flex items-center justify-between">
-              <div>
-                <span className="text-[10px] uppercase font-label tracking-widest text-on-surface-variant block">
-                  Current Acquisition Value
-                </span>
-                <div className="flex items-baseline gap-2 sm:gap-3 mt-1">
-                  <span className="font-headline text-2xl sm:text-3xl font-semibold text-on-surface">
-                    ₹{currentPrice * quantity}
+            {/* Dynamic Pricing Summary */}
+            <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-surface-container-low via-surface-container-lowest to-surface-container-low border border-surface-container shadow-subtle space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <span className="text-[10px] uppercase font-label tracking-widest text-on-surface-variant block">
+                    {selectedSize.name} Poster • Qty {quantity}
                   </span>
+                  <div className="flex items-baseline flex-wrap gap-2 mt-1">
+                    <span
+                      key={`total-${pricePulseKey}-${totalPrice}`}
+                      className="font-headline text-3xl sm:text-4xl font-semibold text-on-surface animate-price-pop inline-block"
+                    >
+                      {formatINRPrice(totalPrice)}
+                    </span>
+                    {bulkDiscountApplied && (
+                      <span className="text-xs sm:text-sm line-through text-on-surface-variant">
+                        {formatINRPrice(regularUnitPrice * quantity)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs font-label text-on-surface-variant mt-0.5">
+                    {quantity} × <strong className="text-on-surface">{formatINRPrice(unitPrice)}</strong> each
+                    {appliedTierLabel && appliedTierLabel !== 'Regular price' && (
+                      <span className="ml-1.5 text-primary font-semibold">({appliedTierLabel})</span>
+                    )}
+                  </p>
+                </div>
+
+                <div className="text-right shrink-0">
+                  <span className="inline-block px-2 sm:px-2.5 py-1 rounded-md bg-tertiary/10 text-tertiary font-label text-[10px] sm:text-xs font-bold uppercase tracking-wider">
+                    {activeQuoteMatches ? 'Server Verified' : 'Live Quote'}
+                  </span>
+                  {savings > 0 ? (
+                    <p
+                      key={`sav-${pricePulseKey}-${savings}`}
+                      className="text-[11px] font-label font-bold text-emerald-700 mt-1 animate-price-pop"
+                    >
+                      You save {formatINRPrice(savings)}
+                    </p>
+                  ) : (
+                    <p className="text-[10px] text-on-surface-variant mt-0.5">Confirmed at checkout</p>
+                  )}
                 </div>
               </div>
 
-              <div className="text-right">
-                <span className="inline-block px-2 sm:px-2.5 py-1 rounded-md bg-tertiary/10 text-tertiary font-label text-[10px] sm:text-xs font-bold uppercase tracking-wider">
-                  Server Quote
-                </span>
-                <p className="text-[10px] text-on-surface-variant mt-0.5">Final total confirmed at checkout</p>
-              </div>
+              {/* Next Bulk Tier Progress Bar (Standard Global posters only) */}
+              {!isSpecialPricing && nextTier && (() => {
+                const combinedNow = quantity + existingCartSizeQty;
+                const progressPct = Math.min(100, Math.round((combinedNow / Number(nextTier.min_quantity)) * 100));
+                return (
+                  <div className="rounded-xl bg-primary/8 border border-primary/20 px-3.5 py-2.5 space-y-2 animate-unlock-flash">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-label text-on-surface">
+                      <span className="flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
+                        <span>
+                          You are only <strong>{nextTier.quantity_needed}</strong> {selectedSize.name} {nextTier.quantity_needed === 1 ? 'poster' : 'posters'} away from unlocking <strong>{formatINRPrice(nextTier.tier_price)}/each</strong>!
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleQuantityChange(Number(nextTier.min_quantity) - existingCartSizeQty)}
+                        className="shrink-0 rounded-full bg-primary px-2.5 py-1 text-[10px] font-bold text-on-primary hover:bg-primary-hover transition-colors"
+                      >
+                        Unlock
+                      </button>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-container">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-primary to-amber-500 transition-all duration-500 ease-out"
+                        style={{ width: `${progressPct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {!isSpecialPricing && !nextTier && bulkDiscountApplied && (
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-[11px] font-label font-semibold text-emerald-800 flex items-center gap-1.5">
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span>Best global {selectedSize.name} bulk tier unlocked — saving {formatINRPrice(regularUnitPrice - unitPrice)} on every poster!</span>
+                </div>
+              )}
+
+              {isSpecialPricing ? (
+                <div className="pt-2 border-t border-surface-container flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2.5 py-1 text-[10px] font-label font-bold uppercase tracking-wider text-amber-900">
+                    <Sparkles className="w-3 h-3" /> Special Edition Price
+                  </span>
+                  <span className="text-[11px] font-label text-on-surface-variant">
+                    Fixed price per poster · Excluded from global bulk discounts
+                  </span>
+                </div>
+              ) : (
+                localPricing.tiers.length > 0 && (
+                  <div className="pt-2 border-t border-surface-container">
+                    <div className="flex flex-wrap items-center justify-between gap-1 mb-2">
+                      <p className="text-[10px] uppercase font-label font-bold tracking-wider text-on-surface-variant">
+                        Global {selectedSize.name} Mixed-Design Tiers
+                      </p>
+                      {existingCartSizeQty > 0 && (
+                        <span className="text-[10px] font-label font-semibold text-primary">
+                          +{existingCartSizeQty} {selectedSize.name} already in bag
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {localPricing.tiers.map((tier, idx) => {
+                        const min = Number(tier.min_quantity);
+                        const max = tier.max_quantity === null || tier.max_quantity === undefined ? null : Number(tier.max_quantity);
+                        const combinedQty = quantity + existingCartSizeQty;
+                        const isActive = combinedQty >= min && (max === null || combinedQty <= max);
+                        return (
+                          <button
+                            key={`${selectedSize.id}-tier-${idx}`}
+                            type="button"
+                            onClick={() => handleQuantityChange(min - existingCartSizeQty)}
+                            className={`rounded-xl border px-2.5 py-2 text-left transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                              isActive
+                                ? 'border-primary bg-surface-container-lowest ring-1 ring-primary shadow-sm -translate-y-0.5'
+                                : 'border-surface-container bg-surface hover:bg-surface-container'
+                            }`}
+                          >
+                            <span className="block text-[10px] font-label text-on-surface-variant">
+                              {formatTierLabel(tier)}
+                            </span>
+                            <span className={`block text-xs sm:text-sm font-label font-bold mt-0.5 ${isActive ? 'text-primary' : 'text-on-surface'}`}>
+                              {formatINRPrice(tier.tier_price ?? tier.price_per_poster)} each
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="mt-2 text-[10px] font-label text-on-surface-variant">
+                      Mix &amp; match different standard {selectedSize.name} poster designs to unlock bulk pricing.
+                    </p>
+                  </div>
+                )
+              )}
             </div>
 
             {/* Synopsis Brief */}
             <p className="text-xs sm:text-sm font-body text-on-surface-variant leading-relaxed">
               {product.synopsis}
             </p>
-            <p className="text-[11px] font-label text-on-surface-variant">
-              Online checkout currently supports A4, unframed prints. Other sizes and finishes are unavailable until their pricing is configured.
-            </p>
+            {minOrderQty > 1 && (
+              <p className="text-[11px] font-label text-primary font-semibold">
+                This poster is available for bulk purchase only (minimum quantity: {minOrderQty}).
+              </p>
+            )}
 
-            {/* Quantity Stepper & Add to Bag CTA */}
+            {/* Size Selector, Quantity Stepper & Add to Bag CTA */}
             <div className="space-y-3 pt-1 sm:pt-2">
-              <div className="flex flex-wrap xs:flex-nowrap items-center gap-2 sm:gap-3">
-                {/* Quantity */}
-                <div className="flex items-center bg-surface-container-low border border-surface-container rounded-xl p-1 flex-shrink-0">
-                  <button
-                    onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                    className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg flex items-center justify-center text-on-surface hover:bg-surface transition-colors font-bold text-base sm:text-lg"
-                    aria-label="Decrease"
-                  >
-                    -
-                  </button>
-                  <span className="w-8 sm:w-10 text-center font-label text-xs sm:text-sm font-bold text-on-surface">
-                    {quantity}
+              {/* Inline Poster Size Selection inside Add to Bag Section */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] uppercase font-label font-bold tracking-wider text-on-surface">
+                    Select Poster Size
                   </span>
-                  <button
-                    onClick={() => setQuantity((q) => q + 1)}
-                    className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg flex items-center justify-center text-on-surface hover:bg-surface transition-colors font-bold text-base sm:text-lg"
-                    aria-label="Increase"
+                  {selectedSize?.dimensions && (
+                    <span className="text-[10px] sm:text-[11px] font-label text-on-surface-variant truncate">
+                      {selectedSize.dimensions}
+                    </span>
+                  )}
+                </div>
+
+                {hasEnabledSizes ? (
+                  <div
+                    className={`grid gap-2 ${
+                      availableSizes.length === 1
+                        ? 'grid-cols-1 sm:grid-cols-2'
+                        : availableSizes.length === 2
+                          ? 'grid-cols-2'
+                          : 'grid-cols-3'
+                    }`}
+                    role="radiogroup"
+                    aria-label="Select poster size"
                   >
-                    +
+                    {availableSizes.map((sizeOpt) => {
+                      const isSelected = selectedSize.id === sizeOpt.id;
+                      const sizePricingForQty = evaluatePosterPricing(product, sizeOpt.id, quantity, {
+                        globalPricingTable,
+                        extraCartQty: isSpecialPricing ? 0 : getStandardCartQtyForSize(sizeOpt.id),
+                      });
+                      return (
+                        <button
+                          key={sizeOpt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={isSelected}
+                          onClick={() => handleSelectSize(sizeOpt)}
+                          className={`size-card-atelier rounded-xl border px-3 py-3 text-center focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1 ${
+                            isSelected
+                              ? 'border-primary text-on-primary'
+                              : 'border-surface-container bg-surface-container-low text-on-surface hover:border-primary/50 hover:bg-surface-container'
+                          }`}
+                        >
+                          {isSelected && (
+                            <span className="absolute top-1.5 right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-white/25 text-white">
+                              <Check className="w-2.5 h-2.5" />
+                            </span>
+                          )}
+                          <div className="flex items-center justify-center gap-1">
+                            <span className="font-headline text-sm sm:text-base font-bold leading-none">
+                              {sizeOpt.name}
+                            </span>
+                            {sizeOpt.isPopular && (
+                              <span
+                                className={`text-[8px] font-label font-bold uppercase px-1 py-0.5 rounded leading-none ${
+                                  isSelected
+                                    ? 'bg-white/20 text-on-primary'
+                                    : 'bg-primary/10 text-primary'
+                                }`}
+                              >
+                                Popular
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1 flex items-baseline justify-center gap-1 font-label text-[11px] sm:text-xs font-semibold">
+                            <span>{formatINRPrice(sizePricingForQty.unitPrice)}</span>
+                            <span className={`text-[9px] font-normal ${isSelected ? 'text-on-primary/80' : 'text-on-surface-variant'}`}>
+                              /ea
+                            </span>
+                          </div>
+                          {sizePricingForQty.bulkDiscountApplied && (
+                            <span className={`block text-[9px] font-label line-through leading-tight ${isSelected ? 'text-on-primary/70' : 'text-on-surface-variant/70'}`}>
+                              {formatINRPrice(sizePricingForQty.regularUnitPrice)}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-error/20 bg-error/10 p-3 text-xs font-label text-error" role="alert">
+                    No poster sizes are currently available for this artwork.
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap xs:flex-nowrap items-center gap-2 sm:gap-3">
+                {/* Tactile Quantity Stepper */}
+                <div className="flex items-center bg-surface-container-low border border-surface-container rounded-xl p-1 flex-shrink-0 shadow-xs">
+                  <button
+                    type="button"
+                    onClick={() => handleQuantityChange(quantity - 1)}
+                    disabled={quantity <= minOrderQty}
+                    className="w-9 h-9 sm:w-10 sm:h-10 rounded-lg flex items-center justify-center text-on-surface hover:bg-surface hover:text-primary active:scale-90 transition-all disabled:opacity-35 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    aria-label="Decrease quantity"
+                  >
+                    <Minus className="w-4 h-4" />
+                  </button>
+                  <input
+                    key={`qty-${pricePulseKey}`}
+                    type="number"
+                    min={minOrderQty}
+                    max={500}
+                    value={quantity}
+                    onChange={(e) => {
+                      const val = parseInt(e.target.value, 10);
+                      if (Number.isFinite(val)) handleQuantityChange(val);
+                    }}
+                    aria-label="Quantity"
+                    className="w-10 sm:w-12 text-center bg-transparent font-label text-sm sm:text-base font-bold text-on-surface outline-none animate-price-pop"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleQuantityChange(quantity + 1)}
+                    disabled={quantity >= 500}
+                    className="w-9 h-9 sm:w-10 sm:h-10 rounded-lg flex items-center justify-center text-on-surface hover:bg-surface hover:text-primary active:scale-90 transition-all disabled:opacity-35 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    aria-label="Increase quantity"
+                  >
+                    <Plus className="w-4 h-4" />
                   </button>
                 </div>
 
-                {/* Add to Bag Button */}
+                {/* Premium Animated Add to Bag Button */}
                 <button
+                  type="button"
                   onClick={handleAddToCart}
-                  className="flex-1 py-3 sm:py-3.5 px-4 sm:px-6 rounded-xl bg-primary hover:bg-primary-hover text-on-primary font-label text-xs sm:text-sm font-semibold tracking-wider flex items-center justify-center gap-1.5 sm:gap-2 shadow-subtle transition-all active:scale-95 whitespace-nowrap min-w-[140px]"
+                  disabled={!isSelectedSizeValid || addState === 'loading'}
+                  aria-live="polite"
+                  className={`btn-atelier-cta flex-1 py-3 sm:py-3.5 px-4 sm:px-6 rounded-xl font-label text-xs sm:text-sm font-semibold tracking-wider flex items-center justify-center gap-2 whitespace-nowrap min-w-[160px] disabled:opacity-55 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 ${
+                    addState === 'success' ? 'btn-atelier-success' : ''
+                  }`}
                 >
-                  <ShoppingBag className="w-4 h-4 flex-shrink-0" />
-                  <span>Add to Bag • ₹{currentPrice * quantity}</span>
+                  {rippleKey > 0 && (
+                    <span
+                      key={rippleKey}
+                      className="pointer-events-none absolute left-1/2 top-1/2 h-8 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/40 animate-ripple"
+                      aria-hidden="true"
+                    />
+                  )}
+                  {addState === 'loading' ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin flex-shrink-0" />
+                      <span>Adding to bag…</span>
+                    </>
+                  ) : addState === 'success' ? (
+                    <>
+                      <Check className="w-4 h-4 animate-price-pop flex-shrink-0" />
+                      <span>Added {selectedSize.name} to Bag!</span>
+                    </>
+                  ) : (
+                    <>
+                      <ShoppingBag className="w-4 h-4 flex-shrink-0" />
+                      <span>
+                        {isSelectedSizeValid
+                          ? `Add ${selectedSize.name} to Bag • ${formatINRPrice(totalPrice)}`
+                          : 'Select Available Size'}
+                      </span>
+                    </>
+                  )}
                 </button>
 
                 {/* Wishlist Button */}
                 <button
-                  onClick={() => toggleWishlist(product)}
-                  className={`w-10 h-10 sm:w-12 sm:h-12 rounded-xl border flex items-center justify-center transition-all flex-shrink-0 ${
+                  type="button"
+                  onClick={() => {
+                    setHeartKey((k) => k + 1);
+                    toggleWishlist(product);
+                  }}
+                  aria-pressed={isFavorited}
+                  className={`w-11 h-11 sm:w-12 sm:h-12 rounded-xl border flex items-center justify-center transition-all flex-shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                     isFavorited
                       ? 'bg-tertiary text-white border-tertiary'
-                      : 'bg-surface border-surface-container text-on-surface hover:text-tertiary'
+                      : 'bg-surface border-surface-container text-on-surface hover:border-tertiary hover:text-tertiary'
                   }`}
-                  aria-label="Add to Wishlist"
-                  title="Save to Personal Folio"
+                  aria-label={isFavorited ? `Remove ${product.title} from wishlist` : `Save ${product.title} to wishlist`}
+                  title={isFavorited ? 'Saved in Wishlist' : 'Save to Wishlist'}
                 >
-                  <Heart className={`w-4 h-4 sm:w-5 sm:h-5 ${isFavorited ? 'fill-current' : ''}`} />
+                  <Heart
+                    key={heartKey}
+                    className={`w-4 h-4 sm:w-5 sm:h-5 ${isFavorited ? 'fill-current animate-heart-pop' : ''}`}
+                  />
                 </button>
 
                 {/* Share Button */}
                 <button
+                  type="button"
                   onClick={handleShare}
-                  className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-surface border border-surface-container flex items-center justify-center text-on-surface hover:text-primary transition-colors flex-shrink-0"
+                  aria-label="Copy link to share poster"
+                  className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-surface border border-surface-container flex items-center justify-center text-on-surface hover:border-primary/40 hover:text-primary transition-colors flex-shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                   title="Share Artwork Link"
                 >
                   <Share2 className="w-4 h-4 sm:w-5 sm:h-5" />
@@ -300,23 +730,23 @@ export default function ProductDetail() {
               )}
             </div>
 
-            {/* Atelier Guarantees Strip */}
-            <div className="grid grid-cols-2 gap-2 sm:gap-3 pt-3 sm:pt-4 border-t border-surface-container text-[11px] sm:text-xs font-label text-on-surface-variant">
-              <div className="flex items-center gap-2">
-                <Award className="w-4 h-4 text-primary flex-shrink-0" />
-                <span className="truncate">Provenance Wax Seal</span>
-              </div>
-              <div className="flex items-center gap-2">
+            {/* Store Guarantees Strip */}
+            <div className="grid grid-cols-2 gap-2.5 sm:gap-3 pt-4 border-t border-surface-container text-[11px] sm:text-xs font-label text-on-surface-variant">
+              <div className="flex items-center gap-2 rounded-xl bg-surface-container-low/80 px-3 py-2">
                 <Truck className="w-4 h-4 text-primary flex-shrink-0" />
-                <span className="truncate">Archival Packaging</span>
+                <span className="truncate">₹69 Flat Shipping</span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 rounded-xl bg-surface-container-low/80 px-3 py-2">
+                <Award className="w-4 h-4 text-primary flex-shrink-0" />
+                <span className="truncate">Unframed Poster Print</span>
+              </div>
+              <div className="flex items-center gap-2 rounded-xl bg-surface-container-low/80 px-3 py-2">
                 <ShieldCheck className="w-4 h-4 text-primary flex-shrink-0" />
-                <span className="truncate">300 GSM Cotton Rag</span>
+                <span className="truncate">Mix &amp; Match Bulk Tiers</span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 rounded-xl bg-surface-container-low/80 px-3 py-2">
                 <RotateCcw className="w-4 h-4 text-primary flex-shrink-0" />
-                <span className="truncate">Transit Guarantee</span>
+                <span className="truncate">5-Day Damage Support</span>
               </div>
             </div>
 
@@ -364,7 +794,10 @@ export default function ProductDetail() {
                 </button>
               </div>
 
-              <div className="py-4 text-xs font-body text-on-surface-variant leading-relaxed space-y-2">
+              <div
+                key={activeTab}
+                className="py-4 text-xs font-body text-on-surface-variant leading-relaxed space-y-2 animate-in fade-in"
+              >
                 {activeTab === 'provenance' && (
                   <div>
                     <p>{product.curatorNotes}</p>
@@ -375,20 +808,19 @@ export default function ProductDetail() {
                 )}
                 {activeTab === 'specs' && (
                   <ul className="space-y-1.5">
-                    <li>• Paper: {product.paperSpec || '300 GSM Archival Heavyweight Matte Paper'}</li>
-                    <li>• Print Method: 12-color archival Lucia Pro pigment inking</li>
-                    <li>• Lightfastness: Rated 100+ years in typical interior ambient light</li>
-                    <li>• Glass: 2mm optical float glass on framed editions</li>
-                    <li>• Backing: 100% acid-free barrier board with moisture seal</li>
+                    <li>• Available Sizes: Configured per poster (A5, A4, A3)</li>
+                    <li>• Pricing: Transparent INR pricing with automatic mixed-design bulk discounts for standard posters</li>
+                    <li>• Colour Note: Slight colour differences may occur between screens and printed output</li>
+                    <li>• Tax Status: GST is not currently registered or charged separately</li>
                   </ul>
                 )}
                 {activeTab === 'transit' && (
                   <div>
                     <p>
-                      Each unframed print is rolled between layers of acid-free glassine paper inside a 3-ply heavy spiral wound kraft tube. Framed orders ship within bespoke padded wooden corner crates with shatter-proof bubble wrapping.
+                      Standard shipping is a flat <strong>₹69 across India</strong>. Please retain the original packaging until any delivery or damage review is complete.
                     </p>
                     <p className="mt-2 text-primary font-semibold">
-                      Estimated dispatch: 24 to 48 hours from our Kolkata atelier.
+                      The expected delivery date will be confirmed and communicated after order confirmation.
                     </p>
                   </div>
                 )}
@@ -401,34 +833,39 @@ export default function ProductDetail() {
 
         {/* Related Curated Artworks */}
         {relatedProducts.length > 0 && (
-          <div className="mt-16 sm:mt-24 pt-8 sm:pt-12 border-t border-surface-container">
+          <RevealOnScroll className="mt-16 sm:mt-24 pt-8 sm:pt-12 border-t border-surface-container">
             <div className="flex items-center justify-between mb-6 sm:mb-8">
               <div>
                 <span className="font-label text-xs uppercase tracking-widest text-primary font-bold">
-                  From The Same Archival Vault
+                  From Our Catalog
                 </span>
-                <h2 className="font-headline text-xl sm:text-3xl text-on-surface font-normal mt-1">
-                  You May Also Appraise
+                <h2 className="font-headline text-2xl sm:text-3xl text-on-surface font-normal mt-1">
+                  You May Also Like
                 </h2>
               </div>
               <Link
                 to="/shop"
                 className="text-xs font-label uppercase tracking-wider font-semibold text-primary hover:underline flex items-center gap-1"
               >
-                <span>Catalog</span>
+                <span>View All</span>
                 <ChevronRight className="w-4 h-4" />
               </Link>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+            <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-6">
               {relatedProducts.map((p) => (
-                <ProductCard key={p.id} product={p} />
+                <ProductCard key={p.id} product={p} onQuickView={setQuickViewProduct} />
               ))}
             </div>
-          </div>
+          </RevealOnScroll>
         )}
 
       </div>
+
+      <QuickViewModal
+        product={quickViewProduct}
+        onClose={() => setQuickViewProduct(null)}
+      />
     </div>
   );
 }

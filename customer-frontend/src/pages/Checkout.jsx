@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, Clock, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
+import OrderTruckOverlay from '../components/OrderTruckOverlay';
 import { getApiErrorMessage, ordersApi } from '../services/api';
 import {
   getSessionStorage,
@@ -99,10 +100,16 @@ export default function Checkout() {
   const [isLoadingPreview, setIsLoadingPreview] = useState(false);
   const [previewVersion, setPreviewVersion] = useState(0);
   const [reviewedQuote, setReviewedQuote] = useState(false);
+  const [termsAccepted, setTermsAccepted] = useState(false);
+  const [termsError, setTermsError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [truckStage, setTruckStage] = useState(null); // null | 'processing' | 'confirmed'
+  const [confirmedOrderId, setConfirmedOrderId] = useState(null);
   const [submitError, setSubmitError] = useState('');
   const [recoveredAttemptKey, setRecoveredAttemptKey] = useState('');
   const [recoveryError, setRecoveryError] = useState('');
+  const termsSectionRef = useRef(null);
+  const termsCheckboxRef = useRef(null);
   const attemptKeysRef = useRef(new Map());
   const removeActionsRef = useRef({ removeOrderedItems, removeCouponIfMatches });
   removeActionsRef.current = { removeOrderedItems, removeCouponIfMatches };
@@ -230,6 +237,15 @@ export default function Checkout() {
       setSubmitError('Review and confirm the current server-calculated total before placing your order.');
       return;
     }
+    if (!termsAccepted) {
+      const msg = 'Please read and accept the Terms & Conditions before placing your order.';
+      setTermsError(msg);
+      setSubmitError(msg);
+      termsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      termsCheckboxRef.current?.focus();
+      return;
+    }
+    setTermsError('');
 
     const payload = {
       full_name: formData.fullName.trim(),
@@ -239,6 +255,7 @@ export default function Checkout() {
       pincode: formData.pincode.trim(),
       coupon_code: coupon || '',
       expected_total: preview.total_amount,
+      terms_accepted: true,
       items: checkoutItems,
     };
     const storage = getSessionStorage();
@@ -251,18 +268,28 @@ export default function Checkout() {
     attemptKeysRef.current.set(attemptStorageKey, idempotencyKey);
 
     setIsSubmitting(true);
+    setTruckStage('processing');
+    setConfirmedOrderId(null);
     const submittedItems = items.map((item) => ({ ...item }));
     try {
       const order = await ordersApi.createOrder(payload, idempotencyKey);
       if (order?.id === undefined || order?.id === null) {
         throw new Error('The server response did not contain an order ID. Your cart has been kept.');
       }
+      // Show truck reaching destination ONLY after backend confirms successful order creation
+      setConfirmedOrderId(order.id);
+      setTruckStage('confirmed');
       removeOrderedItems(submittedItems);
       removeCouponIfMatches(coupon || '');
       removeStoredValue(storage, attemptStorageKey);
       attemptKeysRef.current.delete(attemptStorageKey);
-      navigate(`/order-confirmation/${order.id}`, { replace: true });
+      setTimeout(() => {
+        setTruckStage(null);
+        navigate(`/order-confirmation/${order.id}`, { replace: true });
+      }, 950);
     } catch (error) {
+      setTruckStage(null);
+      setConfirmedOrderId(null);
       const changedPreview = error?.response?.data?.preview;
       if (changedPreview) {
         setPreview(changedPreview);
@@ -309,21 +336,33 @@ export default function Checkout() {
   }
 
   const inputClass = (field) => (
-    `w-full bg-surface text-on-surface text-xs font-body px-3.5 py-2.5 rounded-xl border outline-none focus:border-primary ${fieldErrors[field] ? 'border-error' : 'border-surface-container'}`
+    `w-full bg-surface text-on-surface text-xs font-body px-3.5 py-2.5 rounded-xl border outline-none transition-all focus:bg-surface-container-lowest focus:border-primary focus:ring-2 focus:ring-primary/15 ${fieldErrors[field] ? 'border-error focus:border-error focus:ring-error/15' : 'border-outline-variant/80'}`
   );
 
   return (
     <div className="min-h-screen pb-16 sm:pb-20 bg-surface w-full max-w-full overflow-x-hidden">
+      {truckStage && <OrderTruckOverlay stage={truckStage} orderId={confirmedOrderId} />}
       <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 w-full">
         <div className="flex items-center justify-between py-4 sm:py-6 border-b border-surface-container">
-          <div className="flex items-center gap-2 text-[11px] sm:text-xs font-label uppercase tracking-wider text-on-surface-variant">
-            <span>01. Bag</span><span>→</span>
-            <span className="text-primary font-bold">02. Secure Checkout</span><span>→</span>
-            <span className="opacity-50">03. Confirmation</span>
+          <div className="flex items-center gap-2 sm:gap-3 text-[11px] sm:text-xs font-label uppercase tracking-wider text-on-surface-variant">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-surface-container text-[10px] font-bold text-on-surface">1</span>
+              <span className="hidden xs:inline">Bag</span>
+            </span>
+            <span className="h-[1px] w-4 bg-outline-variant sm:w-8" aria-hidden="true" />
+            <span className="inline-flex items-center gap-1.5 font-bold text-primary">
+              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-primary text-[10px] font-bold text-on-primary shadow-xs">2</span>
+              <span>Checkout</span>
+            </span>
+            <span className="h-[1px] w-4 bg-outline-variant sm:w-8" aria-hidden="true" />
+            <span className="inline-flex items-center gap-1.5 opacity-55">
+              <span className="flex h-5 w-5 items-center justify-center rounded-full border border-outline-variant text-[10px] font-bold">3</span>
+              <span className="hidden xs:inline">Confirmed</span>
+            </span>
           </div>
-          <div className="flex items-center gap-2 text-xs font-label text-on-surface-variant">
+          <div className="hidden sm:flex items-center gap-2 text-xs font-label text-on-surface-variant">
             <Clock className="w-3.5 h-3.5 text-primary" />
-            <span>Prices and stock are checked live</span>
+            <span>Prices and stock checked live</span>
           </div>
         </div>
 
@@ -410,11 +449,11 @@ export default function Checkout() {
                 <ShieldCheck className="w-4 h-4 text-primary shrink-0" />
                 <p>This creates an unpaid order request only. No card, UPI or banking credentials are requested or collected, and no payment is confirmed.</p>
               </div>
-              <p className="text-[10px] text-on-surface-variant">Only A4 unframed prints are currently supported. Additional sizes, frames, mats and packaging options are disabled until server pricing and fulfilment rules are configured.</p>
+              <p className="text-[10px] text-on-surface-variant">Available poster sizes (A5, A4, A3) and bulk quantity discounts are calculated dynamically from the store database. Frames and mats are not yet enabled for checkout.</p>
             </section>
           </div>
 
-          <aside className="lg:col-span-5 lg:sticky lg:top-28 space-y-4 sm:space-y-6 w-full max-w-full">
+          <aside className="lg:col-span-5 lg:sticky lg:top-[132px] space-y-4 sm:space-y-6 w-full max-w-full">
             <section className="p-4 sm:p-6 rounded-2xl bg-surface-container-low border border-surface-container space-y-4">
               <div className="flex items-center justify-between pb-3 border-b border-surface-container">
                 <h2 className="font-headline text-lg sm:text-xl text-on-surface font-medium">Order Summary</h2>
@@ -422,15 +461,46 @@ export default function Checkout() {
               </div>
 
               <div className="space-y-3 max-h-60 overflow-y-auto pr-1">
-                {items.map((item) => (
-                  <div key={item.cartItemId} className="flex gap-3 py-2 border-b border-surface-container/60 last:border-none">
-                    <img src={item.image} alt={item.title} className="w-12 h-16 object-cover rounded-md bg-surface-container shrink-0" />
-                    <div className="flex-1 min-w-0">
-                      <h3 className="font-headline text-xs sm:text-sm font-medium text-on-surface truncate">{item.title}</h3>
-                      <p className="text-[10px] font-label text-on-surface-variant">A4 · Unframed · Qty {item.quantity}</p>
+                {items.map((item, idx) => {
+                  const quotedLine = preview?.items?.[idx];
+                  const sizeId = item.selectedSize?.id || 'A4';
+                  const unitPrice = quotedLine ? quotedLine.unit_price : item.unitPrice;
+                  const lineTotal = quotedLine ? quotedLine.subtotal : (item.lineTotal ?? item.unitPrice * item.quantity);
+                  const savings = quotedLine ? Number(quotedLine.bulk_savings || 0) : Number(item.bulkSavings || 0);
+                  const tierLabel = quotedLine ? quotedLine.applied_tier_label : item.appliedTierLabel;
+                  const pricingMode = quotedLine ? (quotedLine.pricing_mode || 'STANDARD') : (item.pricingMode || 'STANDARD');
+                  const groupQty = quotedLine?.global_group_quantity ?? item.globalGroupQuantity;
+                  return (
+                    <div key={item.cartItemId} className="flex gap-3 py-2 border-b border-surface-container/60 last:border-none">
+                      <img src={item.image} alt={item.title} className="w-12 h-16 object-cover rounded-md bg-surface-container shrink-0" />
+                      <div className="flex-1 min-w-0">
+                        <h3 className="font-headline text-xs sm:text-sm font-medium text-on-surface truncate">{item.title}</h3>
+                        <p className="text-[10px] font-label text-on-surface-variant">
+                          {sizeId} · Unframed · Qty {item.quantity} · {formatINR(unitPrice)} each
+                        </p>
+                        {pricingMode === 'SPECIAL' ? (
+                          <span className="inline-block mt-0.5 rounded bg-amber-100 text-amber-900 px-1.5 py-0.2 text-[9px] font-label font-bold">
+                            Special Fixed Price
+                          </span>
+                        ) : (
+                          tierLabel && tierLabel !== 'Regular price' && (
+                            <p className="text-[10px] font-label font-semibold text-primary">
+                              Tier: {tierLabel}{groupQty ? ` (${groupQty} mixed ${sizeId})` : ''}
+                            </p>
+                          )
+                        )}
+                        {savings > 0 && (
+                          <p className="text-[10px] font-label font-bold text-emerald-700">
+                            Bulk savings: {formatINR(savings)}
+                          </p>
+                        )}
+                      </div>
+                      <div className="text-right shrink-0 text-xs font-label font-semibold text-on-surface">
+                        {formatINR(lineTotal)}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               <div className="pt-3 border-t border-surface-container min-h-24">
@@ -456,6 +526,12 @@ export default function Checkout() {
                   <>
                     <div className="space-y-1.5 text-xs font-label text-on-surface-variant">
                       <div className="flex justify-between"><span>Subtotal</span><span>{formatINR(preview.subtotal)}</span></div>
+                      {Number(preview.bulk_savings) > 0 && (
+                        <div className="flex justify-between text-emerald-700 font-semibold">
+                          <span>Bulk pricing savings included</span>
+                          <span>{formatINR(preview.bulk_savings)}</span>
+                        </div>
+                      )}
                       {Number(preview.discount) > 0 && <div className="flex justify-between"><span>Coupon ({preview.coupon_code})</span><span>-{formatINR(preview.discount)}</span></div>}
                       <div className="flex justify-between"><span>Shipping</span><span>{formatINR(preview.shipping_charge)}</span></div>
                       <div className="pt-2 border-t border-surface-container flex justify-between items-baseline text-on-surface">
@@ -474,22 +550,61 @@ export default function Checkout() {
                 )}
               </div>
 
-              {user?.isUnder18 && !user?.isGuardianVerified && (
-                <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-on-surface space-y-2">
-                  <div className="flex items-start gap-2">
-                    <ShieldCheck className="w-4 h-4 text-primary shrink-0 mt-0.5" />
-                    <div>
-                      <span className="font-semibold block text-on-surface">Parental Verification Required (DPDP Act)</span>
-                      <span className="text-[11px] text-on-surface-variant">Under the Digital Personal Data Protection Act, 2023, orders for customers under 18 require verified parent/guardian consent before checkout.</span>
-                    </div>
-                  </div>
-                  <Link to="/account" className="inline-block text-[11px] font-bold text-primary underline">
-                    Review Guardian Verification in Account →
-                  </Link>
-                </div>
-              )}
+              <div
+                ref={termsSectionRef}
+                className={`rounded-xl border p-3.5 transition-all ${
+                  termsError
+                    ? 'border-error bg-error/5 ring-2 ring-error/20'
+                    : 'border-surface-container bg-surface'
+                }`}
+              >
+                <label
+                  htmlFor="checkout-terms-accepted"
+                  className="flex items-start gap-2.5 text-xs text-on-surface cursor-pointer select-none"
+                >
+                  <input
+                    ref={termsCheckboxRef}
+                    id="checkout-terms-accepted"
+                    type="checkbox"
+                    checked={termsAccepted}
+                    onChange={(event) => {
+                      const checked = event.target.checked;
+                      setTermsAccepted(checked);
+                      if (checked) {
+                        setTermsError('');
+                        setSubmitError('');
+                      }
+                    }}
+                    aria-invalid={Boolean(termsError)}
+                    aria-describedby="checkout-terms-helper checkout-terms-error"
+                    className="mt-0.5 h-4 w-4 accent-primary shrink-0 rounded cursor-pointer"
+                  />
+                  <span className="leading-relaxed">
+                    I have read and agree to the PeekPage{' '}
+                    <a
+                      href="/terms-and-conditions"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(event) => event.stopPropagation()}
+                      className="font-semibold text-primary underline hover:text-primary-hover"
+                    >
+                      Terms &amp; Conditions
+                    </a>
+                    .
+                  </span>
+                </label>
+                <p id="checkout-terms-helper" className="mt-1.5 pl-6 text-[11px] text-on-surface-variant">
+                  Please review our Terms &amp; Conditions before confirming your purchase.
+                </p>
+                {termsError && (
+                  <p id="checkout-terms-error" className="mt-1.5 pl-6 text-[11px] font-semibold text-error flex items-center gap-1.5" role="alert">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{termsError}</span>
+                  </p>
+                )}
+              </div>
 
-              {submitError && (
+              {submitError && submitError !== termsError && (
                 <div className="p-3 rounded-xl bg-error/10 border border-error/20 text-xs text-error flex items-start gap-2" role="alert">
                   <AlertCircle className="w-4 h-4 shrink-0" />{submitError}
                 </div>
@@ -497,13 +612,18 @@ export default function Checkout() {
 
               <button
                 type="submit"
-                disabled={isSubmitting || isLoadingPreview || !preview || !reviewedQuote || (user?.isUnder18 && !user?.isGuardianVerified)}
-                className="w-full py-3.5 sm:py-4 rounded-xl bg-primary hover:bg-primary-hover text-on-primary font-label text-xs sm:text-sm font-bold tracking-wider flex items-center justify-center gap-2 shadow-subtle transition-all active:scale-[0.98] disabled:opacity-50"
+                disabled={isSubmitting || isLoadingPreview || !preview || !reviewedQuote}
+                aria-disabled={!termsAccepted}
+                className={`btn-atelier-cta w-full py-3.5 sm:py-4 rounded-xl font-label text-xs sm:text-sm font-bold tracking-wider flex items-center justify-center gap-2 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 ${!termsAccepted ? 'opacity-90' : ''}`}
               >
-                {isSubmitting ? <><RefreshCw className="w-4 h-4 animate-spin" /><span>Saving Order Securely…</span></> : <><Lock className="w-4 h-4" /><span>Place Unpaid Order</span></>}
+                {isSubmitting ? <><RefreshCw className="w-4 h-4 animate-spin" /><span>Saving Order Securely…</span></> : <><Lock className="w-4 h-4" /><span>Place Order</span></>}
               </button>
-              <p className="text-[10px] text-on-surface-variant text-center">
-                Stock is rechecked and deducted only if the transaction commits successfully.
+              <p className="text-[10px] text-on-surface-variant text-center leading-relaxed">
+                Stock is rechecked and deducted only if the transaction commits successfully. View our{' '}
+                <Link to="/privacy-policy" className="text-primary hover:underline">Privacy Policy</Link>,{' '}
+                <Link to="/terms-and-conditions" className="text-primary hover:underline">Terms</Link>,{' '}
+                <Link to="/shipping-policy" className="text-primary hover:underline">Shipping (₹69)</Link>, and{' '}
+                <Link to="/return-refund-policy" className="text-primary hover:underline">Return &amp; Refund Policy</Link>.
               </p>
               {preview && <p className="text-[10px] text-secondary flex items-center justify-center gap-1"><CheckCircle2 className="w-3 h-3" />Current quote verified by the store API</p>}
             </section>

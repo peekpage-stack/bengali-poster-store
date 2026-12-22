@@ -14,6 +14,7 @@ PERMISSIONS = (
     {'id': 'notifications', 'label': 'Notifications'},
     {'id': 'admin_users', 'label': 'Admin users'},
     {'id': 'activity_logs', 'label': 'Activity logs'},
+    {'id': 'backups', 'label': 'Backups & recovery'},
 )
 
 ALL_PERMISSION_IDS = frozenset(permission['id'] for permission in PERMISSIONS)

@@ -1,0 +1,75 @@
+# ==============================================================================
+# PeekPage Backup Configuration Template
+# Copy to /etc/peekpage-backup/backup.conf (chmod 600, owner peekpage-backup)
+# NEVER commit populated config files or credentials to Git.
+# ==============================================================================
+
+# --- Project & Deployment Paths ---
+PEEKPAGE_ROOT="/srv/peekpage"
+PEEKPAGE_BACKEND_DIR="/srv/peekpage/backend"
+PEEKPAGE_MEDIA_DIR="/srv/peekpage/media"
+# If running Docker Compose with named volume peekpage_media, set to the mountpoint
+# returned by: docker volume inspect -f '{{ .Mountpoint }}' peekpage_media
+PEEKPAGE_DEPLOY_DIR="/srv/peekpage/deploy"
+PEEKPAGE_NGINX_DIR="/etc/nginx/sites-available"
+PEEKPAGE_SYSTEMD_DIR="/etc/systemd/system"
+
+# --- Protected Backup Storage (VPS) ---
+BACKUP_BASE_DIR="/var/backups/peekpage"
+RESTIC_REPOSITORY="/var/backups/peekpage/restic-repo"
+BACKUP_STAGING_DIR="/var/backups/peekpage/staging"
+BACKUP_MANIFEST_DIR="/var/backups/peekpage/manifests"
+BACKUP_LOG_FILE="/var/backups/peekpage/logs/backup_activity.log"
+BACKUP_LOCK_FILE="/var/backups/peekpage/locks/backup.lock"
+BACKUP_STATE_DIR="/var/backups/peekpage/state"
+# Dedicated encrypted staging dir for pull-based local sync (read-only for sync SSH user)
+SYNC_EXPORT_DIR="/var/backups/peekpage/sync-export"
+
+# --- Encryption (Restic) ---
+# Store password in a root/backup-user-only file (chmod 600).
+# NEVER hardcode RESTIC_PASSWORD in scripts or source control.
+RESTIC_PASSWORD_FILE="/etc/peekpage-backup/restic.pass"
+# Keep a separate offline copy of the recovery key/password in a password manager
+# and encrypted USB / printed sealed envelope outside the VPS.
+
+# --- Storage Safety Thresholds ---
+MIN_FREE_DISK_GB=5
+MIN_FREE_DISK_PERCENT=10
+MAX_DISK_USAGE_PERCENT=90
+
+# --- PostgreSQL Settings (Credentials via PGPASSFILE, never CLI args) ---
+POSTGRES_HOST="127.0.0.1"
+POSTGRES_PORT="5432"
+POSTGRES_DB="bengali_poster_db"
+POSTGRES_USER="peekpage_backup"
+POSTGRES_SSLMODE="verify-full"
+POSTGRES_SSLROOTCERT="/etc/peekpage/postgres-ca.pem"
+PGPASSFILE="/etc/peekpage-backup/.pgpass"
+INCLUDE_POSTGRES_GLOBALS="true"
+
+# --- MongoDB Settings (Credentials via protected config YAML, never URI on CLI) ---
+MONGO_DB_NAME="admin_portal_db"
+# Contains: uri: "mongodb://..."  (chmod 600, owner peekpage-backup)
+MONGO_CONFIG_FILE="/etc/peekpage-backup/mongodump.conf"
+MONGO_EXPECTED_COLLECTIONS="admin_users,admin_audit_logs"
+
+# --- Encrypted Configuration Paths ---
+# Sensitive files included ONLY inside the encrypted Restic snapshot.
+CONFIG_BACKUP_PATHS="/srv/peekpage/deploy/.env.production:/srv/peekpage/backend/.env:/etc/nginx/sites-available/peekpage.conf:/etc/nginx/snippets/peekpage-proxy-headers.conf"
+
+# --- Backup Engine Options ---
+RESTIC_COMPRESSION="auto"
+BACKUP_TIMEZONE="Asia/Kolkata"
+APP_VERSION_FILE="/srv/peekpage/VERSION"
+ENABLE_SOURCE_BACKUP="true"
+ENABLE_CONFIG_BACKUP="true"
+ENABLE_AUTO_VERIFY="true"
+# Set to "read-data" for full byte-level verification (slower) or "subset" (e.g., "10%")
+VERIFY_READ_DATA_MODE="subset"
+VERIFY_READ_DATA_SUBSET="10%"
+
+# --- Django Backend Status Callback (optional) ---
+# When running from cron/systemd, notify the Django app via a local management command.
+DJANGO_PYTHON="/srv/peekpage/backend/.venv/bin/python"
+DJANGO_MANAGE_PY="/srv/peekpage/backend/manage.py"
+NOTIFY_DJANGO="false"

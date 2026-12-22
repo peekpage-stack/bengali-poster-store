@@ -1,0 +1,16 @@
+export const OFFICIAL_BUSINESS = {
+  brandName: 'PeekPage',
+  address: 'Grand Trunk Road, Rishra 712248, West Bengal, India',
+  email: 'peekpagewebsite@gmail.com',
+  supportHours: '24 hours a day, 7 days a week',
+  whatsappDisplay: '+91 8697876239',
+  whatsappUrl: 'https://wa.me/8697876239',
+  instagramHandle: '@peekpage_',
+  instagramUrl: 'https://www.instagram.com/peekpage_/',
+  shippingCharge: '₹69',
+  currency: 'INR (₹)',
+  deliveryDatePolicy: 'The expected delivery date will be confirmed and communicated to the customer after order confirmation.',
+  effectiveDate: '22 December 2026',
+  lastUpdated: '22 December 2026',
+  razorpayPrivacyUrl: 'https://razorpay.com/privacy/',
+};

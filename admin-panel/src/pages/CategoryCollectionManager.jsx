@@ -58,6 +58,10 @@ export default function CategoryCollectionManager() {
 
   // Generic Confirm Dialog & Notifications
   const [confirmDialog, setConfirmDialog] = useState(null);
+  const [deleteCategoryTarget, setDeleteCategoryTarget] = useState(null);
+  const [deleteReassignId, setDeleteReassignId] = useState('');
+  const [deleteMode, setDeleteMode] = useState('remove'); // 'remove' | 'reassign'
+  const [deletingCategory, setDeletingCategory] = useState(false);
   const [notice, setNotice] = useState(null);
   const [syncingId, setSyncingId] = useState(null);
 
@@ -117,23 +121,34 @@ export default function CategoryCollectionManager() {
   };
 
   const handleDeleteCategory = (cat) => {
-    setConfirmDialog({
-      title: 'Delete Category',
-      message: `Are you sure you want to delete category "${cat.name_en}" (${cat.name_bn})? Associated posters will not be deleted, but will become uncategorized.`,
-      confirmLabel: 'Delete Category',
-      onConfirm: async () => {
-        setConfirmDialog(null);
-        try {
-          await categoryApi.deleteCategory(cat.id);
-          loadData();
-        } catch (err) {
-          setNotice({
-            type: 'error',
-            text: getApiErrorMessage(err, 'Failed to delete category.'),
-          });
-        }
-      },
-    });
+    setDeleteCategoryTarget(cat);
+    const otherCats = categories.filter((c) => c.id !== cat.id);
+    setDeleteMode(cat.product_count > 0 && otherCats.length > 0 ? 'reassign' : 'remove');
+    setDeleteReassignId(otherCats[0]?.id ? String(otherCats[0].id) : '');
+  };
+
+  const confirmDeleteCategory = async () => {
+    if (!deleteCategoryTarget) return;
+    setDeletingCategory(true);
+    try {
+      const options = deleteMode === 'reassign' && deleteReassignId
+        ? { reassign_to: deleteReassignId, mode: 'reassign' }
+        : { mode: 'remove' };
+      const res = await categoryApi.deleteCategory(deleteCategoryTarget.id, options);
+      setNotice({
+        type: 'success',
+        text: res?.message || `Category "${deleteCategoryTarget.name_en}" deleted safely.`,
+      });
+      setDeleteCategoryTarget(null);
+      loadData();
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Failed to delete category.'),
+      });
+    } finally {
+      setDeletingCategory(false);
+    }
   };
 
   // Collection Actions
@@ -150,9 +165,9 @@ export default function CategoryCollectionManager() {
 
   const handleDeleteCollection = (col) => {
     setConfirmDialog({
-      title: 'Delete Collection',
-      message: `Are you sure you want to delete collection "${col.name_en}" (${col.name_bn})? This will not delete the posters themselves.`,
-      confirmLabel: 'Delete Collection',
+      title: 'Confirm Deletion',
+      message: `Are you sure you want to delete collection "${col.name_en}" (${col.name_bn})? This will not delete the posters themselves. You will have 30 seconds to undo this operation after confirmation.`,
+      confirmLabel: 'Yes, Delete',
       onConfirm: async () => {
         setConfirmDialog(null);
         try {
@@ -717,6 +732,99 @@ export default function CategoryCollectionManager() {
         />
       )}
 
+      {/* Safe Category Deletion Dialog (Reassign / Unlink — Never Deletes Products) */}
+      {deleteCategoryTarget && (() => {
+        const otherCats = categories.filter((c) => c.id !== deleteCategoryTarget.id);
+        const count = deleteCategoryTarget.product_count || 0;
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-ink/60 p-4 backdrop-blur-sm">
+            <div className="relative w-full max-w-md rounded-2xl border border-line bg-linen p-6 shadow-2xl space-y-4">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 rounded-xl bg-red-100 text-red-700">
+                  <AlertTriangle className="h-6 w-6" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold font-serif text-ink">
+                    <h3 className="text-lg font-bold font-serif text-ink">
+        Confirm Deletion — &ldquo;{deleteCategoryTarget.name_en}&rdquo;
+      </h3>
+                  </h3>
+                  <p className="text-xs text-muted">
+                    {count > 0
+                      ? `${count} poster${count === 1 ? '' : 's'} assigned · Products will NOT be deleted.`
+                      : 'No posters are currently assigned to this category.'}
+                  </p>
+                </div>
+              </div>
+
+              {count > 0 && (
+                <div className="space-y-2.5 rounded-xl border border-line bg-paper p-3.5 text-xs">
+                  <p className="font-semibold text-ink">What should happen to the {count} assigned poster{count === 1 ? '' : 's'}?</p>
+                  {otherCats.length > 0 && (
+                    <label className="flex items-start gap-2 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="deleteCategoryMode"
+                        checked={deleteMode === 'reassign'}
+                        onChange={() => setDeleteMode('reassign')}
+                        className="mt-0.5 accent-terracotta"
+                      />
+                      <span className="flex-1">
+                        <strong className="text-ink block">Reassign to another category</strong>
+                        <select
+                          value={deleteReassignId}
+                          onChange={(e) => setDeleteReassignId(e.target.value)}
+                          disabled={deleteMode !== 'reassign'}
+                          className="mt-1.5 w-full rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs disabled:opacity-50"
+                        >
+                          {otherCats.map((c) => (
+                            <option key={c.id} value={String(c.id)}>
+                              {c.name_en}{c.name_bn ? ` (${c.name_bn})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </span>
+                    </label>
+                  )}
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="deleteCategoryMode"
+                      checked={deleteMode === 'remove'}
+                      onChange={() => setDeleteMode('remove')}
+                      className="mt-0.5 accent-terracotta"
+                    />
+                    <span>
+                      <strong className="text-ink block">Remove category assignment only</strong>
+                      <span className="text-muted">Keep the posters safely in the catalog without this category.</span>
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-3 pt-1">
+                <button
+                  type="button"
+                  disabled={deletingCategory}
+                  onClick={() => setDeleteCategoryTarget(null)}
+                  className="px-4 py-2 text-xs font-semibold rounded-lg border border-line text-muted hover:bg-paper hover:text-ink transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingCategory || (deleteMode === 'reassign' && !deleteReassignId)}
+                  onClick={confirmDeleteCategory}
+                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-700 transition-colors shadow-sm disabled:opacity-50"
+                >
+                  {deletingCategory ? 'Deleting…' : 'Delete Category'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Generic Confirmation Dialog */}
       {confirmDialog && (
         <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-ink/60 p-4 backdrop-blur-sm">
@@ -746,7 +854,7 @@ export default function CategoryCollectionManager() {
                 onClick={confirmDialog.onConfirm}
                 className="px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-700 transition-colors shadow-sm"
               >
-                {confirmDialog.confirmLabel || 'Confirm Delete'}
+                {confirmDialog.confirmLabel || 'Yes, Delete'}
               </button>
             </div>
           </div>

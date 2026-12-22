@@ -1,279 +1,469 @@
-import { useState, useEffect, useMemo } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useState, useEffect, useCallback } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Search,
   X,
-  ChevronDown,
   Sparkles,
   ArrowUpDown,
-  AlertCircle
+  AlertCircle,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import ProductCard from '../components/ProductCard';
-import { buildCollections, productsApi } from '../services/api';
+import { ProductGridSkeleton } from '../components/ProductCardSkeleton';
+import QuickViewModal from '../components/QuickViewModal';
+import SeoHead from '../components/SeoHead';
+import { useCart } from '../context/CartContext';
+import { productsApi } from '../services/api';
+
+const PAGE_SIZE = 12;
 
 export default function Shop() {
+  const { priceRevision } = useCart();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const initialSearch = searchParams.get('search') || '';
-  const initialCategory = searchParams.get('category') || 'All';
-  const initialCollection = searchParams.get('collection') || 'All';
+  const initialCategoryParam = searchParams.get('categories') || searchParams.get('category') || '';
+  const initialSelectedCategories =
+    initialCategoryParam && initialCategoryParam !== 'All'
+      ? initialCategoryParam.split(',').map((s) => s.trim()).filter(Boolean)
+      : [];
+  const initialPage = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
 
+  const [categories, setCategories] = useState([]);
   const [products, setProducts] = useState([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [hasNext, setHasNext] = useState(false);
+  const [hasPrevious, setHasPrevious] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [quickViewProduct, setQuickViewProduct] = useState(null);
 
+  const [searchInput, setSearchInput] = useState(initialSearch);
   const [searchQuery, setSearchQuery] = useState(initialSearch);
-  const [selectedCategory, setSelectedCategory] = useState(initialCategory);
-  const [selectedCollection, setSelectedCollection] = useState(initialCollection);
-  const [selectedSort, setSelectedSort] = useState('featured');
+  const [selectedCategories, setSelectedCategories] = useState(initialSelectedCategories);
+  const [selectedSort, setSelectedSort] = useState('newest');
+  const [page, setPage] = useState(initialPage);
 
-  const fetchProducts = () => {
+  // Sync URL search param changes (e.g., clicking a category from Navbar or Home)
+  useEffect(() => {
+    const paramSearch = searchParams.get('search') || '';
+    const paramCats = searchParams.get('categories') || searchParams.get('category') || '';
+    const nextCats =
+      paramCats && paramCats !== 'All'
+        ? paramCats.split(',').map((s) => s.trim()).filter(Boolean)
+        : [];
+    const paramPage = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
+
+    setSearchInput(paramSearch);
+    setSearchQuery(paramSearch);
+    setSelectedCategories(nextCats);
+    setPage(paramPage);
+  }, [searchParams]);
+
+  // Fetch active dynamic categories from backend
+  useEffect(() => {
+    let active = true;
+    productsApi.getCategories()
+      .then((list) => {
+        if (active) setCategories(list);
+      })
+      .catch(() => {
+        if (active) setCategories([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [priceRevision]);
+
+  // Fetch products with server-side search, multi-category filtering, sorting & pagination
+  const fetchProducts = useCallback(() => {
+    let active = true;
     setLoading(true);
     setError(null);
-    productsApi
-      .getAll()
+
+    const sortMap = {
+      newest: '-created_at',
+      'price-low': 'base_price',
+      'price-high': '-base_price',
+      'title-az': 'title',
+    };
+
+    productsApi.getAll({
+      search: searchQuery.trim() || undefined,
+      categories: selectedCategories,
+      ordering: sortMap[selectedSort] || '-created_at',
+      page,
+      pageSize: PAGE_SIZE,
+    })
       .then((data) => {
+        if (!active) return;
         setProducts(data.results || []);
+        setTotalCount(Number(data.count) || 0);
+        setHasNext(Boolean(data.next));
+        setHasPrevious(Boolean(data.previous));
         setLoading(false);
       })
       .catch((err) => {
+        if (!active) return;
         setError(err.message || 'Unable to connect to the backend API. Please verify server status.');
         setLoading(false);
       });
+
+    return () => {
+      active = false;
+    };
+  }, [searchQuery, selectedCategories, selectedSort, page]);
+
+  useEffect(() => {
+    const cancel = fetchProducts();
+    return cancel;
+  }, [fetchProducts, priceRevision]);
+
+  // Debounce search input updates
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (searchInput !== searchQuery) {
+        setSearchQuery(searchInput);
+        setPage(1);
+        const next = new URLSearchParams(searchParams);
+        if (searchInput.trim()) next.set('search', searchInput.trim());
+        else next.delete('search');
+        next.delete('page');
+        setSearchParams(next, { replace: true });
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchInput]);
+
+  const toggleCategorySlug = (slug) => {
+    const nextCats = selectedCategories.includes(slug)
+      ? selectedCategories.filter((s) => s !== slug)
+      : [...selectedCategories, slug];
+
+    setSelectedCategories(nextCats);
+    setPage(1);
+    const next = new URLSearchParams(searchParams);
+    if (nextCats.length > 0) next.set('category', nextCats.join(','));
+    else next.delete('category');
+    next.delete('categories');
+    next.delete('page');
+    setSearchParams(next, { replace: true });
   };
 
-  useEffect(() => {
-    fetchProducts();
-  }, []);
-
-  useEffect(() => {
-    if (searchParams.get('search')) {
-      setSearchQuery(searchParams.get('search'));
-    }
-  }, [searchParams]);
-
-  const categoryOptions = [
-    { label: 'All', value: 'All' },
-    { label: 'Cinema', value: 'Classic Cinema' },
-    { label: 'Literature', value: 'Literature & Poetry' },
-    { label: 'Heritage', value: 'Vintage Kolkata' },
-    { label: 'Theatre', value: 'Theatre & Culture' },
-    { label: 'Modern Art', value: 'Modern Bangla' },
-  ];
-
-  // Derive collection options from active products.
-  const collectionsList = useMemo(() => {
-    return buildCollections(products);
-  }, [products]);
-
-  // Filter and sort products
-  const filteredProducts = useMemo(() => {
-    let result = [...products];
-
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      result = result.filter(
-        (p) =>
-          p.title?.toLowerCase().includes(q) ||
-          p.bengaliTitle?.includes(q) ||
-          p.collection?.toLowerCase().includes(q) ||
-          p.synopsis?.toLowerCase().includes(q) ||
-          (Array.isArray(p.tags) && p.tags.some((t) => t.toLowerCase().includes(q)))
-      );
-    }
-
-    if (selectedCategory !== 'All') {
-      const target = selectedCategory.toLowerCase();
-      result = result.filter(
-        (p) =>
-          p.category?.toLowerCase() === target ||
-          p.category?.toLowerCase().includes(target) ||
-          p.categoryDisplay?.toLowerCase().includes(target)
-      );
-    }
-
-    if (selectedCollection !== 'All') {
-      result = result.filter((p) => p.collection === selectedCollection);
-    }
-
-    if (selectedSort === 'price-low') {
-      result.sort((a, b) => a.price - b.price);
-    } else if (selectedSort === 'price-high') {
-      result.sort((a, b) => b.price - a.price);
-    } else if (selectedSort === 'rating') {
-      result.sort((a, b) => (b.rating || 0) - (a.rating || 0));
-    }
-
-    return result;
-  }, [products, searchQuery, selectedCategory, selectedCollection, selectedSort]);
-
   const resetFilters = () => {
+    setSearchInput('');
     setSearchQuery('');
-    setSelectedCategory('All');
-    setSelectedCollection('All');
-    setSelectedSort('featured');
+    setSelectedCategories([]);
+    setSelectedSort('newest');
+    setPage(1);
     setSearchParams({});
   };
 
-  return (
-    <div className="min-h-screen pb-16 sm:pb-20 bg-surface w-full max-w-full overflow-x-hidden">
-      <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 w-full">
-        
-        {/* Curatorial Header */}
-        <div className="py-6 sm:py-8 border-b border-surface-container flex flex-col md:flex-row md:items-end justify-between gap-4">
-          <div>
-            <div className="inline-flex items-center gap-2 text-xs font-label uppercase tracking-widest text-primary font-bold">
-              <Sparkles className="w-4 h-4" />
-              <span>Kolkata Atelier Exhibition</span>
-            </div>
-            <h1 className="font-headline text-3xl sm:text-4xl lg:text-5xl text-on-surface font-normal mt-1">
-              Curated Bengal Art Catalog
-            </h1>
-            <p className="text-xs sm:text-sm font-body text-on-surface-variant mt-2 max-w-2xl leading-relaxed">
-              Explore our permanent catalog of Bengali cinema serigraphs, colonial lithographs, and literary typography on 300 GSM cotton rag.
-            </p>
-          </div>
+  const goToPage = (nextPage) => {
+    const clamped = Math.max(1, nextPage);
+    setPage(clamped);
+    const next = new URLSearchParams(searchParams);
+    if (clamped > 1) next.set('page', String(clamped));
+    else next.delete('page');
+    setSearchParams(next, { replace: true });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
-          <div className="text-left md:text-right">
-            <span className="font-label text-xs uppercase tracking-wider text-on-surface-variant block">
-              Permanent Vault
-            </span>
-            <span className="font-headline text-xl sm:text-2xl font-semibold text-primary">
-              {filteredProducts.length} Artworks
-            </span>
+  const activeCategoryNames = selectedCategories.map((slug) => {
+    const match = categories.find(
+      (c) => c.slug === slug || c.name_en.toLowerCase() === slug.toLowerCase(),
+    );
+    return match ? match.name_en : slug;
+  });
+
+  const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const shopTitle = activeCategoryNames.length === 1
+    ? `${activeCategoryNames[0]} Posters Online | PeekPage`
+    : 'Shop Bengali Posters Online | PeekPage';
+  const shopDescription = activeCategoryNames.length === 1
+    ? `Browse ${activeCategoryNames[0]} Bengali posters at PeekPage with transparent INR pricing, A5/A4/A3 sizes, and flat ₹69 India-wide shipping.`
+    : 'Browse all active Bengali posters at PeekPage with transparent INR pricing, A5/A4/A3 sizes, mixed-design bulk discounts, and flat ₹69 India-wide shipping.';
+  const breadcrumbSchema = {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
+      { '@type': 'ListItem', position: 2, name: 'Shop Posters', item: `${origin}/shop` },
+    ],
+  };
+
+  return (
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-surface pb-16 sm:pb-24">
+      <SeoHead
+        title={shopTitle}
+        description={shopDescription}
+        canonicalPath="/shop"
+        schemas={[breadcrumbSchema]}
+      />
+
+      {/* Editorial Header Band */}
+      <section className="relative border-b border-surface-container bg-gradient-to-b from-surface-container-low/80 to-surface py-6 sm:py-9">
+        <div className="pointer-events-none absolute inset-0 paper-grain opacity-60" aria-hidden="true" />
+        <div className="relative mx-auto w-full max-w-7xl px-4 sm:px-8 lg:px-12">
+          {/* Breadcrumbs */}
+          <nav aria-label="Breadcrumb" className="mb-4 flex items-center gap-2 font-label text-xs uppercase tracking-wider text-on-surface-variant">
+            <Link to="/" className="transition-colors hover:text-primary">Home</Link>
+            <span>/</span>
+            <Link
+              to="/shop"
+              onClick={resetFilters}
+              className={activeCategoryNames.length ? 'transition-colors hover:text-primary' : 'font-semibold text-primary'}
+            >
+              Catalog
+            </Link>
+            {activeCategoryNames.length > 0 && (
+              <>
+                <span>/</span>
+                <span className="truncate font-semibold text-primary">
+                  {activeCategoryNames.join(', ')}
+                </span>
+              </>
+            )}
+          </nav>
+
+          <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end animate-hero-rise">
+            <div className="space-y-1.5">
+              <div className="atelier-badge bg-primary/10 px-3 py-1 text-primary">
+                <Sparkles className="h-3 w-3" />
+                <span>Complete Poster Gallery</span>
+              </div>
+              <h1 className="font-headline text-3xl font-normal text-on-surface sm:text-4xl lg:text-5xl">
+                {activeCategoryNames.length === 1 ? activeCategoryNames[0] : 'Curated Bengali Poster Catalog'}
+              </h1>
+              <p className="max-w-2xl font-body text-xs leading-relaxed text-on-surface-variant sm:text-sm">
+                Explore archival Bengali cinema, typography, literature, and cultural poster prints in A5, A4, and A3 sizes with automatic mixed-design bulk pricing.
+              </p>
+            </div>
+
+            <div className="shrink-0 rounded-2xl border border-surface-container bg-surface-container-lowest/90 px-4 py-3 text-left shadow-xs md:text-right">
+              <span className="block font-label text-[10px] font-bold uppercase tracking-widest text-on-surface-variant">
+                Matching Plates
+              </span>
+              <span className="font-headline text-2xl font-semibold text-primary">
+                {loading ? '—' : totalCount}{' '}
+                <span className="text-base font-normal text-on-surface">
+                  Artwork{totalCount === 1 ? '' : 's'}
+                </span>
+              </span>
+            </div>
           </div>
         </div>
+      </section>
 
-        {/* Sticky Filter & Search Control Bar */}
-        <div className="sticky top-16 sm:top-20 z-30 py-3 sm:py-4 bg-surface/95 backdrop-blur-md border-b border-surface-container my-4 sm:my-6">
-          <div className="flex flex-col lg:flex-row items-center justify-between gap-3 sm:gap-4">
-            
+      {/* Sticky Filter & Search Control Bar (sits cleanly beneath 104px/116px fixed header) */}
+      <div className="sticky top-[104px] z-30 border-b border-surface-container bg-surface/96 py-3 backdrop-blur-md shadow-xs sm:top-[116px] sm:py-4">
+        <div className="mx-auto w-full max-w-7xl space-y-3 px-4 sm:px-8 lg:px-12">
+          <div className="flex flex-col items-center justify-between gap-3 lg:flex-row">
             {/* Search Input Box */}
-            <div className="relative w-full lg:w-96">
-              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-on-surface-variant" />
+            <div className="relative w-full lg:w-[26rem]">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
               <input
                 type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search Ray, Charulata, Tramway..."
-                className="w-full bg-surface-container-low text-on-surface text-xs font-label pl-10 pr-9 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary focus:bg-surface placeholder:text-outline transition-all"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder="Search Bengali posters, titles, or themes..."
+                aria-label="Search posters"
+                className="atelier-input w-full py-2.5 pl-10 pr-9 font-label text-xs placeholder:text-outline"
               />
-              {searchQuery && (
+              {searchInput && (
                 <button
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-on-surface-variant hover:text-on-surface"
+                  type="button"
+                  onClick={() => setSearchInput('')}
+                  aria-label="Clear search"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="h-3.5 w-3.5" />
                 </button>
               )}
             </div>
 
-            {/* Category Filter Chips */}
-            <div className="w-full lg:w-auto flex items-center gap-1.5 sm:gap-2 overflow-x-auto pb-1 lg:pb-0 scrollbar-none">
-              {categoryOptions.map((cat) => (
+            {/* Sort & Clear Controls */}
+            <div className="flex w-full items-center justify-between gap-2 sm:gap-3 lg:w-auto lg:justify-end">
+              {(selectedCategories.length > 0 || searchQuery.trim()) && (
                 <button
-                  key={cat.label}
-                  onClick={() => setSelectedCategory(cat.value)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-label whitespace-nowrap transition-all ${
-                    selectedCategory === cat.value
-                      ? 'bg-primary text-on-primary font-semibold shadow-xs'
-                      : 'bg-surface-container text-on-surface hover:bg-surface-container-high'
-                  }`}
+                  type="button"
+                  onClick={resetFilters}
+                  className="btn-atelier-secondary inline-flex shrink-0 items-center gap-1 rounded-xl px-3 py-2 font-label text-xs font-semibold"
                 >
-                  {cat.label}
+                  <X className="h-3.5 w-3.5" />
+                  <span>Clear filters</span>
                 </button>
-              ))}
-            </div>
+              )}
 
-            {/* Sort & Filter Controls */}
-            <div className="w-full lg:w-auto flex items-center justify-between lg:justify-end gap-2 sm:gap-3">
-              {/* Collection Dropdown */}
-              <div className="relative flex-1 sm:flex-initial">
-                <select
-                  value={selectedCollection}
-                  onChange={(e) => setSelectedCollection(e.target.value)}
-                  className="w-full sm:w-auto appearance-none bg-surface-container-low text-on-surface text-xs font-label pl-3 pr-8 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary cursor-pointer truncate"
-                >
-                  <option value="All">All Collections</option>
-                  {collectionsList.map((c) => (
-                    <option key={c.id || c.name} value={c.name}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="w-3.5 h-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-on-surface-variant pointer-events-none" />
-              </div>
-
-              {/* Sort Dropdown */}
               <div className="relative flex-1 sm:flex-initial">
                 <select
                   value={selectedSort}
-                  onChange={(e) => setSelectedSort(e.target.value)}
-                  className="w-full sm:w-auto appearance-none bg-surface-container-low text-on-surface text-xs font-label pl-3 pr-8 py-2.5 rounded-xl border border-surface-container outline-none focus:border-primary cursor-pointer truncate"
+                  onChange={(e) => {
+                    setSelectedSort(e.target.value);
+                    setPage(1);
+                  }}
+                  aria-label="Sort posters"
+                  className="atelier-input w-full cursor-pointer appearance-none truncate py-2.5 pl-3.5 pr-9 font-label text-xs font-medium sm:w-auto"
                 >
-                  <option value="featured">Curatorial Choice</option>
+                  <option value="newest">Newest Arrivals</option>
                   <option value="price-low">Price: Low to High</option>
                   <option value="price-high">Price: High to Low</option>
-                  <option value="rating">Patron Rating</option>
+                  <option value="title-az">Title: A to Z</option>
                 </select>
-                <ArrowUpDown className="w-3.5 h-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-on-surface-variant pointer-events-none" />
+                <ArrowUpDown className="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-on-surface-variant" />
               </div>
             </div>
+          </div>
 
+          {/* Dynamic Multi-Category Chips */}
+          <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedCategories([]);
+                setPage(1);
+                const next = new URLSearchParams(searchParams);
+                next.delete('category');
+                next.delete('categories');
+                next.delete('page');
+                setSearchParams(next, { replace: true });
+              }}
+              aria-pressed={selectedCategories.length === 0}
+              className={`shrink-0 rounded-full px-4 py-1.5 font-label text-xs transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                selectedCategories.length === 0
+                  ? 'bg-primary font-semibold text-on-primary shadow-xs'
+                  : 'border border-surface-container bg-surface-container-low text-on-surface hover:border-primary/40 hover:bg-surface-container'
+              }`}
+            >
+              All Categories
+            </button>
+            {categories.map((cat) => {
+              const isSelected = selectedCategories.includes(cat.slug);
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => toggleCategorySlug(cat.slug)}
+                  aria-pressed={isSelected}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-4 py-1.5 font-label text-xs transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                    isSelected
+                      ? 'bg-primary font-semibold text-on-primary shadow-xs'
+                      : 'border border-surface-container bg-surface-container-low text-on-surface hover:border-primary/40 hover:bg-surface-container'
+                  }`}
+                >
+                  <span>{cat.name_en}</span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] leading-none ${
+                      isSelected ? 'bg-white/20 text-white' : 'bg-surface-container text-on-surface-variant'
+                    }`}
+                  >
+                    {cat.product_count ?? 0}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
+      </div>
 
-        {/* Loading State */}
+      {/* Product Grid Content */}
+      <div className="mx-auto w-full max-w-7xl px-4 pt-6 sm:px-8 sm:pt-8 lg:px-12">
         {loading ? (
-          <div className="py-20 text-center space-y-3">
-            <div className="w-10 h-10 border-2 border-primary border-t-transparent rounded-full animate-spin mx-auto" />
-            <p className="font-headline text-lg text-on-surface">Consulting Atelier Vault...</p>
-          </div>
+          <ProductGridSkeleton count={8} />
         ) : error ? (
-          /* Error State */
-          <div className="py-16 sm:py-20 text-center space-y-4 bg-surface-container-low rounded-2xl border border-error/20 p-6 sm:p-8">
-            <div className="w-10 h-10 rounded-full bg-error/10 text-error flex items-center justify-center mx-auto">
-              <AlertCircle className="w-5 h-5" />
+          <div className="mx-auto max-w-lg space-y-4 rounded-3xl border border-error/20 bg-surface-container-low p-8 text-center shadow-subtle sm:p-10">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-error/10 text-error">
+              <AlertCircle className="h-6 w-6" />
             </div>
-            <h3 className="font-headline text-xl sm:text-2xl text-on-surface">Unable to Retrieve Artworks</h3>
-            <p className="text-xs font-body text-on-surface-variant max-w-md mx-auto">
-              {error}
-            </p>
+            <h3 className="font-headline text-2xl text-on-surface">Unable to Retrieve Artworks</h3>
+            <p className="font-body text-xs text-on-surface-variant sm:text-sm">{error}</p>
             <button
+              type="button"
               onClick={fetchProducts}
-              className="px-6 py-2.5 rounded-xl bg-primary text-on-primary font-label text-xs font-semibold hover:bg-primary-hover transition-colors"
+              className="btn-atelier-cta rounded-xl px-6 py-2.5 font-label text-xs font-semibold"
             >
               Retry Connection
             </button>
           </div>
-        ) : filteredProducts.length > 0 ? (
-          /* Artwork Grid */
-          <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-4">
-            {filteredProducts.map((product) => (
-              <ProductCard key={product.id} product={product} />
-            ))}
-          </div>
-        ) : (
-          /* Empty State */
-          <div className="py-16 sm:py-20 text-center space-y-4 bg-surface-container-low rounded-2xl border border-surface-container p-6 sm:p-8">
-            <h3 className="font-headline text-xl sm:text-2xl text-on-surface">No Artworks Found</h3>
-            <p className="text-xs font-body text-on-surface-variant max-w-md mx-auto">
-              {products.length === 0
-                ? 'The atelier vault currently contains no active poster listings. Check back soon as new curatorial plates are added.'
-                : `We couldn't find any artwork matching your query "${searchQuery}". Try exploring other categories or clearing active filters.`}
-            </p>
-            {products.length > 0 && (
-              <button
-                onClick={resetFilters}
-                className="px-6 py-2.5 rounded-xl bg-primary text-on-primary font-label text-xs font-semibold hover:bg-primary-hover transition-colors"
+        ) : products.length > 0 ? (
+          <>
+            <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-4">
+              {products.map((product, idx) => (
+                <div
+                  key={product.id}
+                  style={{ animationDelay: `${Math.min(idx * 35, 280)}ms` }}
+                  className="animate-cart-item-in"
+                >
+                  <ProductCard
+                    product={product}
+                    onQuickView={setQuickViewProduct}
+                  />
+                </div>
+              ))}
+            </div>
+
+            {/* Pagination */}
+            {totalPages > 1 && (
+              <nav
+                aria-label="Catalog pagination"
+                className="mt-12 flex items-center justify-center gap-3 font-label text-xs"
               >
-                Reset All Filters
+                <button
+                  type="button"
+                  onClick={() => goToPage(page - 1)}
+                  disabled={!hasPrevious || page <= 1}
+                  className="btn-atelier-secondary inline-flex items-center gap-1 rounded-xl px-4 py-2.5 font-semibold disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                  <span>Previous</span>
+                </button>
+                <span className="rounded-xl border border-surface-container bg-surface-container-low px-4 py-2 text-on-surface-variant">
+                  Page <strong className="text-on-surface">{page}</strong> of{' '}
+                  <strong className="text-on-surface">{totalPages}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => goToPage(page + 1)}
+                  disabled={!hasNext || page >= totalPages}
+                  className="btn-atelier-secondary inline-flex items-center gap-1 rounded-xl px-4 py-2.5 font-semibold disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <span>Next</span>
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </nav>
+            )}
+          </>
+        ) : (
+          <div className="mx-auto max-w-lg space-y-4 rounded-3xl border border-surface-container bg-surface-container-low p-10 text-center shadow-subtle sm:p-12">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+              <Search className="h-6 w-6" />
+            </div>
+            <h3 className="font-headline text-2xl text-on-surface">No Artworks Found</h3>
+            <p className="font-body text-xs leading-relaxed text-on-surface-variant sm:text-sm">
+              {searchQuery || selectedCategories.length > 0
+                ? 'No posters matched your current search or category selection. Try removing a filter or exploring the full collection.'
+                : 'The gallery currently contains no active poster listings. Please check back shortly.'}
+            </p>
+            {(searchQuery || selectedCategories.length > 0) && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="btn-atelier-cta rounded-xl px-6 py-2.5 font-label text-xs font-semibold"
+              >
+                Clear All Filters
               </button>
             )}
           </div>
         )}
-
       </div>
+
+      <QuickViewModal
+        product={quickViewProduct}
+        onClose={() => setQuickViewProduct(null)}
+      />
     </div>
   );
 }

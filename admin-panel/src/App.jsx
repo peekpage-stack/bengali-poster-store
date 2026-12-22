@@ -20,6 +20,7 @@ import AdminUsers from './pages/AdminUsers.jsx';
 import SettingsManager from './pages/SettingsManager.jsx';
 import ActivityLogsManager from './pages/ActivityLogsManager.jsx';
 import ContentManager from './pages/ContentManager.jsx';
+import BackupRecoveryManager from './pages/BackupRecoveryManager.jsx';
 
 function Protected() {
   const { admin, loading } = useAdminAuth();
@@ -57,6 +58,7 @@ function RequirePermission({ permission, children }) {
     ['content', '/content'],
     ['notifications', '/notifications'],
     ['admin_users', '/admin'],
+    ['backups', '/backups'],
     ['activity_logs', '/logs'],
   ];
   const fallback = fallbacks.find(([access]) => admin?.permissions?.includes(access))?.[1] || '/profile';
@@ -81,6 +83,7 @@ export default function App() {
         <Route path="/reports" element={<RequirePermission permission="reports"><ReportsManager /></RequirePermission>} />
         <Route path="/notifications" element={<RequirePermission permission="notifications"><NotificationCenter /></RequirePermission>} />
         <Route path="/admin" element={<RequirePermission permission="admin_users"><AdminUsers /></RequirePermission>} />
+        <Route path="/backups" element={<RequirePermission permission="backups"><BackupRecoveryManager /></RequirePermission>} />
         <Route path="/profile" element={<AdminUsers />} />
         <Route path="/settings" element={<RequirePermission permission="admin_users"><SettingsManager /></RequirePermission>} />
         <Route path="/logs" element={<RequirePermission permission="activity_logs"><ActivityLogsManager /></RequirePermission>} />

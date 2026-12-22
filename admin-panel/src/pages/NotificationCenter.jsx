@@ -23,6 +23,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import DeleteConfirmationModal from '../components/DeleteConfirmationModal.jsx';
 import notificationApi from '../services/notificationApi';
 import { getApiErrorMessage } from '../services/api';
 
@@ -147,14 +148,29 @@ export default function NotificationCenter() {
     }
   };
 
-  const handleDelete = async (notif) => {
-    setBusyId(notif.id);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+
+  useEffect(() => {
+    const refreshAfterUndo = () => loadNotifications();
+    window.addEventListener('admin:undo-completed', refreshAfterUndo);
+    return () => window.removeEventListener('admin:undo-completed', refreshAfterUndo);
+  }, [loadNotifications]);
+
+  const handleDelete = (notif) => {
+    setDeleteTarget(notif);
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setBusyId(deleteTarget.id);
     try {
-      await notificationApi.deleteNotification(notif.id);
+      await notificationApi.deleteNotification(deleteTarget.id);
       setNotice({ type: 'success', text: 'Notification deleted.' });
+      setDeleteTarget(null);
       loadNotifications();
     } catch (err) {
       setNotice({ type: 'error', text: getApiErrorMessage(err, 'Could not delete notification.') });
+      setDeleteTarget(null);
     } finally {
       setBusyId(null);
     }
@@ -542,6 +558,18 @@ export default function NotificationCenter() {
             </form>
           </div>
         </div>
+      )}
+
+      {deleteTarget && (
+        <DeleteConfirmationModal
+          title="Confirm Deletion"
+          message={`Are you sure you want to delete this notification ("${deleteTarget.title}")? You will have 30 seconds to undo this operation after confirmation.`}
+          confirmText="Yes, Delete"
+          cancelText="Cancel"
+          loading={busyId === deleteTarget.id}
+          onConfirm={confirmDelete}
+          onCancel={() => setDeleteTarget(null)}
+        />
       )}
     </div>
   );

@@ -146,32 +146,42 @@ class Phase7SecurityAuditTests(TestCase):
         admin_col.find_one.side_effect = lambda q: admin_doc if q.get('username') == 'sec-admin' else None
         audit_col = Mock()
 
+        def _cap():
+            from apps.admin_auth.captcha import CACHE_PREFIX
+            r = self.client.get(reverse('admin_captcha'))
+            cid = r.data['challenge_id']
+            return cid, list(cache.get(f'{CACHE_PREFIX}{cid}')['answer_ids'])
+
         with patch('apps.admin_auth.views.get_admin_collection', return_value=admin_col), \
              patch('apps.admin_auth.views.get_admin_logs_collection', return_value=audit_col), \
              patch('apps.admin_auth.views.AdminLoginIPThrottle.allow_request', return_value=True), \
              patch('apps.admin_auth.views.AdminLoginSustainedThrottle.allow_request', return_value=True), \
-             patch('apps.admin_auth.views.AdminLoginUsernameThrottle.allow_request', return_value=True):
+             patch('apps.admin_auth.views.AdminLoginUsernameThrottle.allow_request', return_value=True), \
+             patch('apps.admin_auth.views.AdminCaptchaIPThrottle.allow_request', return_value=True):
             for idx in range(4):
+                cid, ans = _cap()
                 resp = self.client.post(
                     reverse('admin_login'),
-                    {'username': 'sec-admin', 'password': f'WrongPass!{idx}'},
+                    {'username': 'sec-admin', 'password': f'WrongPass!{idx}', 'captcha_id': cid, 'captcha_selection': ans},
                     format='json',
                 )
                 self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
 
             # 5th failed attempt triggers lockout (429)
+            cid5, ans5 = _cap()
             resp_5 = self.client.post(
                 reverse('admin_login'),
-                {'username': 'sec-admin', 'password': 'WrongPass!4'},
+                {'username': 'sec-admin', 'password': 'WrongPass!4', 'captcha_id': cid5, 'captcha_selection': ans5},
                 format='json',
             )
             self.assertEqual(resp_5.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
             self.assertIn('Retry-After', resp_5)
 
             # Even correct password is blocked while locked out
+            cid6, ans6 = _cap()
             resp_locked = self.client.post(
                 reverse('admin_login'),
-                {'username': 'sec-admin', 'password': 'RightAdminPass!2026'},
+                {'username': 'sec-admin', 'password': 'RightAdminPass!2026', 'captcha_id': cid6, 'captcha_selection': ans6},
                 format='json',
             )
             self.assertEqual(resp_locked.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
@@ -183,9 +193,9 @@ class Phase7SecurityAuditTests(TestCase):
             self.assertNotIn('password', doc)
             self.assertNotIn('WrongPass', json.dumps(doc, default=str))
 
-    def test_guardian_invitation_never_logs_plaintext_otp_or_token(self):
-        """Guardian verification notice logs must NOT expose plaintext OTP or full token."""
-        minor_dob = date.today() - timedelta(days=15 * 365)
+    def test_guardian_order_notification_never_logs_pii(self):
+        """Guardian notification logs must NOT expose guardian email or phone PII."""
+        minor_dob = date.today() - timedelta(days=15 * 365 + 10)
         minor = User.objects.create_user(
             email='minor_log@example.com',
             phone='9811115555',
@@ -193,21 +203,32 @@ class Phase7SecurityAuditTests(TestCase):
             full_name='Minor Log Check',
             date_of_birth=minor_dob,
         )
-        guardian = CustomerGuardian.objects.create(
+        CustomerGuardian.objects.create(
             user=minor,
             guardian_name='Guardian Name',
             guardian_email='guardian_log@example.com',
             guardian_phone='9811115556',
             relationship='MOTHER',
+            notify_order_placed=True,
         )
-        from apps.accounts.guardian_service import GuardianVerificationService
+        poster = Poster.objects.create(title='Log Poster', base_price=Decimal('100.00'), stock=5)
+        order = Order.objects.create(
+            user=minor,
+            full_name='Minor Log Check',
+            phone='9811115555',
+            address='12 Street',
+            city='Kolkata',
+            pincode='700073',
+            total_amount=Decimal('100.00'),
+        )
+        from apps.accounts.guardian_service import GuardianNotificationService
 
         with self.assertLogs('apps.accounts.guardian_service', level='INFO') as cm:
-            token_obj, raw_token, raw_otp = GuardianVerificationService.create_verification_token(guardian)
+            GuardianNotificationService.send_order_placed_notification(order)
 
         combined_logs = '\n'.join(cm.output)
-        self.assertNotIn(raw_otp, combined_logs)
-        self.assertNotIn(raw_token[:8], combined_logs)
+        self.assertNotIn('guardian_log@example.com', combined_logs)
+        self.assertNotIn('9811115556', combined_logs)
 
     def test_invoice_and_packing_slip_escape_stored_xss_payloads(self):
         """HTML invoices and packing slips must HTML-escape all user/admin fields to defeat Stored XSS."""

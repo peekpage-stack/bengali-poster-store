@@ -39,8 +39,6 @@ from .serializers import (
     PasswordResetRequestSerializer,
     PasswordResetConfirmSerializer,
     CustomerLogoutSerializer,
-    GuardianVerificationSubmitSerializer,
-    GuardianWithdrawConsentSerializer,
 )
 from .token_security import (
     PASSWORD_VERSION_CLAIM,
@@ -149,6 +147,26 @@ class RegisterView(APIView):
     permission_classes = [AllowAny]
     throttle_classes = [CustomerRegistrationIPThrottle, TokenBucketThrottle]
     token_bucket_scope = 'auth_register'
+
+    def throttled(self, request, wait):
+        import math
+        from rest_framework.exceptions import Throttled
+
+        if wait and wait >= 60:
+            minutes = max(1, math.ceil(wait / 60))
+            unit = 'minute' if minutes == 1 else 'minutes'
+            message = f'Too many registration attempts. Please try again in about {minutes} {unit}.'
+        elif wait:
+            seconds = max(1, math.ceil(wait))
+            unit = 'second' if seconds == 1 else 'seconds'
+            message = f'Too many registration attempts. Please try again in {seconds} {unit}.'
+        else:
+            message = 'Too many registration attempts. Please try again later.'
+
+        exc = Throttled(wait=None, detail=message)
+        if wait is not None:
+            exc.wait = math.ceil(wait)
+        raise exc
 
     def post(self, request):
         # Honeypot bot protection
@@ -474,184 +492,3 @@ class CustomerLogoutView(APIView):
         if user and password_version_matches(refresh, user):
             refresh.blacklist()
         return Response(status=status.HTTP_204_NO_CONTENT)
-
-
-# ============================================================================
-# Phase 6: Parent/Guardian Verification Views (DPDP Act, 2023 Compliance)
-# ============================================================================
-
-class GuardianVerificationInfoView(APIView):
-    """
-    GET /api/auth/guardian/verify-info/?token=<token>
-    Public verification metadata retrieval for parent/guardian.
-    Exposes only lawful disclosures under DPDP Act 2023 §9 (Data Minimization).
-    """
-    authentication_classes = []
-    permission_classes = [AllowAny]
-    throttle_classes = [TokenBucketThrottle]
-    token_bucket_scope = 'general_api'
-
-    def get(self, request):
-        from rest_framework.exceptions import ValidationError
-        token_str = request.query_params.get('token', '').strip()
-        if not token_str:
-            return Response({'error': 'Verification token is required.'}, status=status.HTTP_400_BAD_REQUEST)
-
-        from .guardian_service import GuardianVerificationService
-        try:
-            info = GuardianVerificationService.get_token_info(token_str)
-            return Response(info, status=status.HTTP_200_OK)
-        except ValidationError as err:
-            return Response(err.detail, status=status.HTTP_400_BAD_REQUEST)
-
-
-class GuardianVerificationSubmitView(APIView):
-    """
-    POST /api/auth/guardian/verify/
-    Verifiable parental consent submission endpoint under DPDP Act 2023.
-    Requires token, 6-digit OTP, adulthood declaration, and statutory consent acceptance.
-    """
-    authentication_classes = []
-    permission_classes = [AllowAny]
-    throttle_classes = [TokenBucketThrottle]
-    token_bucket_scope = 'auth_otp'
-
-    def post(self, request):
-        from rest_framework.exceptions import ValidationError
-        serializer = GuardianVerificationSubmitSerializer(data=request.data)
-        if not serializer.is_valid():
-            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-
-        data = serializer.validated_data
-        from .guardian_service import GuardianVerificationService
-        ip = CustomerLoginSecurityService.get_client_ip(request)
-        ua = request.META.get('HTTP_USER_AGENT', '')
-
-        try:
-            guardian = GuardianVerificationService.verify_guardian_consent(
-                token_str=data['token'],
-                otp_code=data['otp_code'],
-                adulthood_declaration=data['adulthood_declaration'],
-                consent_accepted=data['consent_accepted'],
-                ip_address=ip,
-                user_agent=ua,
-                preferences={
-                    'notify_order_placed': data.get('notify_order_placed', True),
-                    'notify_order_status': data.get('notify_order_status', True),
-                    'notify_payment': data.get('notify_payment', True),
-                }
-            )
-            return Response({
-                'success': True,
-                'message': 'Parental consent successfully verified. Account activated for order placement.',
-                'guardian': {
-                    'guardian_name': guardian.guardian_name,
-                    'verification_status': guardian.verification_status,
-                    'verified_at': guardian.verified_at,
-                    'consent_version': guardian.consent_version,
-                }
-            }, status=status.HTTP_200_OK)
-        except ValidationError as err:
-            return Response(err.detail, status=status.HTTP_400_BAD_REQUEST)
-
-
-class GuardianResendTokenView(APIView):
-    """
-    POST /api/auth/guardian/resend/
-    Dispatches a fresh single-use verification link and OTP to the lawful guardian.
-    """
-    permission_classes = [IsAuthenticated]
-    throttle_classes = [TokenBucketThrottle]
-    token_bucket_scope = 'auth_otp'
-
-    def post(self, request):
-        user = request.user
-        if not user.is_under_18:
-            return Response({'error': 'Parental verification is only required for customers under 18.'}, status=status.HTTP_400_BAD_REQUEST)
-
-        guardian = getattr(user, 'guardian', None)
-        if not guardian:
-            return Response({'error': 'No parent/guardian information found on this account.'}, status=status.HTTP_404_NOT_FOUND)
-
-        if guardian.verification_status == 'VERIFIED':
-            return Response({'message': 'Parental consent is already verified.'}, status=status.HTTP_200_OK)
-
-        from .guardian_service import GuardianVerificationService
-        ip = CustomerLoginSecurityService.get_client_ip(request)
-        token_obj, raw_token, raw_otp = GuardianVerificationService.create_verification_token(guardian, ip_address=ip)
-
-        return Response({
-            'success': True,
-            'message': f"A new verification link and code has been dispatched to {guardian.guardian_email}.",
-            'expires_at': token_obj.expires_at,
-        }, status=status.HTTP_200_OK)
-
-
-class GuardianWithdrawConsentView(APIView):
-    """
-    POST /api/auth/guardian/withdraw/
-    Allows lawful parent/guardian to withdraw statutory consent under DPDP Act 2023.
-    """
-    authentication_classes = []
-    permission_classes = [AllowAny]
-    throttle_classes = [TokenBucketThrottle]
-    token_bucket_scope = 'general_api'
-
-    def post(self, request):
-        from rest_framework.exceptions import ValidationError
-        serializer = GuardianWithdrawConsentSerializer(data=request.data)
-        if not serializer.is_valid():
-            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-
-        token_str = serializer.validated_data.get('token', '').strip()
-        reason = serializer.validated_data.get('reason', '')
-        ip = CustomerLoginSecurityService.get_client_ip(request)
-        ua = request.META.get('HTTP_USER_AGENT', '')
-
-        from .models import GuardianVerificationToken
-        from .guardian_service import GuardianVerificationService
-
-        token = GuardianVerificationToken.objects.filter(token=token_str).first()
-        if not token:
-            return Response({'error': 'Invalid or unrecognised verification token.'}, status=status.HTTP_400_BAD_REQUEST)
-
-        guardian = GuardianVerificationService.withdraw_guardian_consent(
-            guardian=token.guardian,
-            reason=reason,
-            ip_address=ip,
-            user_agent=ua,
-        )
-
-        return Response({
-            'success': True,
-            'message': 'Parental consent has been successfully withdrawn. Minor account checkout has been suspended.',
-            'verification_status': guardian.verification_status,
-            'withdrawn_at': guardian.withdrawn_at,
-        }, status=status.HTTP_200_OK)
-
-
-class GuardianStatusView(APIView):
-    """
-    GET /api/auth/guardian/status/
-    Returns the minor customer's current guardian verification status.
-    """
-    permission_classes = [IsAuthenticated]
-
-    def get(self, request):
-        user = request.user
-        guardian = getattr(user, 'guardian', None)
-        return Response({
-            'age': user.age,
-            'is_under_18': user.is_under_18,
-            'age_category': user.age_category,
-            'is_guardian_verified': user.is_guardian_verified(),
-            'guardian': {
-                'guardian_name': guardian.guardian_name,
-                'guardian_email': guardian.guardian_email,
-                'guardian_phone': guardian.guardian_phone,
-                'relationship': guardian.relationship,
-                'verification_status': guardian.verification_status,
-                'verified_at': guardian.verified_at,
-                'withdrawn_at': guardian.withdrawn_at,
-            } if guardian else None
-        }, status=status.HTTP_200_OK)

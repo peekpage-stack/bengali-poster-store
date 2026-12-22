@@ -273,7 +273,7 @@ class StockMovementListView(generics.ListCreateAPIView):
             )
 
             undo_action_id = str(uuid.uuid4())
-            from apps.undo.models import UndoAction
+            from apps.undo.models import UNDO_WINDOW_SECONDS, UndoAction
             UndoAction.objects.create(
                 action_id=undo_action_id,
                 action_type='STOCK_ADJUSTMENT',
@@ -281,9 +281,10 @@ class StockMovementListView(generics.ListCreateAPIView):
                 admin_id=str(request.admin_user.get('_id', '')),
                 affected_record_id=str(movement.id),
                 affected_record_type='StockMovement',
+                description=f"Stock adjusted for \"{poster.title}\" ({'+' if quantity_change > 0 else ''}{quantity_change}).",
                 previous_state={'stock': previous_stock},
                 restoration_data={'current_stock': running_balance},
-                expiry_at=timezone.now() + timezone.timedelta(seconds=5),
+                expiry_at=timezone.now() + timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
             )
 
             # Audit log
@@ -304,7 +305,7 @@ class StockMovementListView(generics.ListCreateAPIView):
         }
         response_payload['undo'] = {
             'action_id': undo_action_id,
-            'expires_in_seconds': 5,
+            'expires_in_seconds': 30,
         }
 
         return Response(response_payload, status=status.HTTP_201_CREATED)

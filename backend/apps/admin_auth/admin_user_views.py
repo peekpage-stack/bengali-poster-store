@@ -391,6 +391,8 @@ class AdminUserDetailView(generics.GenericAPIView):
                     status=status.HTTP_403_FORBIDDEN
                 )
 
+            previous_active = target.get('is_active', True)
+            previous_active_alias = target.get('active', True)
             result = admin_col.update_one(
                 {'username': pk},
                 {'$set': {
@@ -405,16 +407,46 @@ class AdminUserDetailView(generics.GenericAPIView):
                     status=status.HTTP_404_NOT_FOUND
                 )
 
+            import uuid
+            from apps.undo.models import UNDO_WINDOW_SECONDS, UndoAction
+            undo_action_id = str(uuid.uuid4())
+            msg = f'Admin user "{pk}" deactivated successfully.'
+            UndoAction.objects.create(
+                action_id=undo_action_id,
+                action_type='ADMIN_DELETE',
+                admin_username=request.admin_user['username'],
+                admin_id=str(request.admin_user.get('_id', '')),
+                affected_record_id=pk,
+                affected_record_type='AdminUser',
+                description=msg,
+                previous_state={
+                    'is_active': previous_active,
+                    'active': previous_active_alias,
+                },
+                restoration_data={'is_active': False},
+                expiry_at=timezone.now() + timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
+            )
+
             # Log the deletion
             get_admin_logs_collection().insert_one({
                 'admin': request.admin_user['username'],
+                'admin_id': str(request.admin_user.get('_id', '')),
                 'action': 'ADMIN_USER_DEACTIVATED',
                 'target_username': pk,
+                'record_type': 'AdminUser',
+                'record_id': pk,
+                'status': 'pending_undo',
                 'timestamp': timezone.now(),
             })
 
             return Response(
-                {'message': 'Admin user deactivated successfully.'},
+                {
+                    'message': msg,
+                    'undo': {
+                        'action_id': undo_action_id,
+                        'expires_in_seconds': UNDO_WINDOW_SECONDS,
+                    },
+                },
                 status=status.HTTP_200_OK
             )
 

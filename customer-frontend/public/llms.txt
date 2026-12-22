@@ -1,0 +1,31 @@
+# PeekPage
+
+> PeekPage is an independently operated Bengali poster e-commerce store in India offering curated Bengali art, culture, typography, and cinema posters in sizes such as A5, A4, and A3 with transparent INR pricing and mixed-design bulk discounts.
+
+## Official Information
+- Brand Name: PeekPage
+- Business Address: Grand Trunk Road, Rishra 712248, West Bengal, India
+- Customer Support Email: peekpagewebsite@gmail.com
+- Support Hours: 24 hours a day, 7 days a week
+- WhatsApp: https://wa.me/8697876239
+- Instagram: https://www.instagram.com/peekpage_/
+- Currency: INR (₹)
+- Shipping: Flat ₹69 across India. The expected delivery date is confirmed and communicated after order confirmation.
+
+## Key Public Pages
+- [Home](/)
+- [Shop All Bengali Posters](/shop)
+- [Collections & Categories](/collections)
+- [About Us](/about-us)
+- [Contact Us](/contact-us)
+- [FAQs](/faqs)
+
+## Policies
+- [Shipping & Delivery Policy](/shipping-policy)
+- [Return, Refund & Exchange Policy](/return-refund-policy)
+- [Privacy Policy](/privacy-policy)
+- [Terms & Conditions](/terms-and-conditions)
+
+## Technical Discovery
+- [XML Sitemap](/sitemap.xml)
+- [Robots Policy](/robots.txt)

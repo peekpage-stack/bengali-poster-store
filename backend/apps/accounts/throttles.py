@@ -81,6 +81,10 @@ class AdminLoginSustainedThrottle(AnonRateThrottle):
     scope = 'admin_login_hour'
 
 
+class AdminCaptchaIPThrottle(AnonRateThrottle):
+    scope = 'admin_captcha_ip'
+
+
 class CustomerTokenRefreshThrottle(AnonRateThrottle):
     scope = 'customer_token_refresh'
 

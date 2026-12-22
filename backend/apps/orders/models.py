@@ -5,6 +5,9 @@ Stores customer orders, fulfillment lifecycle statuses, delivery tracking,
 and individual line items linked to the poster catalog[cite: 1].
 """
 
+from decimal import Decimal
+import hashlib
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.conf import settings
 from apps.products.models import Poster
@@ -272,13 +275,57 @@ class OrderItem(models.Model):
     price = models.DecimalField(
         max_digits=10,
         decimal_places=2,
-        help_text="Unit price per item in INR at the time of purchase[cite: 1]."
+        help_text="Applied per-poster price in INR at the time of purchase[cite: 1]."
     )
     quantity = models.PositiveIntegerField(
         default=1,
         help_text="Quantity ordered[cite: 1]."
     )
     poster_title = models.CharField(max_length=255, blank=True)
+
+    # Historical dynamic pricing snapshot (never recalculated after order creation)
+    pricing_mode = models.CharField(
+        max_length=16,
+        blank=True,
+        default='STANDARD',
+        help_text="Pricing mode at checkout (STANDARD global or SPECIAL admin-controlled)."
+    )
+    regular_unit_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Regular single-poster price in INR for the selected size at checkout."
+    )
+    applied_tier_label = models.CharField(
+        max_length=100,
+        blank=True,
+        default='',
+        help_text="Human-readable label of the applied quantity tier (e.g., '4–6 posters')."
+    )
+    applied_tier_min_qty = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Minimum quantity of the applied pricing tier at checkout."
+    )
+    applied_tier_max_qty = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Maximum quantity of the applied pricing tier at checkout (blank for N+)."
+    )
+    discount_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        help_text="Total bulk pricing savings on this line item at checkout."
+    )
+    total_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Snapshot total product price (applied unit price × quantity) at checkout."
+    )
 
     class Meta:
         db_table = 'orders_orderitem'
@@ -357,3 +404,86 @@ class ReturnRequest(models.Model):
 
     def __str__(self):
         return f"Return #{self.id} for Order #{self.order_id} ({self.status})"
+
+
+def get_current_terms_policy_snapshot():
+    """
+    Computes the authoritative server-side version identifier and SHA-256 hash
+    for the currently published Terms & Conditions block.
+    Never trusts client-submitted version identifiers or timestamps.
+    """
+    from apps.site_content.models import SiteContent
+
+    block = SiteContent.objects.filter(key='terms_and_conditions', is_published=True).first()
+    if block:
+        effective_date = block.effective_date
+        raw_text = f"{block.key}|{effective_date or ''}|{block.title_en}|{block.content_en}"
+        rev_hash = hashlib.sha256(raw_text.encode('utf-8')).hexdigest()
+        date_part = effective_date.isoformat() if effective_date else 'v1'
+        policy_version = f"TC-{date_part}-{rev_hash[:8]}"
+        return {
+            'policy_version': policy_version,
+            'policy_effective_date': effective_date,
+            'policy_revision_hash': rev_hash,
+        }
+
+    fallback_hash = hashlib.sha256(b'terms_and_conditions|2026-12-22').hexdigest()
+    return {
+        'policy_version': f"TC-2026-12-22-{fallback_hash[:8]}",
+        'policy_effective_date': None,
+        'policy_revision_hash': fallback_hash,
+    }
+
+
+class OrderTermsAcceptance(models.Model):
+    """
+    Immutable, versioned record proving explicit customer acceptance of
+    PeekPage Terms & Conditions at the moment an order was placed.
+    """
+    order = models.OneToOneField(
+        Order,
+        on_delete=models.CASCADE,
+        related_name='terms_acceptance',
+        help_text="Order associated with this Terms & Conditions acceptance.",
+    )
+    customer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='terms_acceptances',
+        help_text="Authenticated customer who accepted the Terms & Conditions.",
+    )
+    accepted = models.BooleanField(default=True)
+    policy_version = models.CharField(
+        max_length=64,
+        help_text="Server-generated identifier for the Terms & Conditions revision accepted.",
+    )
+    policy_effective_date = models.DateField(
+        null=True,
+        blank=True,
+        help_text="Effective date of the Terms & Conditions at the time of acceptance.",
+    )
+    policy_revision_hash = models.CharField(
+        max_length=64,
+        blank=True,
+        default='',
+        help_text="SHA-256 fingerprint of the published Terms & Conditions content at acceptance.",
+    )
+    accepted_at = models.DateTimeField(
+        auto_now_add=True,
+        help_text="Server-generated timestamp of acceptance.",
+    )
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'orders_ordertermsacceptance'
+        verbose_name = 'Order Terms Acceptance'
+        verbose_name_plural = 'Order Terms Acceptances'
+        ordering = ['-accepted_at']
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError('Order Terms & Conditions acceptance records are immutable and cannot be modified.')
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"Order #{self.order_id} Terms Accepted ({self.policy_version})"

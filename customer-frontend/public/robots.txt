@@ -1,0 +1,24 @@
+User-agent: *
+Allow: /
+Allow: /assets/
+Allow: /posters/
+Allow: /logo.png
+Allow: /logo-square.png
+Disallow: /api/
+Disallow: /django-admin/
+Disallow: /admin/
+Disallow: /account
+Disallow: /cart
+Disallow: /checkout
+Disallow: /my-orders
+Disallow: /order-confirmation
+Disallow: /order-tracking
+Disallow: /wishlist
+Disallow: /login
+Disallow: /register
+Disallow: /forgot-password
+Disallow: /reset-password
+Disallow: /guardian-verify
+Disallow: /guardian-verification
+
+Sitemap: https://peekpage.in/sitemap.xml

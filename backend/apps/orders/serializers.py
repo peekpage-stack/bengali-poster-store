@@ -8,10 +8,25 @@ data shaping for order history[cite: 1], and nested serialization for order line
 import re
 import unicodedata
 
+from urllib.parse import urlparse
+
 from rest_framework import serializers
-from .models import Order, OrderItem, OrderStatusHistory, ReturnRequest
+from .models import Order, OrderItem, OrderStatusHistory, OrderTermsAcceptance, ReturnRequest
 from .services.fulfillment import allowed_next_statuses
 from utils.security_validation import sanitize_text
+
+
+def _safe_tracking_url(raw_url):
+    """Returns raw_url only if it is a safe http/https URL; otherwise empty string."""
+    url = str(raw_url or '').strip()
+    if not url:
+        return ''
+    if any(unicodedata.category(ch) == 'Cc' for ch in url):
+        return ''
+    parsed = urlparse(url)
+    if parsed.scheme.lower() not in ('http', 'https') or not parsed.netloc:
+        return ''
+    return url
 
 
 def get_poster_details(obj, context):
@@ -48,8 +63,15 @@ class AdminOrderItemSerializer(serializers.ModelSerializer):
             'poster_title',
             'size',
             'frame_type',
+            'pricing_mode',
+            'regular_unit_price',
             'price',
+            'applied_tier_label',
+            'applied_tier_min_qty',
+            'applied_tier_max_qty',
+            'discount_amount',
             'quantity',
+            'total_price',
             'line_subtotal',
         ]
 
@@ -57,7 +79,8 @@ class AdminOrderItemSerializer(serializers.ModelSerializer):
         return get_poster_details(obj, self.context)
 
     def get_line_subtotal(self, obj):
-        return f'{obj.price * obj.quantity:.2f}'
+        snapshot_total = obj.total_price if obj.total_price is not None else obj.price * obj.quantity
+        return f'{snapshot_total:.2f}'
 
 
 class AdminOrderStatusHistorySerializer(serializers.ModelSerializer):
@@ -154,9 +177,22 @@ class AdminOrderListSerializer(serializers.ModelSerializer):
         return sum(item.quantity for item in obj.items.all())
 
 
+class OrderTermsAcceptanceSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = OrderTermsAcceptance
+        fields = [
+            'accepted',
+            'policy_version',
+            'policy_effective_date',
+            'accepted_at',
+        ]
+        read_only_fields = fields
+
+
 class AdminOrderDetailSerializer(AdminOrderListSerializer):
     status_history = AdminOrderStatusHistorySerializer(many=True, read_only=True)
     return_requests = ReturnRequestSerializer(many=True, read_only=True)
+    terms_acceptance = OrderTermsAcceptanceSerializer(read_only=True)
     allowed_next_statuses = serializers.SerializerMethodField()
     pricing_breakdown = serializers.SerializerMethodField()
 
@@ -178,6 +214,7 @@ class AdminOrderDetailSerializer(AdminOrderListSerializer):
             'status_history',
             'allowed_next_statuses',
             'return_requests',
+            'terms_acceptance',
             'pricing_breakdown',
         ]
         read_only_fields = fields
@@ -186,9 +223,14 @@ class AdminOrderDetailSerializer(AdminOrderListSerializer):
         return allowed_next_statuses(obj.status)
 
     def get_pricing_breakdown(self, obj):
-        items_subtotal = sum(float(item.price * item.quantity) for item in obj.items.all())
+        items_subtotal = sum(
+            (item.total_price if item.total_price is not None else item.price * item.quantity)
+            for item in obj.items.all()
+        )
+        bulk_savings = sum((item.discount_amount or 0) for item in obj.items.all())
         return {
-            'subtotal': round(items_subtotal, 2),
+            'subtotal': float(round(items_subtotal, 2)),
+            'bulk_savings': float(round(bulk_savings, 2)),
             'discount_amount': float(obj.discount_amount),
             'shipping_charge': float(obj.shipping_charge),
             'tax_amount': float(obj.tax_amount),
@@ -217,8 +259,15 @@ class CustomerOrderItemSerializer(serializers.ModelSerializer):
             'poster_title',
             'size',
             'frame_type',
+            'pricing_mode',
+            'regular_unit_price',
             'price',
+            'applied_tier_label',
+            'applied_tier_min_qty',
+            'applied_tier_max_qty',
+            'discount_amount',
             'quantity',
+            'total_price',
             'line_subtotal',
         ]
 
@@ -226,21 +275,30 @@ class CustomerOrderItemSerializer(serializers.ModelSerializer):
         return get_poster_details(obj, self.context)
 
     def get_line_subtotal(self, obj):
-        return f'{obj.price * obj.quantity:.2f}'
+        snapshot_total = obj.total_price if obj.total_price is not None else obj.price * obj.quantity
+        return f'{snapshot_total:.2f}'
 
 
 class CustomerOrderSerializer(serializers.ModelSerializer):
     items = CustomerOrderItemSerializer(many=True, read_only=True)
     status_history = CustomerOrderStatusHistorySerializer(many=True, read_only=True)
+    terms_acceptance = OrderTermsAcceptanceSerializer(read_only=True)
     status_display = serializers.SerializerMethodField()
+    tracking_url = serializers.SerializerMethodField()
+    latest_status_at = serializers.SerializerMethodField()
 
     CUSTOMER_STATUS_LABELS = {
         'PENDING': 'Order Placed',
+        'CONFIRMED': 'Confirmed',
         'PROCESSING': 'Processing',
+        'PACKED': 'Packed',
         'SHIPPED': 'Shipped',
         'OUT_FOR_DELIVERY': 'Out for Delivery',
         'DELIVERED': 'Delivered',
         'CANCELLED': 'Cancelled',
+        'FAILED_DELIVERY': 'Delivery Attempt Failed',
+        'RETURNED': 'Returned',
+        'REFUNDED': 'Refunded',
     }
 
     class Meta:
@@ -260,9 +318,13 @@ class CustomerOrderSerializer(serializers.ModelSerializer):
             'status_display',
             'courier_name',
             'tracking_number',
+            'tracking_url',
+            'dispatch_date',
             'delivery_notes',
+            'latest_status_at',
             'items',
             'status_history',
+            'terms_acceptance',
             'created_at',
             'updated_at',
         ]
@@ -270,6 +332,15 @@ class CustomerOrderSerializer(serializers.ModelSerializer):
 
     def get_status_display(self, obj):
         return self.CUSTOMER_STATUS_LABELS.get(obj.status, 'Status update unavailable')
+
+    def get_tracking_url(self, obj):
+        return _safe_tracking_url(obj.tracking_url)
+
+    def get_latest_status_at(self, obj):
+        last = obj.status_history.last()
+        if last and last.changed_at:
+            return last.changed_at.isoformat()
+        return obj.updated_at.isoformat() if obj.updated_at else None
 
 
 class CreateOrderItemInputSerializer(serializers.Serializer):
@@ -283,7 +354,7 @@ class CreateOrderItemInputSerializer(serializers.Serializer):
     size = serializers.CharField(max_length=10, default='A4')
     frame_type = serializers.CharField(max_length=50, default='None')
     mat_type = serializers.CharField(max_length=20, default='none')
-    quantity = serializers.IntegerField(min_value=1, max_value=20, default=1)
+    quantity = serializers.IntegerField(min_value=1, max_value=500, default=1)
 
 
 class CreateOrderSerializer(serializers.Serializer):
@@ -298,7 +369,21 @@ class CreateOrderSerializer(serializers.Serializer):
     pincode = serializers.CharField(max_length=10, required=True)
     coupon_code = serializers.CharField(max_length=32, required=False, allow_blank=True, default='')
     expected_total = serializers.DecimalField(max_digits=10, decimal_places=2, required=True)
+    terms_accepted = serializers.BooleanField(
+        required=True,
+        error_messages={
+            'required': 'Please read and accept the Terms & Conditions before placing your order.',
+            'invalid': 'Please read and accept the Terms & Conditions before placing your order.',
+        },
+    )
     items = CreateOrderItemInputSerializer(many=True, allow_empty=False)
+
+    def validate_terms_accepted(self, value):
+        if value is not True:
+            raise serializers.ValidationError(
+                'Please read and accept the Terms & Conditions before placing your order.'
+            )
+        return True
 
     def validate_full_name(self, value):
         value = sanitize_text(value, max_length=200)
@@ -418,6 +503,17 @@ class AdminOrderDeliveryUpdateSerializer(serializers.Serializer):
         if any(unicodedata.category(character) == 'Cc' for character in value):
             raise serializers.ValidationError('Control characters are not allowed.')
         return value
+
+    def validate_tracking_url(self, value):
+        cleaned = str(value or '').strip()
+        if not cleaned:
+            return ''
+        if any(unicodedata.category(character) == 'Cc' for character in cleaned):
+            raise serializers.ValidationError('Control characters are not allowed in tracking URL.')
+        parsed = urlparse(cleaned)
+        if parsed.scheme.lower() not in ('http', 'https') or not parsed.netloc:
+            raise serializers.ValidationError('Only valid HTTP or HTTPS courier tracking URLs are allowed.')
+        return cleaned
 
     def validate_awb_number(self, value):
         value = value.strip()

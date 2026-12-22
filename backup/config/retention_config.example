@@ -1,0 +1,29 @@
+# ==============================================================================
+# PeekPage Backup Retention Policy Template
+# Copy to /etc/peekpage-backup/retention.conf (chmod 600)
+# ==============================================================================
+
+# Days of daily snapshots to keep (presets: 7, 15, 30, 60, 90, or custom)
+KEEP_DAILY=30
+
+# Weekly snapshots to keep (e.g., 12 weeks)
+KEEP_WEEKLY=12
+
+# Monthly snapshots to keep (e.g., 12 months)
+KEEP_MONTHLY=12
+
+# Absolute minimum number of verified recovery snapshots that MUST remain
+MIN_VERIFIED_SNAPSHOTS=3
+
+# Require at least one snapshot newer than this many days before pruning
+MAX_OLDEST_LATEST_DAYS=7
+
+# Never prune local PC or USB copies automatically unless explicitly enabled
+PRUNE_LOCAL_SYNC=false
+PRUNE_USB_SYNC=false
+
+# Dry-run by default; pass --execute explicitly to delete snapshots
+DEFAULT_DRY_RUN=true
+
+# Run `restic check` after pruning
+CHECK_AFTER_PRUNE=true

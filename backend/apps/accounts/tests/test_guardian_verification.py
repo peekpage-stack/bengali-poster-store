@@ -1,62 +1,74 @@
 """
-Phase 6: Parent/Guardian Verification and Under-18 Customer Workflow Tests
--------------------------------------------------------------------------
-Statutory compliance testing under India's Digital Personal Data Protection Act, 2023 (DPDP Act §9).
+Customer & Parent/Guardian Workflow Tests (No OTP Verification)
+---------------------------------------------------------------
 Tests:
-1. Adult registration succeeds without requiring guardian details.
-2. Under-18 registration without guardian details is rejected with 400 Bad Request.
-3. Under-18 registration with valid guardian details creates PENDING CustomerGuardian and verification token.
-4. Token verify-info endpoint returns public disclosure without leaking sensitive data.
-5. Invalid verification code (OTP) is rejected and increments attempt count.
-6. Exceeding 5 failed OTP attempts locks the verification token.
-7. Expired verification link is safely rejected.
-8. Single-use validation: already used token cannot be reused.
-9. Successful guardian verification with adulthood declaration activates the account.
-10. Unverified under-18 customer is blocked from checkout with 403 Forbidden.
-11. Verified under-18 customer is permitted to checkout.
-12. Consent withdrawal revokes verification, records audit log, and immediately blocks checkout.
-13. Customer Data Isolation: Customer A cannot view or manipulate Customer B's guardian records.
-14. Admin Portal RBAC: Guardian information is only accessible to admins with 'customers' permission.
+1. Adult (18+) registration succeeds without guardian details.
+2. Under-18 registration without guardian details is rejected with 400.
+3. Under-18 registration rejects invalid guardian email, phone, and relationship.
+4. Under-18 registration with valid guardian details succeeds without OTP.
+5. Manipulated frontend age/is_under_18 values cannot bypass server-side DOB validation.
+6. Removed guardian OTP/verification endpoints return 404.
+7. Under-18 customer can preview checkout and place orders without OTP verification.
+8. Customer profile returns and updates guardian details; unrelated profile updates preserve guardian.
+9. Customer isolation: customers cannot access or modify another customer's guardian details.
+10. Admin list supports Customer ID search, has_guardian filter, and sorting.
+11. CSV export includes UTF-8 BOM, complete customer/address/guardian fields, multi-address rows,
+    empty guardian handling, active filters, large batch streaming, formula injection neutralization,
+    and rejects unauthorized requests.
 """
 
-from datetime import date, timedelta
-from django.core.cache import cache
+import csv
+import io
+from datetime import timedelta
+from decimal import Decimal
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from apps.accounts.models import CustomerGuardian, GuardianVerificationToken
+from apps.accounts.models import CustomerGuardian
 from apps.accounts.views import get_tokens_for_user
-from apps.accounts.guardian_service import GuardianVerificationService
+from apps.orders.models import Order
 from apps.products.models import Poster
 
 User = get_user_model()
 
 
-class GuardianVerificationWorkflowTests(APITestCase):
+class GuardianWithoutOtpWorkflowTests(APITestCase):
     def setUp(self):
         cache.clear()
         self.register_url = '/api/auth/register/'
         self.profile_url = '/api/auth/me/'
-        self.verify_info_url = '/api/auth/guardian/verify-info/'
-        self.verify_submit_url = '/api/auth/guardian/verify/'
-        self.resend_url = '/api/auth/guardian/resend/'
-        self.withdraw_url = '/api/auth/guardian/withdraw/'
         self.checkout_url = '/api/orders/checkout/'
+        self.admin_list_url = '/api/admin-portal/customers/'
+        self.export_url = '/api/admin-portal/customers/export.csv'
+        self.admin_user = {
+            '_id': 'adm-1',
+            'username': 'superadmin',
+            'role': 'super_admin',
+            'permissions': ['customers'],
+        }
 
-        # Setup active catalog item
         self.poster = Poster.objects.create(
             title="Pather Panchali Apu",
-            base_price=300.00,
+            base_price=Decimal('300.00'),
             stock=20,
             is_active=True,
         )
 
+    def _admin_perm_patch(self):
+        def fake_has_perm(self_perm, request, view):
+            request.admin_user = self.admin_user
+            request.admin_role = {'id': 'super_admin', 'permissions': ['customers']}
+            return True
+        return patch('apps.admin_auth.permissions.IsMongoDBAdminAuthenticated.has_permission', fake_has_perm)
+
     def test_adult_registration_succeeds_without_guardian(self):
-        """Adult customer (18+) registers without requiring guardian details."""
         today = timezone.now().date()
-        adult_dob = (today - timedelta(days=20 * 365.25)).strftime('%Y-%m-%d')
+        adult_dob = (today - timedelta(days=20 * 365 + 10)).strftime('%Y-%m-%d')
 
         resp = self.client.post(self.register_url, {
             'full_name': 'Subrata Mitra',
@@ -65,36 +77,67 @@ class GuardianVerificationWorkflowTests(APITestCase):
             'password': 'SecurePass@123',
             'date_of_birth': adult_dob,
             'gender': 'MALE',
-        })
+        }, format='json')
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
         user = User.objects.get(email='subrata@example.com')
         self.assertFalse(user.is_under_18)
         self.assertEqual(user.age_category, 'ADULT')
-        self.assertTrue(user.is_guardian_verified())
-        self.assertFalse(hasattr(user, 'guardian'))
+        self.assertFalse(CustomerGuardian.objects.filter(user=user).exists())
+        self.assertIsNone(resp.data['user']['guardian'])
 
-    def test_under_18_registration_without_guardian_rejected(self):
-        """Customer under 18 registering without guardian details receives 400 Bad Request."""
+    def test_under_18_registration_requires_valid_guardian_fields(self):
         today = timezone.now().date()
-        minor_dob = (today - timedelta(days=15 * 365.25)).strftime('%Y-%m-%d')
+        minor_dob = (today - timedelta(days=15 * 365 + 10)).strftime('%Y-%m-%d')
 
+        # Missing all guardian fields
         resp = self.client.post(self.register_url, {
             'full_name': 'Apu Roy',
             'email': 'apu@example.com',
             'phone': '9876543202',
             'password': 'SecurePass@123',
             'date_of_birth': minor_dob,
-            'gender': 'MALE',
-        })
+        }, format='json')
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn('guardian_name', resp.data)
         self.assertIn('guardian_email', resp.data)
         self.assertIn('guardian_phone', resp.data)
+        self.assertIn('guardian_relationship', resp.data)
 
-    def test_under_18_registration_creates_pending_guardian_and_token(self):
-        """Minor registering with guardian creates PENDING CustomerGuardian and single-use token."""
+        # Invalid guardian email and phone
+        resp_bad = self.client.post(self.register_url, {
+            'full_name': 'Apu Roy',
+            'email': 'apu2@example.com',
+            'phone': '9876543292',
+            'password': 'SecurePass@123',
+            'date_of_birth': minor_dob,
+            'guardian_name': 'Harihar Roy',
+            'guardian_email': 'not-an-email',
+            'guardian_phone': 'abc',
+            'guardian_relationship': 'FATHER',
+        }, format='json')
+        self.assertEqual(resp_bad.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('guardian_email', resp_bad.data)
+        self.assertIn('guardian_phone', resp_bad.data)
+
+    def test_manipulated_frontend_age_cannot_bypass_guardian_requirement(self):
         today = timezone.now().date()
-        minor_dob = (today - timedelta(days=16 * 365.25)).strftime('%Y-%m-%d')
+        minor_dob = (today - timedelta(days=16 * 365 + 10)).strftime('%Y-%m-%d')
+
+        resp = self.client.post(self.register_url, {
+            'full_name': 'Sneaky Minor',
+            'email': 'sneaky@example.com',
+            'phone': '9876543299',
+            'password': 'SecurePass@123',
+            'date_of_birth': minor_dob,
+            'age': 25,
+            'is_under_18': False,
+        }, format='json')
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('guardian_name', resp.data)
+
+    def test_under_18_registration_saves_guardian_without_otp_and_allows_checkout(self):
+        today = timezone.now().date()
+        minor_dob = (today - timedelta(days=16 * 365 + 10)).strftime('%Y-%m-%d')
 
         resp = self.client.post(self.register_url, {
             'full_name': 'Durga Roy',
@@ -105,326 +148,231 @@ class GuardianVerificationWorkflowTests(APITestCase):
             'gender': 'FEMALE',
             'guardian_name': 'Sarbajaya Roy',
             'guardian_email': 'sarbajaya@example.com',
-            'guardian_phone': '9876500001',
-            'guardian_relationship': 'MOTHER',
-        })
+            'guardian_phone': '+91 98765 00001',
+            'guardian_relationship': 'OTHER',
+            'guardian_notify_order_placed': True,
+            'guardian_notify_order_status': False,
+            'guardian_notify_payment': True,
+        }, format='json')
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
         user = User.objects.get(email='durga@example.com')
         self.assertTrue(user.is_under_18)
-        self.assertEqual(user.age_category, 'UNDER_18')
-        self.assertFalse(user.is_guardian_verified())
-
         guardian = user.guardian
         self.assertEqual(guardian.guardian_name, 'Sarbajaya Roy')
-        self.assertEqual(guardian.verification_status, 'PENDING')
-        self.assertEqual(guardian.relationship, 'MOTHER')
+        self.assertEqual(guardian.guardian_email, 'sarbajaya@example.com')
+        self.assertEqual(guardian.guardian_phone, '+919876500001')
+        self.assertEqual(guardian.relationship, 'OTHER')
+        self.assertTrue(guardian.notify_order_placed)
+        self.assertFalse(guardian.notify_order_status)
+        self.assertTrue(guardian.notify_payment)
+        self.assertNotIn('verification_status', resp.data['user']['guardian'])
+        self.assertNotIn('is_guardian_verified', resp.data['user'])
 
-        # Verification token was automatically created
-        token_obj = guardian.verification_tokens.first()
-        self.assertIsNotNone(token_obj)
-        self.assertFalse(token_obj.is_used)
-        self.assertEqual(len(token_obj.otp_code), 6)
-
-    def test_verify_info_endpoint_data_minimization(self):
-        """Public verify-info endpoint returns lawful disclosures without leaking password/address."""
-        today = timezone.now().date()
-        minor_dob = today - timedelta(days=15 * 365)
-        minor = User.objects.create_user(
-            email='minor.info@example.com',
-            phone='9876543204',
-            password='SecurePass@123',
-            full_name='Minor Ward',
-            date_of_birth=minor_dob,
+        # Checkout works immediately without OTP verification
+        tokens = get_tokens_for_user(user)
+        preview_resp = self.client.post(
+            '/api/orders/checkout/preview/',
+            {'coupon_code': '', 'items': [{'poster_id': self.poster.id, 'quantity': 1}]},
+            format='json',
+            HTTP_AUTHORIZATION=f"Bearer {tokens['access']}",
         )
-        guardian = CustomerGuardian.objects.create(
+        self.assertEqual(preview_resp.status_code, status.HTTP_200_OK)
+        expected_total = preview_resp.data['total_amount']
+
+        checkout_resp = self.client.post(
+            self.checkout_url,
+            {
+                'full_name': 'Durga Roy',
+                'phone': '9876543203',
+                'address': '12 Lake Gardens',
+                'city': 'Kolkata',
+                'pincode': '700045',
+                'coupon_code': '',
+                'expected_total': expected_total,
+                'terms_accepted': True,
+                'items': [{'poster_id': self.poster.id, 'quantity': 1}],
+            },
+            format='json',
+            HTTP_AUTHORIZATION=f"Bearer {tokens['access']}",
+            HTTP_IDEMPOTENCY_KEY='test-idemp-key-under18-no-otp-01',
+        )
+        self.assertEqual(checkout_resp.status_code, status.HTTP_201_CREATED, checkout_resp.data)
+
+    def test_removed_guardian_otp_endpoints_return_404(self):
+        for url in [
+            '/api/auth/guardian/status/',
+            '/api/auth/guardian/verify-info/?token=abc',
+            '/api/auth/guardian/verify/',
+            '/api/auth/guardian/resend/',
+            '/api/auth/guardian/withdraw/',
+        ]:
+            resp = self.client.get(url) if '?' in url or url.endswith('status/') else self.client.post(url, {})
+            self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND, f"Expected 404 for {url}, got {resp.status_code}")
+
+    def test_profile_updates_and_preserves_guardian_with_isolation(self):
+        today = timezone.now().date()
+        minor = User.objects.create_user(
+            email='minor.profile@example.com',
+            phone='9876543211',
+            password='SecurePass@123',
+            full_name='Minor Profile',
+            date_of_birth=today - timedelta(days=15 * 365 + 10),
+        )
+        other = User.objects.create_user(
+            email='other.profile@example.com',
+            phone='9876543212',
+            password='SecurePass@123',
+            full_name='Other Minor',
+            date_of_birth=today - timedelta(days=15 * 365 + 10),
+        )
+        g1 = CustomerGuardian.objects.create(
             user=minor,
-            guardian_name='Guardian Parent',
-            guardian_email='guardian.parent@example.com',
-            guardian_phone='9876500002',
+            guardian_name='First Guardian',
+            guardian_email='first@example.com',
+            guardian_phone='9876500011',
             relationship='FATHER',
-            verification_status='PENDING',
         )
-        token_obj, raw_token, raw_otp = GuardianVerificationService.create_verification_token(guardian)
-
-        resp = self.client.get(f"{self.verify_info_url}?token={raw_token}")
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertTrue(resp.data['valid'])
-        self.assertEqual(resp.data['child_name'], 'Minor Ward')
-        self.assertEqual(resp.data['guardian_name'], 'Guardian Parent')
-        self.assertEqual(resp.data['relationship'], 'FATHER')
-        # Ensure password hash or private credentials are NEVER present
-        self.assertNotIn('password', resp.data)
-        self.assertNotIn('address', resp.data)
-
-    def test_invalid_otp_rejected_and_attempt_locking(self):
-        """Failed OTP entry increments attempt_count and locks after 5 failures."""
-        today = timezone.now().date()
-        minor = User.objects.create_user(
-            email='minor.otp@example.com',
-            phone='9876543205',
-            password='SecurePass@123',
-            full_name='Minor Lockout',
-            date_of_birth=today - timedelta(days=14 * 365),
-        )
-        guardian = CustomerGuardian.objects.create(
-            user=minor,
-            guardian_name='Guardian Lockout',
-            guardian_email='guardian.lock@example.com',
-            guardian_phone='9876500003',
-            relationship='LEGAL_GUARDIAN',
-            verification_status='PENDING',
-        )
-        token_obj, raw_token, correct_otp = GuardianVerificationService.create_verification_token(guardian)
-
-        # 1-4 incorrect attempts
-        for attempt in range(1, 5):
-            cache.clear()
-            resp = self.client.post(self.verify_submit_url, {
-                'token': raw_token,
-                'otp_code': '000000',
-                'adulthood_declaration': True,
-                'consent_accepted': True,
-            })
-            self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
-            self.assertIn('otp_code', resp.data)
-
-        token_obj.refresh_from_db()
-        self.assertEqual(token_obj.attempt_count, 4)
-
-        # 5th failed attempt locks token
-        cache.clear()
-        resp = self.client.post(self.verify_submit_url, {
-            'token': raw_token,
-            'otp_code': '000000',
-            'adulthood_declaration': True,
-            'consent_accepted': True,
-        })
-        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
-
-        token_obj.refresh_from_db()
-        self.assertEqual(token_obj.attempt_count, 5)
-
-        # 6th attempt with correct OTP is rejected because token is locked
-        cache.clear()
-        resp = self.client.post(self.verify_submit_url, {
-            'token': raw_token,
-            'otp_code': correct_otp,
-            'adulthood_declaration': True,
-            'consent_accepted': True,
-        })
-        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn('token', resp.data)
-
-    def test_expired_link_safely_rejected(self):
-        """Verification tokens past expires_at are rejected."""
-        today = timezone.now().date()
-        minor = User.objects.create_user(
-            email='minor.expired@example.com',
-            phone='9876543206',
-            password='SecurePass@123',
-            full_name='Minor Expired',
-            date_of_birth=today - timedelta(days=15 * 365),
-        )
-        guardian = CustomerGuardian.objects.create(
-            user=minor,
-            guardian_name='Guardian Exp',
-            guardian_email='guardian.exp@example.com',
-            guardian_phone='9876500004',
+        g2 = CustomerGuardian.objects.create(
+            user=other,
+            guardian_name='Other Guardian',
+            guardian_email='otherg@example.com',
+            guardian_phone='9876500012',
             relationship='MOTHER',
-            verification_status='PENDING',
         )
-        token_obj, raw_token, raw_otp = GuardianVerificationService.create_verification_token(guardian)
-        token_obj.expires_at = timezone.now() - timedelta(hours=1)
-        token_obj.save()
+        tokens = get_tokens_for_user(minor)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
 
-        resp = self.client.post(self.verify_submit_url, {
-            'token': raw_token,
-            'otp_code': raw_otp,
-            'adulthood_declaration': True,
-            'consent_accepted': True,
-        })
-        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn('token', resp.data)
+        # Unrelated edit preserves guardian details
+        resp_name = self.client.patch(self.profile_url, {'full_name': 'Minor Renamed'}, format='json')
+        self.assertEqual(resp_name.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_name.data['guardian']['guardian_name'], 'First Guardian')
 
-    def test_single_use_validation_prevents_replay(self):
-        """A used token cannot be submitted a second time."""
+        # Updating guardian updates only request.user's record (no duplicate row)
+        resp_upd = self.client.patch(self.profile_url, {
+            'id': other.id,
+            'guardian': {
+                'guardian_name': 'Updated Guardian',
+                'guardian_email': 'updated@example.com',
+                'guardian_phone': '9876500099',
+                'relationship': 'LEGAL_GUARDIAN',
+                'notify_order_placed': False,
+            },
+        }, format='json')
+        self.assertEqual(resp_upd.status_code, status.HTTP_200_OK)
+        g1.refresh_from_db()
+        g2.refresh_from_db()
+        self.assertEqual(g1.guardian_name, 'Updated Guardian')
+        self.assertFalse(g1.notify_order_placed)
+        self.assertEqual(g2.guardian_name, 'Other Guardian')
+        self.assertEqual(CustomerGuardian.objects.filter(user=minor).count(), 1)
+
+    def test_admin_list_filters_search_and_csv_export(self):
         today = timezone.now().date()
         minor = User.objects.create_user(
-            email='minor.single@example.com',
-            phone='9876543207',
+            email='csv.minor@example.com',
+            phone='9876543251',
             password='SecurePass@123',
-            full_name='Minor Replay',
-            date_of_birth=today - timedelta(days=15 * 365),
-        )
-        guardian = CustomerGuardian.objects.create(
-            user=minor,
-            guardian_name='Guardian Single',
-            guardian_email='guardian.single@example.com',
-            guardian_phone='9876500005',
-            relationship='FATHER',
-            verification_status='PENDING',
-        )
-        token_obj, raw_token, raw_otp = GuardianVerificationService.create_verification_token(guardian)
-
-        # First verification succeeds
-        resp = self.client.post(self.verify_submit_url, {
-            'token': raw_token,
-            'otp_code': raw_otp,
-            'adulthood_declaration': True,
-            'consent_accepted': True,
-        })
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertTrue(resp.data['success'])
-
-        guardian.refresh_from_db()
-        self.assertEqual(guardian.verification_status, 'VERIFIED')
-        self.assertIsNotNone(guardian.verified_at)
-
-        # Second verification attempt fails
-        cache.clear()
-        resp2 = self.client.post(self.verify_submit_url, {
-            'token': raw_token,
-            'otp_code': raw_otp,
-            'adulthood_declaration': True,
-            'consent_accepted': True,
-        })
-        self.assertEqual(resp2.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn('token', resp2.data)
-
-    def test_unverified_under_18_blocked_from_checkout(self):
-        """Unverified under-18 customer cannot create orders (HTTP 403)."""
-        today = timezone.now().date()
-        minor = User.objects.create_user(
-            email='minor.blocked@example.com',
-            phone='9876543208',
-            password='SecurePass@123',
-            full_name='Minor Blocked',
-            date_of_birth=today - timedelta(days=16 * 365),
+            full_name='=CMD|"/C calc"!A0',
+            date_of_birth=today - timedelta(days=15 * 365 + 10),
+            gender='FEMALE',
+            whatsapp_number='9876543251',
         )
         CustomerGuardian.objects.create(
             user=minor,
-            guardian_name='Guardian Blocked',
-            guardian_email='guardian.block@example.com',
-            guardian_phone='9876500006',
+            guardian_name='+Guardian Evil',
+            guardian_email='guardian.csv@example.com',
+            guardian_phone='9876500051',
             relationship='MOTHER',
-            verification_status='PENDING',
+            consent_ip_address='127.0.0.1',
+            consent_user_agent='TestBrowser/1.0',
+            notify_order_placed=True,
+            notify_order_status=False,
+            notify_payment=True,
         )
-        tokens = get_tokens_for_user(minor)
-        auth_header = f"Bearer {tokens['access']}"
-
-        checkout_payload = {
-            'full_name': 'Minor Recipient',
-            'phone': '9876543208',
-            'address': '12 Lake Gardens',
-            'city': 'Kolkata',
-            'pincode': '700045',
-            'coupon_code': '',
-            'expected_total': 300.00,
-            'items': [{'poster_id': self.poster.id, 'quantity': 1}],
-        }
-
-        resp = self.client.post(
-            self.checkout_url,
-            checkout_payload,
-            format='json',
-            HTTP_AUTHORIZATION=auth_header,
-            HTTP_IDEMPOTENCY_KEY='test-idemp-key-under18-blocked-01',
-        )
-        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
-        self.assertEqual(resp.data.get('code'), 'guardian_verification_required')
-
-    def test_verified_under_18_allowed_checkout(self):
-        """Verified under-18 customer can successfully checkout."""
-        today = timezone.now().date()
-        minor = User.objects.create_user(
-            email='minor.allowed@example.com',
-            phone='9876543209',
-            password='SecurePass@123',
-            full_name='Minor Allowed',
-            date_of_birth=today - timedelta(days=16 * 365),
-        )
-        guardian = CustomerGuardian.objects.create(
+        # Multiple distinct addresses for minor
+        Order.objects.create(
             user=minor,
-            guardian_name='Guardian Allowed',
-            guardian_email='guardian.allowed@example.com',
-            guardian_phone='9876500007',
-            relationship='FATHER',
-            verification_status='VERIFIED',
-            verified_at=timezone.now(),
+            full_name='Home Recipient',
+            phone='9876543251',
+            address='12 College Street, Flat 4B',
+            billing_address='12 College Street, Billing',
+            city='Kolkata',
+            pincode='700073',
+            total_amount=Decimal('300.00'),
+            status='DELIVERED',
         )
-        tokens = get_tokens_for_user(minor)
-        auth_header = f"Bearer {tokens['access']}"
-
-        checkout_payload = {
-            'full_name': 'Minor Recipient',
-            'phone': '9876543209',
-            'address': '12 Lake Gardens',
-            'city': 'Kolkata',
-            'pincode': '700045',
-            'coupon_code': '',
-            'expected_total': 300.00,
-            'items': [{'poster_id': self.poster.id, 'quantity': 1}],
-        }
-
-        resp = self.client.post(
-            self.checkout_url,
-            checkout_payload,
-            format='json',
-            HTTP_AUTHORIZATION=auth_header,
-            HTTP_IDEMPOTENCY_KEY='test-idemp-key-under18-allowed-01',
-        )
-        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
-        self.assertIn('id', resp.data)
-
-    def test_consent_withdrawal_immediately_blocks_checkout(self):
-        """When guardian revokes consent, customer is immediately blocked from checkout."""
-        today = timezone.now().date()
-        minor = User.objects.create_user(
-            email='minor.withdraw@example.com',
-            phone='9876543210',
-            password='SecurePass@123',
-            full_name='Minor Withdraw',
-            date_of_birth=today - timedelta(days=15 * 365),
-        )
-        guardian = CustomerGuardian.objects.create(
+        Order.objects.create(
             user=minor,
-            guardian_name='Guardian Revoke',
-            guardian_email='guardian.revoke@example.com',
-            guardian_phone='9876500008',
-            relationship='LEGAL_GUARDIAN',
-            verification_status='VERIFIED',
-            verified_at=timezone.now(),
+            full_name='Office Recipient',
+            phone='9876543252',
+            address='45 Park Street, Floor 2',
+            billing_address='',
+            city='Kolkata',
+            pincode='700016',
+            total_amount=Decimal('500.00'),
+            status='SHIPPED',
         )
-        token_obj, raw_token, raw_otp = GuardianVerificationService.create_verification_token(guardian)
-
-        # Guardian calls withdraw endpoint
-        resp = self.client.post(self.withdraw_url, {
-            'token': raw_token,
-            'reason': 'Customer requested self-exclusion',
-        })
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        guardian.refresh_from_db()
-        self.assertEqual(guardian.verification_status, 'WITHDRAWN')
-        self.assertIsNotNone(guardian.withdrawn_at)
-
-        # Minor attempts checkout: blocked with 403 Forbidden
-        tokens = get_tokens_for_user(minor)
-        checkout_payload = {
-            'full_name': 'Minor Recipient',
-            'phone': '9876543210',
-            'address': '12 Lake Gardens',
-            'city': 'Kolkata',
-            'pincode': '700045',
-            'coupon_code': '',
-            'expected_total': 300.00,
-            'items': [{'poster_id': self.poster.id, 'quantity': 1}],
-        }
-        resp_checkout = self.client.post(
-            self.checkout_url,
-            checkout_payload,
-            format='json',
-            HTTP_AUTHORIZATION=f"Bearer {tokens['access']}",
-            HTTP_IDEMPOTENCY_KEY='test-idemp-key-under18-withdrawn-01',
+        adult = User.objects.create_user(
+            email='csv.adult@example.com',
+            phone='9876543253',
+            password='SecurePass@123',
+            full_name='Adult Without Guardian',
+            date_of_birth=today - timedelta(days=25 * 365 + 10),
         )
-        self.assertEqual(resp_checkout.status_code, status.HTTP_403_FORBIDDEN)
-        self.assertEqual(resp_checkout.data.get('code'), 'guardian_verification_required')
+
+        # Unauthorized access blocked
+        unauth = self.client.get(self.export_url)
+        self.assertIn(unauth.status_code, (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN))
+
+        with self._admin_perm_patch():
+            # Search by Customer ID
+            by_id = self.client.get(f"{self.admin_list_url}?search={minor.id}")
+            self.assertEqual(by_id.status_code, status.HTTP_200_OK)
+            self.assertEqual(by_id.data['count'], 1)
+            self.assertEqual(by_id.data['results'][0]['id'], minor.id)
+
+            # Filter has_guardian=yes / no
+            with_g = self.client.get(f"{self.admin_list_url}?has_guardian=yes")
+            self.assertEqual(with_g.data['count'], 1)
+            without_g = self.client.get(f"{self.admin_list_url}?has_guardian=no")
+            self.assertEqual(without_g.data['count'], 1)
+            self.assertEqual(without_g.data['results'][0]['id'], adult.id)
+
+            # Full CSV export preserves BOTH addresses as separate rows
+            csv_resp = self.client.get(self.export_url)
+            self.assertEqual(csv_resp.status_code, status.HTTP_200_OK)
+            self.assertIn('peekpage_customers_', csv_resp['Content-Disposition'])
+            raw = b''.join(csv_resp.streaming_content).decode('utf-8')
+            self.assertTrue(raw.startswith('\ufeff'))  # UTF-8 BOM for Excel
+
+            rows = list(csv.DictReader(io.StringIO(raw.lstrip('\ufeff'))))
+            minor_rows = [r for r in rows if int(r['Customer ID']) == minor.id]
+            adult_rows = [r for r in rows if int(r['Customer ID']) == adult.id]
+            self.assertEqual(len(minor_rows), 2)
+            self.assertEqual(len(adult_rows), 1)
+
+            # Both distinct addresses retained
+            exported_addrs = {r['Shipping Address'] for r in minor_rows}
+            self.assertIn('12 College Street, Flat 4B', exported_addrs)
+            self.assertIn('45 Park Street, Floor 2', exported_addrs)
+
+            # Formula injection neutralized
+            self.assertTrue(minor_rows[0]['Full Name'].startswith("'="))
+            self.assertTrue(minor_rows[0]['Guardian Name'].startswith("'+"))
+
+            # Guardian fields present; removed OTP fields absent
+            self.assertEqual(minor_rows[0]['Guardian Email'], 'guardian.csv@example.com')
+            self.assertEqual(minor_rows[0]['Guardian Relationship'], 'Mother')
+            self.assertEqual(minor_rows[0]['Consent User Agent'], 'TestBrowser/1.0')
+            self.assertEqual(minor_rows[0]['Guardian Order Status Notification'], 'No')
+            self.assertNotIn('Verification Status', rows[0].keys())
+            self.assertNotIn('Verified At', rows[0].keys())
+            self.assertEqual(adult_rows[0]['Guardian Status'], 'NOT_APPLICABLE')
+            self.assertEqual(adult_rows[0]['Guardian Email'], '')
+
+            # Filtered export returns only matching customer
+            filt_resp = self.client.get(f"{self.export_url}?has_guardian=no")
+            filt_raw = b''.join(filt_resp.streaming_content).decode('utf-8').lstrip('\ufeff')
+            filt_rows = list(csv.DictReader(io.StringIO(filt_raw)))
+            self.assertEqual(len(filt_rows), 1)
+            self.assertEqual(int(filt_rows[0]['Customer ID']), adult.id)

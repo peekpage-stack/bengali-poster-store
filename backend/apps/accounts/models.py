@@ -185,18 +185,6 @@ class User(AbstractBaseUser, PermissionsMixin):
         """
         return 'UNDER_18' if self.is_under_18 else 'ADULT'
 
-    def is_guardian_verified(self):
-        """
-        Returns True if customer is an adult, or if under-18 customer's lawful
-        guardian has completed verifiable parental consent under DPDP Act 2023.
-        """
-        if not self.is_under_18:
-            return True
-        try:
-            return self.guardian.verification_status == 'VERIFIED'
-        except Exception:
-            return False
-
     def get_active_ban(self):
         """
         Returns the currently active CustomerBanHistory record if banned, or None.
@@ -352,29 +340,22 @@ class CustomerCommunicationConsent(models.Model):
 
 class CustomerGuardian(models.Model):
     """
-    Lawful parent/guardian record for under-18 customers.
-    Enforces compliance with Section 9 of the Digital Personal Data
-    Protection Act, 2023 (DPDP Act) of India: processing personal data
-    of children requires verifiable parental consent.
+    Parent / legal guardian record for under-18 customers.
+    Matches the existing `accounts_customerguardian` PostgreSQL table.
+    No OTP or token-based verification columns are used.
     """
     RELATIONSHIP_CHOICES = [
         ('FATHER', 'Father'),
         ('MOTHER', 'Mother'),
         ('LEGAL_GUARDIAN', 'Legal Guardian'),
-    ]
-
-    STATUS_CHOICES = [
-        ('PENDING', 'Pending Verification'),
-        ('VERIFIED', 'Verified'),
-        ('WITHDRAWN', 'Consent Withdrawn'),
-        ('REJECTED', 'Rejected'),
+        ('OTHER', 'Other'),
     ]
 
     user = models.OneToOneField(
         'accounts.User',
         on_delete=models.CASCADE,
         related_name='guardian',
-        help_text="Customer under 18 associated with this lawful guardian."
+        help_text="Customer under 18 associated with this parent or legal guardian."
     )
     guardian_name = models.CharField(
         max_length=150,
@@ -391,34 +372,17 @@ class CustomerGuardian(models.Model):
         max_length=30,
         choices=RELATIONSHIP_CHOICES,
         default='LEGAL_GUARDIAN',
-        help_text="Lawful relationship of the guardian to the minor."
-    )
-    verification_status = models.CharField(
-        max_length=20,
-        choices=STATUS_CHOICES,
-        default='PENDING',
-        db_index=True,
-        help_text="Parental consent verification status under DPDP Act 2023."
-    )
-    verification_method = models.CharField(
-        max_length=50,
-        default='VERIFIABLE_PARENTAL_CONSENT',
-        help_text="Statutory method used (e.g. SECURE_LINK_OTP_DECLARATION)."
-    )
-    verified_at = models.DateTimeField(
-        null=True,
-        blank=True,
-        help_text="Timestamp when guardian verification was formally completed."
+        help_text="Relationship of the guardian to the customer."
     )
     consent_version = models.CharField(
         max_length=30,
         default='DPDP-2023-V1',
-        help_text="Version identifier of statutory consent notice accepted."
+        help_text="Version identifier of the consent notice accepted."
     )
     consent_ip_address = models.GenericIPAddressField(
         null=True,
         blank=True,
-        help_text="IP address from which guardian verification was submitted."
+        help_text="IP address from which guardian consent was submitted."
     )
     consent_user_agent = models.CharField(
         max_length=500,
@@ -437,7 +401,7 @@ class CustomerGuardian(models.Model):
         help_text="Reason for consent withdrawal if stated."
     )
 
-    # Statutory safety & transactional notification preferences for minor's transactions
+    # Transactional notification preferences for minor's transactions
     notify_order_placed = models.BooleanField(
         default=True,
         help_text="Send immediate order confirmation notification to guardian."
@@ -459,57 +423,11 @@ class CustomerGuardian(models.Model):
         verbose_name = 'Customer Guardian'
         verbose_name_plural = 'Customer Guardians'
         indexes = [
-            models.Index(fields=['verification_status']),
             models.Index(fields=['guardian_email']),
             models.Index(fields=['guardian_phone']),
         ]
 
     def __str__(self):
         return f"{self.guardian_name} ({self.relationship}) -> User #{self.user_id}"
-
-
-class GuardianVerificationToken(models.Model):
-    """
-    Cryptographically secure, single-use token and time-limited OTP
-    for verifiable parental consent workflows.
-    """
-    guardian = models.ForeignKey(
-        CustomerGuardian,
-        on_delete=models.CASCADE,
-        related_name='verification_tokens'
-    )
-    token = models.CharField(max_length=64, unique=True, db_index=True)
-    otp_code = models.CharField(max_length=6)
-    created_at = models.DateTimeField(auto_now_add=True)
-    expires_at = models.DateTimeField(
-        help_text="Verification link expiration (default: 24 hours)."
-    )
-    otp_expires_at = models.DateTimeField(
-        help_text="OTP code expiration (default: 15 minutes)."
-    )
-    attempt_count = models.PositiveIntegerField(
-        default=0,
-        help_text="Failed verification/OTP attempts (locks after 5)."
-    )
-    is_used = models.BooleanField(default=False)
-    used_at = models.DateTimeField(null=True, blank=True)
-    ip_address = models.GenericIPAddressField(null=True, blank=True)
-
-    class Meta:
-        db_table = 'accounts_guardianverificationtoken'
-        indexes = [
-            models.Index(fields=['token']),
-            models.Index(fields=['expires_at']),
-        ]
-
-    def is_valid(self):
-        from django.utils import timezone
-        now = timezone.now()
-        return not self.is_used and self.expires_at > now and self.attempt_count < 5
-
-    def is_otp_valid(self):
-        from django.utils import timezone
-        now = timezone.now()
-        return self.is_valid() and self.otp_expires_at > now
 
 

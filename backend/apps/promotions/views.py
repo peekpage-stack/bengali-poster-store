@@ -175,7 +175,8 @@ class CouponDetailView(generics.RetrieveUpdateDestroyAPIView):
                 ],
             },
             restoration_data={'is_active': instance.is_active},
-            expiry_at=timezone.now() + timezone.timedelta(seconds=5),
+            description=f"Coupon '{instance.code}' deleted successfully.",
+            expiry_at=timezone.now() + timezone.timedelta(seconds=30),
         )
 
         try:
@@ -194,7 +195,7 @@ class CouponDetailView(generics.RetrieveUpdateDestroyAPIView):
         return Response({
             'message': f"Coupon '{instance.code}' deleted.",
             'undo_action_id': action_id,
-            'expires_in_seconds': 5,
+            'expires_in_seconds': 30,
         }, status=status.HTTP_200_OK)
 
 
@@ -232,7 +233,8 @@ class CouponToggleActiveView(APIView):
             affected_record_type='Coupon',
             previous_state={'is_active': previous_is_active},
             restoration_data={'expected_is_active': coupon.is_active},
-            expiry_at=timezone.now() + timezone.timedelta(seconds=5),
+            description=f"Coupon '{coupon.code}' {'activated' if coupon.is_active else 'deactivated'}.",
+            expiry_at=timezone.now() + timezone.timedelta(seconds=30),
         )
 
         try:
@@ -252,7 +254,7 @@ class CouponToggleActiveView(APIView):
         response_data.update({
             'message': f"Coupon '{coupon.code}' {'activated' if coupon.is_active else 'deactivated'}.",
             'undo_action_id': action_id,
-            'expires_in_seconds': 5,
+            'expires_in_seconds': 30,
         })
         return Response(response_data, status=status.HTTP_200_OK)
 

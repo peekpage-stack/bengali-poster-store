@@ -60,4 +60,14 @@ export const contentApi = {
     const response = await api.delete(`/admin-portal/site-content/social-links/${id}/`);
     return response.data;
   },
+
+  // Contact Us Enquiries
+  async getInquiries(params = {}) {
+    const response = await api.get('/admin-portal/site-content/inquiries/', { params });
+    return unwrapList(response.data);
+  },
+  async updateInquiryStatus(id, status) {
+    const response = await api.patch(`/admin-portal/site-content/inquiries/${id}/`, { status });
+    return response.data;
+  },
 };

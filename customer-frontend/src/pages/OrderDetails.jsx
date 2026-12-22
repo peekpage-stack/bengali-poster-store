@@ -3,6 +3,8 @@ import { Link, useParams } from 'react-router-dom';
 import { AlertCircle, ArrowLeft, RefreshCw, ShoppingBag } from 'lucide-react';
 import CustomerRoute from '../components/CustomerRoute';
 import OrderStatusTimeline from '../components/OrderStatusTimeline';
+import DeliveryBoyAnimation from '../components/DeliveryBoyAnimation';
+import CourierTrackingCard from '../components/CourierTrackingCard';
 import { useAuth } from '../context/AuthContext';
 import { ordersApi } from '../services/api';
 import { formatOrderAmount, formatOrderDate, getOrderStatusInfo } from '../utils/orderStatus';
@@ -75,6 +77,22 @@ function OrderDetailsContent() {
       active = false;
     };
   }, [customerId, orderId, reloadVersion, validOrderId]);
+
+  // Near-real-time status sync (20s polling while tab visible + refresh on tab focus)
+  useEffect(() => {
+    if (!validOrderId) return undefined;
+    const refreshIfVisible = () => {
+      if (document.visibilityState === 'visible') {
+        setReloadVersion((version) => version + 1);
+      }
+    };
+    const timer = setInterval(refreshIfVisible, 20000);
+    document.addEventListener('visibilitychange', refreshIfVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshIfVisible);
+    };
+  }, [validOrderId]);
 
   const currentRequest = request.customerId === customerId && request.orderId === orderId;
   const order = currentRequest ? request.order : null;
@@ -154,8 +172,13 @@ function OrderDetailsContent() {
             </p>
           )}
 
+          <div className="mt-6">
+            <DeliveryBoyAnimation status={order.status} updatedAt={order.latest_status_at || order.updated_at} />
+          </div>
+
           <div className="mt-6 grid gap-5 lg:grid-cols-3">
             <div className="space-y-5 lg:col-span-2">
+              <CourierTrackingCard order={order} />
               <section className="rounded-2xl border border-surface-container bg-surface-container-lowest p-4 sm:p-6">
                 <h2 className="font-headline text-xl text-on-surface">Purchased posters</h2>
                 <div className="mt-3 divide-y divide-surface-container">
@@ -190,10 +213,38 @@ function OrderDetailsContent() {
                           <p className="mt-2 text-xs text-on-surface-variant">
                             {item.size} · {item.frame_type} · Quantity {item.quantity}
                           </p>
-                          <div className="mt-2 flex flex-wrap justify-between gap-2 text-xs">
-                            <span className="text-on-surface-variant">{formatOrderAmount(item.price)} each</span>
-                            <span className="font-semibold text-on-surface">{formatOrderAmount(lineTotal)}</span>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            {item.pricing_mode === 'SPECIAL' ? (
+                              <span className="rounded bg-amber-100 text-amber-900 px-1.5 py-0.2 text-[10px] font-semibold">
+                                Special Price
+                              </span>
+                            ) : (
+                              <span className="rounded bg-primary/10 text-primary px-1.5 py-0.2 text-[10px] font-semibold">
+                                Standard Global
+                              </span>
+                            )}
+                            {item.applied_tier_label && (
+                              <span className="text-[11px] font-medium text-primary">
+                                Tier applied: {item.applied_tier_label}
+                              </span>
+                            )}
                           </div>
+                          <div className="mt-2 flex flex-wrap justify-between gap-2 text-xs">
+                            <span className="text-on-surface-variant">
+                              {item.regular_unit_price && Number(item.regular_unit_price) > Number(item.price) && (
+                                <span className="mr-1.5 line-through">{formatOrderAmount(item.regular_unit_price)}</span>
+                              )}
+                              {formatOrderAmount(item.price)} each
+                            </span>
+                            <span className="font-semibold text-on-surface">
+                              {formatOrderAmount(item.total_price ?? lineTotal)}
+                            </span>
+                          </div>
+                          {Number(item.discount_amount) > 0 && (
+                            <p className="mt-1 text-[11px] font-semibold text-emerald-700">
+                              Bulk savings: {formatOrderAmount(item.discount_amount)}
+                            </p>
+                          )}
                         </div>
                       </article>
                     );

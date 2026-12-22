@@ -144,18 +144,58 @@ class NotificationDetailView(generics.RetrieveDestroyAPIView):
             )
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
-    def perform_destroy(self, instance):
+    def destroy(self, request, *args, **kwargs):
+        import uuid
+        from apps.undo.models import UNDO_WINDOW_SECONDS, UndoAction
+
+        instance = self.get_object()
+        undo_action_id = str(uuid.uuid4())
+        msg = 'Notification deleted successfully.'
+        UndoAction.objects.create(
+            action_id=undo_action_id,
+            action_type='NOTIFICATION_DELETE',
+            admin_username=request.admin_user['username'],
+            admin_id=str(request.admin_user.get('_id', '')),
+            affected_record_id=str(instance.id),
+            affected_record_type='Notification',
+            description=msg,
+            previous_state={
+                'notification_type': instance.notification_type,
+                'title': instance.title,
+                'message': instance.message,
+                'is_read': instance.is_read,
+                'actor': instance.actor,
+                'related_order_id': instance.related_order_id,
+                'related_product_id': instance.related_product_id,
+                'related_customer_id': instance.related_customer_id,
+                'metadata': instance.metadata or {},
+                'created_at': instance.created_at.isoformat() if instance.created_at else None,
+            },
+            restoration_data={'deleted': True},
+            expiry_at=timezone.now() + timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
+        )
         try:
             from apps.admin_auth.mongo import get_admin_logs_collection
             get_admin_logs_collection().insert_one({
-                'admin': self.request.admin_user['username'],
+                'admin': request.admin_user['username'],
+                'admin_id': str(request.admin_user.get('_id', '')),
                 'action': 'NOTIFICATION_DELETED',
                 'notification_id': instance.id,
+                'record_type': 'Notification',
+                'record_id': str(instance.id),
+                'status': 'pending_undo',
                 'timestamp': timezone.now(),
             })
         except Exception:
             pass
         instance.delete()
+        return Response({
+            'message': msg,
+            'undo': {
+                'action_id': undo_action_id,
+                'expires_in_seconds': UNDO_WINDOW_SECONDS,
+            },
+        }, status=status.HTTP_200_OK)
 
 
 @method_decorator(never_cache, name='dispatch')

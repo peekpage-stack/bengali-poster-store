@@ -8,6 +8,7 @@ from django.urls import path
 from .views import (
     AdminAuditLogsView,
     AdminAuditLogsExportCsvView,
+    AdminCaptchaChallengeView,
     AdminCsrfTokenView,
     AdminLoginView,
     AdminLogoutView,
@@ -24,6 +25,7 @@ from .management_views import (
 
 urlpatterns = [
     path('csrf/', AdminCsrfTokenView.as_view(), name='admin_csrf_token'),
+    path('captcha/', AdminCaptchaChallengeView.as_view(), name='admin_captcha'),
     path('login/', AdminLoginView.as_view(), name='admin_login'),
 
     # Verify session token: called by React admin panel on initial render

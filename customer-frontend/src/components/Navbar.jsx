@@ -11,14 +11,18 @@ import {
   Menu,
   X,
   ShieldCheck,
-  ArrowRight
+  ArrowRight,
+  ChevronDown,
+  Check,
+  LayoutGrid,
 } from 'lucide-react';
 import { productsApi } from '../services/api';
+import { formatINRPrice } from '../utils/posterPricing';
 
 export default function Navbar() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { openCart, itemsCount } = useCart();
+  const { openCart, itemsCount, priceRevision } = useCart();
   const { user, isAuthenticated } = useAuth();
   const { count: wishlistCount } = useWishlist();
 
@@ -26,21 +30,71 @@ export default function Navbar() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [catalogItems, setCatalogItems] = useState([]);
+  const [navCategories, setNavCategories] = useState([]);
+  const [catMenuOpen, setCatMenuOpen] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  const loadNavCategories = () => {
+    productsApi.getCategories()
+      .then((list) => setNavCategories(list))
+      .catch(() => setNavCategories([]));
+  };
 
   useEffect(() => {
     productsApi
       .getAll()
       .then((data) => setCatalogItems(data.results || []))
       .catch(() => setCatalogItems([]));
+    loadNavCategories();
+  }, [priceRevision]);
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 18);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
   }, []);
+
+  useEffect(() => {
+    if (!mobileMenuOpen && !searchOpen && !catMenuOpen) return undefined;
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+        setSearchOpen(false);
+        setCatMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileMenuOpen, searchOpen, catMenuOpen]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen && !searchOpen) return undefined;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [mobileMenuOpen, searchOpen]);
+
+  const handleCopyPromo = async () => {
+    try {
+      await navigator.clipboard.writeText('BENGAL10');
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 2000);
+    } catch {
+      navigate('/shop');
+    }
+  };
 
   const navLinks = [
     { name: 'Home', path: '/' },
-    { name: 'Shop Catalog', path: '/shop' },
+    { name: 'Shop', path: '/shop' },
     { name: 'Collections', path: '/collections' },
-    { name: 'Our Story', path: '/about' },
-    { name: 'Archival FAQs', path: '/faqs' },
-    { name: 'Concierge', path: '/contact' },
+    { name: 'About', path: '/about-us' },
+    { name: 'FAQs', path: '/faqs' },
+    { name: 'Contact', path: '/contact-us' },
   ];
 
   const handleSearchSubmit = (e) => {
@@ -54,6 +108,7 @@ export default function Navbar() {
 
   const handleQuickSelect = (productId) => {
     setSearchOpen(false);
+    setSearchQuery('');
     navigate(`/product/${productId}`);
   };
 
@@ -66,43 +121,69 @@ export default function Navbar() {
       ).slice(0, 4)
     : [];
 
+  const firstName = (user?.fullName || user?.full_name || '').trim().split(/\s+/)[0];
+
   return (
     <>
-      <header className="fixed top-0 left-0 right-0 z-50 shadow-nav w-full max-w-full">
+      <header
+        className={`fixed left-0 right-0 top-0 z-50 w-full max-w-full transition-shadow duration-300 ${
+          scrolled ? 'shadow-nav-scrolled' : 'shadow-nav'
+        }`}
+      >
         {/* Top Announcement Bar */}
-        <div className="bg-primary text-on-primary py-1.5 sm:py-2 px-3 sm:px-4 text-center select-none text-[10px] sm:text-[11px] font-label font-medium tracking-wider sm:tracking-widest uppercase overflow-hidden">
-          <div className="max-w-7xl mx-auto flex items-center justify-center gap-2 sm:gap-3 truncate">
-            <span className="hidden md:inline">PAN-INDIA FREE EXPRESS DELIVERY OVER ₹999</span>
+        <div className="bg-primary px-3 py-1.5 text-center font-label text-[10px] font-medium uppercase tracking-wider text-on-primary sm:px-4 sm:py-2 sm:text-[11px] sm:tracking-widest overflow-hidden">
+          <div className="mx-auto flex max-w-7xl items-center justify-center gap-2 sm:gap-3 truncate">
+            <span className="hidden md:inline">Flat ₹69 Shipping Across India</span>
             <span className="hidden md:inline opacity-60">•</span>
-            <span>MUSEUM-GRADE 300 GSM COTTON RAG</span>
+            <span>Curated Bengali Posters</span>
             <span className="opacity-60">•</span>
-            <span className="font-bold underline tracking-wider cursor-pointer hover:opacity-90">
-              USE CODE: BENGAL10
-            </span>
+            <button
+              type="button"
+              onClick={handleCopyPromo}
+              aria-label="Copy promo code BENGAL10"
+              className="inline-flex items-center gap-1 rounded font-bold underline tracking-wider transition-opacity hover:opacity-85 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+            >
+              {copiedCode ? (
+                <>
+                  <Check className="h-3 w-3" />
+                  <span>COPIED BENGAL10</span>
+                </>
+              ) : (
+                <span>USE CODE: BENGAL10</span>
+              )}
+            </button>
           </div>
         </div>
 
-        {/* Main Header */}
-        <div className="glass-nav border-b border-surface-container px-3 sm:px-8 lg:px-12 h-16 sm:h-20 transition-all duration-300">
-          <div className="max-w-7xl mx-auto h-full flex items-center justify-between gap-2 sm:gap-6">
-            
+        {/* Main Frosted Glass Header */}
+        <div
+          className={`h-16 border-b px-3 transition-all duration-300 sm:h-20 sm:px-8 lg:px-12 ${
+            scrolled
+              ? 'glass-nav-scrolled border-outline-variant/60'
+              : 'glass-nav border-surface-container'
+          }`}
+        >
+          <div className="mx-auto flex h-full max-w-7xl items-center justify-between gap-2 sm:gap-6">
             {/* Left: Mobile Hamburger & Brand */}
             <div className="flex items-center gap-2 sm:gap-4">
               <button
+                type="button"
                 onClick={() => setMobileMenuOpen(true)}
-                className="lg:hidden p-1.5 -ml-1 text-on-surface hover:text-primary transition-colors focus:outline-none"
+                className="-ml-1 rounded-lg p-1.5 text-on-surface transition-colors hover:bg-surface-container hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary lg:hidden"
                 aria-label="Open Navigation Menu"
               >
-                <Menu className="w-5 h-5 sm:w-6 sm:h-6" />
+                <Menu className="h-5 w-5 sm:h-6 sm:w-6" />
               </button>
 
-              <Link to="/" className="flex items-center gap-2 group py-1">
+              <Link
+                to="/"
+                className="group flex items-center gap-2 rounded-lg py-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              >
                 <img
                   src="/logo.png"
-                  alt="Peel page Customised Gift Store"
-                  className="h-8 sm:h-10 w-auto object-contain transition-transform group-hover:scale-105"
+                  alt="PeekPage"
+                  className="h-8 w-auto object-contain transition-transform duration-300 group-hover:scale-105 sm:h-10"
                   onError={(e) => {
-                    // Fallback to logo-badge if needed
                     e.currentTarget.src = '/logo-badge.png';
                   }}
                 />
@@ -110,48 +191,151 @@ export default function Navbar() {
             </div>
 
             {/* Desktop Navigation Links */}
-            <nav className="hidden lg:flex items-center gap-6 xl:gap-8 text-[13px] font-label tracking-wide">
+            <nav
+              aria-label="Main navigation"
+              className="hidden items-center gap-6 font-label text-[13px] tracking-wide lg:flex xl:gap-8"
+            >
               {navLinks.map((link) => {
-                const isActive = location.pathname === link.path;
+                const isActive =
+                  link.path === '/'
+                    ? location.pathname === '/'
+                    : location.pathname.startsWith(link.path);
+
+                if (link.path === '/collections' && navCategories.length > 0) {
+                  return (
+                    <div
+                      key={link.path}
+                      className="relative"
+                      onMouseEnter={() => {
+                        setCatMenuOpen(true);
+                        loadNavCategories();
+                      }}
+                      onMouseLeave={() => setCatMenuOpen(false)}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !catMenuOpen;
+                          setCatMenuOpen(next);
+                          if (next) loadNavCategories();
+                        }}
+                        className={`relative inline-flex items-center gap-1 rounded py-1 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                          isActive
+                            ? 'font-semibold text-primary'
+                            : 'text-on-surface-variant hover:text-on-surface'
+                        }`}
+                        aria-expanded={catMenuOpen}
+                        aria-haspopup="menu"
+                      >
+                        <span>Collections</span>
+                        <ChevronDown
+                          className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                            catMenuOpen ? 'rotate-180' : ''
+                          }`}
+                        />
+                        {isActive && (
+                          <span className="absolute bottom-0 left-0 right-0 h-[2px] rounded-full bg-primary" />
+                        )}
+                      </button>
+
+                      {catMenuOpen && (
+                        <div className="absolute left-0 top-full z-50 w-72 pt-2.5">
+                          <div
+                            role="menu"
+                            className="rounded-2xl border border-outline-variant/60 bg-surface/98 p-2.5 shadow-2xl backdrop-blur-xl animate-toast-in"
+                          >
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <Link
+                                to="/shop"
+                                role="menuitem"
+                                onClick={() => setCatMenuOpen(false)}
+                                className="flex items-center justify-between rounded-xl bg-primary/8 px-3 py-2 text-[11px] font-semibold text-primary transition-colors hover:bg-primary/15"
+                              >
+                                <span>All Posters</span>
+                                <ArrowRight className="h-3 w-3" />
+                              </Link>
+                              <Link
+                                to="/collections"
+                                role="menuitem"
+                                onClick={() => setCatMenuOpen(false)}
+                                className="flex items-center justify-between rounded-xl bg-surface-container-low px-3 py-2 text-[11px] font-semibold text-on-surface transition-colors hover:bg-surface-container"
+                              >
+                                <span>Archives</span>
+                                <LayoutGrid className="h-3 w-3 text-primary" />
+                              </Link>
+                            </div>
+                            <div className="my-2 border-t border-surface-container" />
+                            <p className="px-2.5 pb-1 font-label text-[10px] font-bold uppercase tracking-widest text-on-surface-variant">
+                              Browse by Category
+                            </p>
+                            <div className="max-h-64 space-y-0.5 overflow-y-auto">
+                              {navCategories.map((cat) => (
+                                <Link
+                                  key={cat.id}
+                                  role="menuitem"
+                                  to={`/shop?category=${encodeURIComponent(cat.slug)}`}
+                                  onClick={() => setCatMenuOpen(false)}
+                                  className="flex items-center justify-between rounded-xl px-3 py-2 text-xs text-on-surface transition-colors hover:bg-surface-container"
+                                >
+                                  <span className="truncate font-medium">{cat.name_en}</span>
+                                  <span className="ml-2 shrink-0 rounded-full bg-surface-container-low px-2 py-0.5 text-[10px] font-semibold text-on-surface-variant">
+                                    {cat.product_count ?? 0}
+                                  </span>
+                                </Link>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
                 return (
                   <Link
                     key={link.path}
                     to={link.path}
-                    className={`transition-colors relative py-1 ${
+                    className={`group relative rounded py-1 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                       isActive
-                        ? 'text-primary font-semibold'
+                        ? 'font-semibold text-primary'
                         : 'text-on-surface-variant hover:text-on-surface'
                     }`}
                   >
                     {link.name}
-                    {isActive && (
-                      <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-primary rounded-full" />
-                    )}
+                    <span
+                      className={`absolute bottom-0 left-0 right-0 h-[2px] origin-left rounded-full bg-primary transition-transform duration-300 ${
+                        isActive ? 'scale-x-100' : 'scale-x-0 group-hover:scale-x-100'
+                      }`}
+                    />
                   </Link>
                 );
               })}
             </nav>
 
             {/* Right Action Icons */}
-            <div className="flex items-center gap-1.5 sm:gap-3">
+            <div className="flex items-center gap-1 sm:gap-2.5">
               {/* Search Icon */}
               <button
+                type="button"
                 onClick={() => setSearchOpen(true)}
-                className="w-8 h-8 sm:w-10 sm:h-10 flex items-center justify-center rounded-full hover:bg-surface-container transition-colors text-on-surface-variant hover:text-on-surface"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:h-10 sm:w-10"
                 aria-label="Search Catalog"
               >
-                <Search className="w-4 h-4 sm:w-5 sm:h-5" />
+                <Search className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
               </button>
 
               {/* Wishlist Icon */}
               <Link
                 to="/wishlist"
-                className="relative w-8 h-8 sm:w-10 sm:h-10 flex items-center justify-center rounded-full hover:bg-surface-container transition-colors text-on-surface-variant hover:text-on-surface"
-                aria-label="Wishlist"
+                className="relative flex h-9 w-9 items-center justify-center rounded-full text-on-surface-variant transition-colors hover:bg-surface-container hover:text-tertiary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:h-10 sm:w-10"
+                aria-label={`Wishlist (${wishlistCount} saved)`}
               >
-                <Heart className="w-4 h-4 sm:w-5 sm:h-5" />
+                <Heart className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
                 {wishlistCount > 0 && (
-                  <span className="absolute top-0.5 right-0.5 sm:top-1 sm:right-1 w-4 h-4 rounded-full bg-tertiary text-white text-[9px] sm:text-[10px] font-bold flex items-center justify-center leading-none">
+                  <span
+                    key={`wl-${wishlistCount}`}
+                    className="absolute right-0.5 top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-tertiary px-1 text-[9px] font-bold leading-none text-white shadow-sm animate-price-pop sm:right-1 sm:top-1 sm:text-[10px]"
+                  >
                     {wishlistCount}
                   </span>
                 )}
@@ -159,25 +343,30 @@ export default function Navbar() {
 
               {/* Account Link */}
               <Link
-                to={isAuthenticated ? "/account" : "/login"}
-                className="hidden sm:flex items-center gap-2 p-1.5 px-3 rounded-full hover:bg-surface-container transition-colors text-on-surface-variant hover:text-on-surface text-xs font-label"
+                to={isAuthenticated ? '/account' : '/login'}
+                className="hidden items-center gap-2 rounded-full p-1.5 pr-3 font-label text-xs text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:flex"
+                aria-label={isAuthenticated ? 'My Account' : 'Sign In'}
               >
-                <div className="w-7 h-7 rounded-full bg-surface-container-high flex items-center justify-center text-primary">
-                  <User className="w-4 h-4" />
-                </div>
-                <span className="hidden xl:inline font-medium">
-                  {isAuthenticated ? user?.name?.split(' ')[0] : 'Sign In'}
+                <span className="flex h-7 w-7 items-center justify-center rounded-full bg-surface-container-high text-primary">
+                  <User className="h-4 w-4" />
+                </span>
+                <span className="hidden font-medium xl:inline">
+                  {isAuthenticated ? (firstName || 'Account') : 'Sign In'}
                 </span>
               </Link>
 
               {/* Cart Drawer Trigger */}
               <button
+                type="button"
                 onClick={openCart}
-                className="relative flex items-center gap-1.5 sm:gap-2.5 py-1.5 sm:py-2 px-2.5 sm:px-3.5 rounded-full bg-primary text-on-primary hover:bg-primary-hover shadow-subtle transition-all transform active:scale-95"
-                aria-label="Open Shopping Bag"
+                className="btn-atelier-cta relative flex items-center gap-1.5 rounded-full px-3 py-1.5 sm:gap-2 sm:px-4 sm:py-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+                aria-label={`Open Shopping Bag (${itemsCount} items)`}
               >
-                <ShoppingBag className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                <span className="font-label text-[11px] sm:text-xs font-bold tracking-wider">
+                <ShoppingBag
+                  key={`bag-${itemsCount}`}
+                  className={`h-3.5 w-3.5 sm:h-4 sm:w-4 ${itemsCount > 0 ? 'animate-bag-bounce' : ''}`}
+                />
+                <span className="font-label text-[11px] font-bold tracking-wider sm:text-xs">
                   <span className="hidden xs:inline">BAG </span>({itemsCount})
                 </span>
               </button>
@@ -188,59 +377,82 @@ export default function Navbar() {
 
       {/* Mobile Slide-Out Drawer */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden">
+        <div
+          className="fixed inset-0 z-50 lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Mobile navigation menu"
+        >
           <div
-            className="fixed inset-0 bg-black/50 backdrop-blur-sm"
+            className="fixed inset-0 bg-ink/50 backdrop-blur-sm animate-backdrop-in"
             onClick={() => setMobileMenuOpen(false)}
+            aria-hidden="true"
           />
-          <div className="fixed top-0 left-0 bottom-0 w-[85%] max-w-xs bg-surface p-6 shadow-2xl flex flex-col justify-between z-10 animate-in slide-in-from-left duration-300">
+          <div className="fixed bottom-0 left-0 top-0 z-10 flex w-[85%] max-w-xs flex-col justify-between bg-surface p-6 shadow-2xl animate-in slide-in-from-left">
             <div>
-              <div className="flex items-center justify-between pb-6 border-b border-surface-container">
-                <Link to="/" onClick={() => setMobileMenuOpen(false)} className="flex items-center">
+              <div className="flex items-center justify-between border-b border-surface-container pb-5">
+                <Link
+                  to="/"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex items-center"
+                >
                   <img
                     src="/logo.png"
-                    alt="Peel page Customised Gift Store"
+                    alt="PeekPage"
                     className="h-8 w-auto object-contain"
                   />
                 </Link>
                 <button
+                  type="button"
                   onClick={() => setMobileMenuOpen(false)}
-                  className="p-1 rounded text-on-surface-variant hover:text-on-surface"
+                  aria-label="Close navigation menu"
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >
-                  <X className="w-6 h-6" />
+                  <X className="h-5 w-5" />
                 </button>
               </div>
 
-              <nav className="mt-6 flex flex-col gap-1">
-                {navLinks.map((link) => (
-                  <Link
-                    key={link.path}
-                    to={link.path}
-                    onClick={() => setMobileMenuOpen(false)}
-                    className="text-sm font-label font-medium text-on-surface hover:text-primary transition-colors py-2.5 border-b border-surface-container/50 flex items-center justify-between"
-                  >
-                    <span>{link.name}</span>
-                    <ArrowRight className="w-3.5 h-3.5 opacity-40" />
-                  </Link>
-                ))}
+              <nav aria-label="Mobile navigation" className="mt-5 flex flex-col gap-1">
+                {navLinks.map((link) => {
+                  const isActive =
+                    link.path === '/'
+                      ? location.pathname === '/'
+                      : location.pathname.startsWith(link.path);
+                  return (
+                    <Link
+                      key={link.path}
+                      to={link.path}
+                      onClick={() => setMobileMenuOpen(false)}
+                      className={`flex items-center justify-between rounded-xl px-3 py-2.5 font-label text-sm transition-colors ${
+                        isActive
+                          ? 'bg-primary/10 font-semibold text-primary'
+                          : 'font-medium text-on-surface hover:bg-surface-container hover:text-primary'
+                      }`}
+                    >
+                      <span>{link.name}</span>
+                      <ArrowRight className="h-3.5 w-3.5 opacity-50" />
+                    </Link>
+                  );
+                })}
+                <div className="my-2 border-t border-surface-container" />
                 <Link
-                  to={isAuthenticated ? "/account" : "/login"}
+                  to={isAuthenticated ? '/account' : '/login'}
                   onClick={() => setMobileMenuOpen(false)}
-                  className="text-sm font-label font-medium text-primary py-3 flex items-center gap-2 mt-2"
+                  className="flex items-center gap-2.5 rounded-xl bg-surface-container-low px-3 py-3 font-label text-sm font-semibold text-primary transition-colors hover:bg-surface-container"
                 >
-                  <User className="w-4 h-4" />
-                  <span>{isAuthenticated ? 'Collector Dossier' : 'Sign In as Patron'}</span>
+                  <User className="h-4 w-4" />
+                  <span>{isAuthenticated ? (firstName ? `Account (${firstName})` : 'My Account') : 'Sign In / Register'}</span>
                 </Link>
               </nav>
             </div>
 
-            <div className="p-4 rounded-xl bg-surface-container text-xs font-label space-y-1.5">
-              <div className="flex items-center gap-2 text-primary font-semibold">
-                <ShieldCheck className="w-4 h-4" />
-                <span>300 GSM Cotton Archival Inking</span>
+            <div className="space-y-1.5 rounded-2xl border border-surface-container bg-surface-container-low p-4 font-label text-xs">
+              <div className="flex items-center gap-2 font-semibold text-primary">
+                <ShieldCheck className="h-4 w-4 shrink-0" />
+                <span>Flat ₹69 India-Wide Shipping</span>
               </div>
-              <p className="text-on-surface-variant leading-relaxed text-[10px]">
-                Authentic Bengal art lithographs and posters hand-assembled in Kolkata.
+              <p className="text-[11px] leading-relaxed text-on-surface-variant">
+                Curated Bengali posters in A5, A4 &amp; A3 with automatic mixed-design bulk pricing.
               </p>
             </div>
           </div>
@@ -249,84 +461,106 @@ export default function Navbar() {
 
       {/* Search Overlay Modal */}
       {searchOpen && (
-        <div className="fixed inset-0 z-50 flex items-start justify-center pt-20 px-3 sm:px-4">
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center px-3 pt-20 sm:px-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Search PeekPage catalog"
+        >
           <div
-            className="fixed inset-0 bg-black/50 backdrop-blur-md"
+            className="fixed inset-0 bg-ink/50 backdrop-blur-md animate-backdrop-in"
             onClick={() => setSearchOpen(false)}
+            aria-hidden="true"
           />
-          <div className="relative w-full max-w-2xl bg-surface rounded-2xl shadow-2xl p-4 sm:p-6 border border-surface-container z-10 animate-in fade-in zoom-in-95 duration-200">
-            <div className="flex items-center justify-between pb-3 sm:pb-4 border-b border-surface-container">
-              <div className="flex items-center gap-2 sm:gap-3 flex-1">
-                <Search className="w-4 h-4 sm:w-5 sm:h-5 text-primary flex-shrink-0" />
+          <div className="relative z-10 w-full max-w-2xl rounded-3xl border border-surface-container bg-surface p-4 shadow-2xl sm:p-6 animate-in zoom-in-95">
+            <div className="flex items-center justify-between gap-2 border-b border-surface-container pb-3 sm:pb-4">
+              <div className="flex flex-1 items-center gap-2.5">
+                <Search className="h-5 w-5 shrink-0 text-primary" />
                 <form onSubmit={handleSearchSubmit} className="flex-1">
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search Ray, Tagore, Tramway, Jamini..."
-                    className="w-full bg-transparent text-on-surface font-body text-sm sm:text-base outline-none placeholder:text-outline"
+                    placeholder="Search Bengali posters, artists, or themes..."
+                    aria-label="Search posters"
+                    className="w-full bg-transparent font-body text-sm text-on-surface outline-none placeholder:text-outline sm:text-base"
                     autoFocus
                   />
                 </form>
               </div>
               <button
+                type="button"
                 onClick={() => setSearchOpen(false)}
-                className="p-1 rounded-full text-on-surface-variant hover:text-on-surface"
+                aria-label="Close search"
+                className="flex h-8 w-8 items-center justify-center rounded-full text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
               >
-                <X className="w-5 h-5" />
+                <X className="h-5 w-5" />
               </button>
             </div>
 
             {/* Live Search Suggestions */}
             {searchQuery.trim() ? (
               <div className="mt-4">
-                <p className="text-[10px] sm:text-xs font-label uppercase tracking-widest text-on-surface-variant mb-2">
+                <p className="mb-2 font-label text-[11px] uppercase tracking-widest text-on-surface-variant">
                   Matching Artworks ({filteredPreview.length})
                 </p>
                 {filteredPreview.length > 0 ? (
-                  <div className="space-y-2 max-h-60 overflow-y-auto">
+                  <div className="max-h-64 space-y-1.5 overflow-y-auto">
                     {filteredPreview.map((item) => (
-                      <div
+                      <button
                         key={item.id}
+                        type="button"
                         onClick={() => handleQuickSelect(item.id)}
-                        className="flex items-center gap-3 sm:gap-4 p-2 rounded-xl hover:bg-surface-container cursor-pointer transition-colors"
+                        className="flex w-full items-center gap-3 rounded-2xl p-2 text-left transition-colors hover:bg-surface-container focus:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:gap-4"
                       >
                         <img
                           src={item.image}
-                          alt={item.title}
-                          className="w-10 h-12 sm:w-12 sm:h-14 object-cover rounded shadow-sm flex-shrink-0"
+                          alt=""
+                          className="h-14 w-11 shrink-0 rounded-lg object-cover shadow-sm"
                         />
-                        <div className="flex-1 min-w-0">
-                          <h4 className="font-headline text-sm sm:text-base text-on-surface truncate">
+                        <div className="min-w-0 flex-1">
+                          <span className="block truncate font-headline text-sm font-medium text-on-surface sm:text-base">
                             {item.title}
-                          </h4>
-                          <p className="text-[11px] text-on-surface-variant truncate">
-                            {item.bengaliTitle} • {item.collection}
-                          </p>
+                          </span>
+                          <span className="block truncate text-[11px] text-on-surface-variant">
+                            {item.bengaliTitle ? `${item.bengaliTitle} • ` : ''}{item.collection}
+                          </span>
                         </div>
-                        <span className="font-headline text-sm sm:text-base font-semibold text-primary">
-                          ₹{item.price}
+                        <span className="shrink-0 font-headline text-sm font-semibold text-primary sm:text-base">
+                          {formatINRPrice(item.price)}
                         </span>
-                      </div>
+                      </button>
                     ))}
+                    <button
+                      type="button"
+                      onClick={handleSearchSubmit}
+                      className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl bg-surface-container-low py-2.5 font-label text-xs font-semibold text-primary transition-colors hover:bg-surface-container"
+                    >
+                      <span>View all results for &ldquo;{searchQuery.trim()}&rdquo;</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 ) : (
-                  <p className="text-xs sm:text-sm text-on-surface-variant py-4 text-center">
-                    No artworks found matching "{searchQuery}". Try searching "Ray", "Tram", or "Tagore".
+                  <p className="py-6 text-center text-xs text-on-surface-variant sm:text-sm">
+                    No artworks matched &ldquo;{searchQuery}&rdquo;. Press Enter to search the full catalog.
                   </p>
                 )}
               </div>
             ) : (
-              <div className="mt-4">
-                <p className="text-[10px] sm:text-xs font-label uppercase tracking-widest text-on-surface-variant mb-2">
-                  Curator Recommendations
+              <div className="mt-4 space-y-3">
+                <p className="font-label text-[11px] uppercase tracking-widest text-on-surface-variant">
+                  Explore Categories &amp; Themes
                 </p>
-                <div className="flex flex-wrap gap-1.5 sm:gap-2">
-                  {['Satyajit Ray', 'Charulata', 'Kolkata Tramway', 'Gitanjali', 'Jamini Roy', 'Apu Trilogy'].map((tag) => (
+                <div className="flex flex-wrap gap-2">
+                  {(navCategories.length > 0
+                    ? navCategories.slice(0, 6).map((c) => c.name_en)
+                    : ['Satyajit Ray', 'Charulata', 'Kolkata Tramway', 'Gitanjali', 'Jamini Roy', 'Apu Trilogy']
+                  ).map((tag) => (
                     <button
                       key={tag}
+                      type="button"
                       onClick={() => setSearchQuery(tag)}
-                      className="px-2.5 py-1 rounded-full bg-surface-container text-xs font-label text-on-surface hover:bg-surface-container-high transition-colors"
+                      className="rounded-full border border-surface-container bg-surface-container-low px-3 py-1.5 font-label text-xs text-on-surface transition-colors hover:border-primary/40 hover:bg-surface-container hover:text-primary"
                     >
                       {tag}
                     </button>

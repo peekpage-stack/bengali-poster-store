@@ -1,426 +1,637 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
-  Award,
-  Sparkles,
   Layers,
   ChevronRight,
   Palette,
-  CheckCircle2
+  CheckCircle2,
+  Truck,
+  MessageCircle,
+  Sparkles,
 } from 'lucide-react';
 import ProductCard from '../components/ProductCard';
+import { ProductGridSkeleton } from '../components/ProductCardSkeleton';
+import QuickViewModal from '../components/QuickViewModal';
 import FrameVisualizer from '../components/FrameVisualizer';
+import RevealOnScroll from '../components/RevealOnScroll';
+import SeoHead from '../components/SeoHead';
+import { OFFICIAL_BUSINESS } from '../utils/businessInfo';
+import { useCart } from '../context/CartContext';
 import {
   buildCollections,
   productsApi,
   PRODUCT_SIZES,
   FRAME_FINISHES,
-  MAT_OPTIONS
+  MAT_OPTIONS,
 } from '../services/api';
+import { getAvailableSizeOptions } from '../utils/posterPricing';
 
 export default function Home() {
+  const { priceRevision } = useCart();
   const [selectedFilter, setSelectedFilter] = useState('All');
   const [products, setProducts] = useState([]);
+  const [dynamicCategories, setDynamicCategories] = useState([]);
   const [collections, setCollections] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [quickViewProduct, setQuickViewProduct] = useState(null);
+  const [parallax, setParallax] = useState({ x: 0, y: 0 });
 
-  // Interactive Frame Visualizer preview on homepage
+  // Interactive Poster Showcase preview on homepage (unframed only)
   const [demoSize, setDemoSize] = useState(PRODUCT_SIZES[1]);
-  const [demoFrame, setDemoFrame] = useState(FRAME_FINISHES[1]);
-  const [demoMat, setDemoMat] = useState(MAT_OPTIONS[1]);
+  const [demoFrame] = useState(FRAME_FINISHES[0]);
+  const [demoMat] = useState(MAT_OPTIONS[0]);
 
   useEffect(() => {
-    productsApi
-      .getAll()
-      .then((data) => {
-        setProducts(data.results || []);
-        setCollections(buildCollections(data.results || []));
+    Promise.all([
+      productsApi.getAll(),
+      productsApi.getCategories().catch(() => []),
+    ])
+      .then(([data, cats]) => {
+        const list = data.results || [];
+        setProducts(list);
+        setDynamicCategories(Array.isArray(cats) ? cats : []);
+        setCollections(buildCollections(list));
+        if (list[0]) {
+          const opts = getAvailableSizeOptions(list[0]);
+          const preferred = opts.find((o) => o.id === 'A4') || opts[0];
+          if (preferred) setDemoSize(preferred);
+        }
         setLoading(false);
       })
       .catch(() => {
         setProducts([]);
         setLoading(false);
       });
+  }, [priceRevision]);
+
+  const handleHeroMouseMove = useCallback((e) => {
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    if (window.innerWidth < 1024) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
+    const y = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
+    setParallax({ x, y });
   }, []);
 
-  const categories = ['All', ...new Set(products.map((item) => item.category).filter(Boolean))];
+  const handleHeroMouseLeave = useCallback(() => {
+    setParallax({ x: 0, y: 0 });
+  }, []);
+
+  const categories = [
+    'All',
+    ...new Set(
+      dynamicCategories.length > 0
+        ? dynamicCategories.map((c) => c.name_en)
+        : products.map((item) => item.category).filter(Boolean),
+    ),
+  ];
 
   const filteredArtworks = selectedFilter === 'All'
     ? products
     : products.filter((item) => {
-        return item.category === selectedFilter;
+        const matchesPrimary = item.category === selectedFilter;
+        const matchesM2M =
+          Array.isArray(item.categoryDetails) &&
+          item.categoryDetails.some((c) => c.name_en === selectedFilter);
+        return matchesPrimary || matchesM2M;
       });
 
   const visualizerProduct = products[0] || null;
-  const heroCardStyles = [
-    'absolute left-0 sm:left-4 top-2 sm:top-8 w-36 sm:w-48 lg:w-56 -rotate-6 hover:rotate-0',
-    'absolute right-0 sm:right-4 bottom-2 sm:bottom-8 w-36 sm:w-48 lg:w-56 rotate-6 hover:rotate-0',
-    'relative z-20 w-44 sm:w-56 lg:w-64',
+  const visualizerSizes = visualizerProduct
+    ? getAvailableSizeOptions(visualizerProduct)
+    : PRODUCT_SIZES;
+
+  const heroItems = products.slice(0, 3);
+  const collectionCards = dynamicCategories.length > 0 ? dynamicCategories : collections;
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const organizationSchema = {
+    '@context': 'https://schema.org',
+    '@type': 'Organization',
+    name: OFFICIAL_BUSINESS.brandName,
+    url: `${origin}/`,
+    logo: `${origin}/logo.png`,
+    description:
+      'PeekPage is an independently operated Bengali poster e-commerce store selling Bengali art, typography, culture, and cinema posters across India.',
+    email: OFFICIAL_BUSINESS.email,
+    address: {
+      '@type': 'PostalAddress',
+      streetAddress: 'Grand Trunk Road',
+      addressLocality: 'Rishra',
+      addressRegion: 'West Bengal',
+      postalCode: '712248',
+      addressCountry: 'IN',
+    },
+    contactPoint: [
+      {
+        '@type': 'ContactPoint',
+        contactType: 'customer support',
+        email: OFFICIAL_BUSINESS.email,
+        telephone: OFFICIAL_BUSINESS.whatsappDisplay,
+        availableLanguage: ['English', 'Bengali'],
+        areaServed: 'IN',
+      },
+    ],
+    sameAs: [OFFICIAL_BUSINESS.instagramUrl, OFFICIAL_BUSINESS.whatsappUrl],
+  };
+
+  const heroCardPlacement = [
+    {
+      wrapper: 'absolute left-0 top-6 z-10 w-36 sm:left-4 sm:top-10 sm:w-48 lg:w-56',
+      motion: 'animate-poster-float-a',
+      depth: -14,
+    },
+    {
+      wrapper: 'absolute bottom-4 right-0 z-10 w-36 sm:bottom-8 sm:right-4 sm:w-48 lg:w-56',
+      motion: 'animate-poster-float-b',
+      depth: 16,
+    },
+    {
+      wrapper: 'relative z-20 w-44 sm:w-56 lg:w-64',
+      motion: 'animate-hero-rise',
+      depth: 8,
+    },
   ];
 
   return (
-    <div className="flex flex-col min-h-screen w-full max-w-full overflow-x-hidden">
-      
-      {/* 1. HERO SECTION: Curatorial Asymmetric Layered Framing Triptych */}
-      <section className="relative overflow-hidden bg-gradient-to-b from-surface via-surface-container-low to-surface py-8 sm:py-12 lg:py-20 border-b border-surface-container w-full">
-        <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 w-full">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 sm:gap-12 lg:gap-8 items-center">
-            
-            {/* Left Content Column */}
-            <div className="lg:col-span-6 space-y-4 sm:space-y-6 text-left">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-secondary-container/70 text-on-surface text-[11px] sm:text-xs font-label font-medium tracking-wide">
-                <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
-                <span>ARCHIVAL ATELIER • CALCUTTA</span>
+    <div className="flex min-h-screen w-full max-w-full flex-col overflow-x-hidden">
+      <SeoHead
+        title="PeekPage – Bengali Posters Online | Shop Beautiful Bengali Art"
+        description="Discover beautiful Bengali posters at PeekPage. Explore unique Bengali artwork, typography, cultural designs, and decorative posters for your home."
+        canonicalPath="/"
+        schemas={[organizationSchema]}
+      />
+
+      {/* 1. EDITORIAL HERO SECTION: Layered Bengali Poster Triptych + Archival Texture */}
+      <section
+        onMouseMove={handleHeroMouseMove}
+        onMouseLeave={handleHeroMouseLeave}
+        className="relative w-full overflow-hidden border-b border-surface-container bg-gradient-to-b from-surface via-surface-container-low/75 to-surface py-10 sm:py-14 lg:py-20"
+      >
+        {/* Archival paper texture & soft ambient radial glow */}
+        <div className="pointer-events-none absolute inset-0 paper-grain opacity-80" aria-hidden="true" />
+        <div
+          className="pointer-events-none absolute -top-24 right-0 h-96 w-96 rounded-full bg-gold/15 blur-3xl"
+          aria-hidden="true"
+        />
+        <div
+          className="pointer-events-none absolute -bottom-24 left-0 h-80 w-80 rounded-full bg-primary/10 blur-3xl"
+          aria-hidden="true"
+        />
+
+        {/* Decorative Bengali Calligraphy Watermark */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -left-8 top-6 select-none font-bengali text-[120px] leading-none text-primary/[0.045] sm:text-[180px] lg:text-[230px]"
+          style={{
+            transform: `translate3d(${parallax.x * -10}px, ${parallax.y * -6}px, 0)`,
+            transition: 'transform 0.5s cubic-bezier(0.22, 1, 0.36, 1)',
+          }}
+        >
+          বাংলা
+        </span>
+
+        <div className="relative mx-auto w-full max-w-7xl px-4 sm:px-8 lg:px-12">
+          <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-10">
+            {/* Left Editorial Copy */}
+            <div className="space-y-5 text-left lg:col-span-6 sm:space-y-6 animate-hero-rise">
+              <div className="atelier-badge border border-gold/40 bg-surface/90 px-3.5 py-1.5 text-on-surface shadow-xs backdrop-blur-sm">
+                <span className="h-1.5 w-1.5 rounded-full bg-primary" />
+                <span>Bengali Poster Atelier • West Bengal</span>
               </div>
 
-              <div className="space-y-2 sm:space-y-3">
-                <span className="font-bengali text-base sm:text-xl text-primary font-medium block">
+              <div className="space-y-2.5 sm:space-y-3">
+                <span className="block font-bengali text-lg font-medium text-primary sm:text-2xl">
                   বাংলার সাহিত্য, চলচ্চিত্র ও ঐতিহ্যের দুর্লভ চারুলিপি
                 </span>
-                <h1 className="font-headline text-3xl sm:text-5xl lg:text-6xl font-normal tracking-tight text-on-surface leading-[1.15]">
-                  Bengal’s Poetics, Cinema & Heritage on Your Walls
+                <h1 className="font-headline text-4xl font-normal leading-[1.1] tracking-tight text-on-surface sm:text-5xl lg:text-6xl">
+                  Bengal’s Poetics, Cinema &amp; Heritage on Your Walls
                 </h1>
               </div>
 
-              <p className="text-xs sm:text-sm md:text-base font-body text-on-surface-variant max-w-xl leading-relaxed">
-                Remastered archival serigraphs, Satyajit Ray cinema classics, and Tagore manuscripts.
-                Hand-printed on museum-grade <strong className="text-on-surface">300 GSM cotton rag</strong> with bespoke plantation teak frames.
+              <p className="max-w-xl font-body text-sm leading-relaxed text-on-surface-variant sm:text-base">
+                Expressive Bengali typography, classic cinema nostalgia, and cultural poster prints curated in <strong className="text-on-surface">A5, A4 &amp; A3</strong> sizes. Mix and match standard designs to unlock automatic bulk pricing across India.
               </p>
 
-              {/* CTAs */}
-              <div className="flex flex-wrap items-center gap-3 sm:gap-4 pt-1 sm:pt-2">
+              {/* Prominent Primary & Secondary CTAs */}
+              <div className="flex flex-wrap items-center gap-3 pt-1 sm:gap-4">
                 <Link
                   to="/shop"
-                  className="w-full sm:w-auto text-center px-6 sm:px-7 py-3 sm:py-3.5 rounded-xl bg-primary hover:bg-primary-hover text-on-primary font-label text-xs sm:text-sm font-semibold tracking-wider flex items-center justify-center gap-2 shadow-subtle transition-all active:scale-95"
+                  className="btn-atelier-cta flex w-full items-center justify-center gap-2 rounded-xl px-7 py-3.5 font-label text-xs font-semibold tracking-wider focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 sm:w-auto sm:text-sm"
                 >
-                  <span>Explore Exhibition</span>
-                  <ArrowRight className="w-4 h-4" />
+                  <span>Explore the Collection</span>
+                  <ArrowRight className="h-4 w-4" />
                 </Link>
                 <Link
                   to="/collections"
-                  className="w-full sm:w-auto text-center px-5 sm:px-6 py-3 sm:py-3.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface font-label text-xs sm:text-sm font-medium tracking-wide transition-colors border border-outline-variant/40"
+                  className="btn-atelier-secondary flex w-full items-center justify-center gap-2 rounded-xl px-6 py-3.5 font-label text-xs font-semibold tracking-wide focus:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:w-auto sm:text-sm"
                 >
-                  Curated Collections
+                  <span>Discover Our Archives</span>
                 </Link>
               </div>
 
-              {/* Atelier Trust Badges */}
-              <div className="pt-4 sm:pt-6 border-t border-surface-container grid grid-cols-3 gap-2 sm:gap-4 text-xs font-label text-on-surface-variant">
+              {/* Real Store Trust Highlights */}
+              <div className="grid grid-cols-3 gap-3 border-t border-outline-variant/40 pt-5 font-label text-on-surface-variant sm:gap-5">
                 <div>
-                  <span className="block font-bold text-on-surface text-[11px] sm:text-xs">300 GSM</span>
-                  <span className="text-[10px] sm:text-[11px]">Cotton Rag Paper</span>
+                  <span className="block text-xs font-bold text-on-surface sm:text-sm">A5 · A4 · A3</span>
+                  <span className="text-[11px] leading-tight">Mix &amp; Save Tiers</span>
                 </div>
                 <div>
-                  <span className="block font-bold text-on-surface text-[11px] sm:text-xs">100+ Years</span>
-                  <span className="text-[10px] sm:text-[11px]">Archival Lucia Inks</span>
+                  <span className="block text-xs font-bold text-on-surface sm:text-sm">₹69 Flat</span>
+                  <span className="text-[11px] leading-tight">India-Wide Shipping</span>
                 </div>
                 <div>
-                  <span className="block font-bold text-on-surface text-[11px] sm:text-xs">Solid Teak</span>
-                  <span className="text-[10px] sm:text-[11px]">Hand-Waxed Timber</span>
+                  <span className="block text-xs font-bold text-on-surface sm:text-sm">24/7 Care</span>
+                  <span className="text-[11px] leading-tight">Email &amp; WhatsApp</span>
                 </div>
               </div>
             </div>
 
-            {/* Right Asymmetrical Layered Triptych (Responsive without horizontal overflow) */}
-            <div className="lg:col-span-6 flex items-center justify-center relative min-h-[360px] sm:min-h-[460px] lg:min-h-[500px] w-full max-w-[440px] sm:max-w-none mx-auto overflow-hidden sm:overflow-visible py-4">
-              
-              {products.slice(0, 3).map((product, index) => (
-                <Link
-                  key={product.id}
-                  to={`/product/${product.id}`}
-                  className={`group ${heroCardStyles[index]} bg-surface-container-lowest p-2.5 sm:p-3 rounded-xl shadow-xl transition-all duration-500 hover:z-30 hover:scale-105 border border-surface-container block`}
-                >
-                  <div className="relative aspect-[3/4] overflow-hidden rounded-lg bg-surface-container">
-                    <img
-                      src={product.image}
-                      alt={product.bengaliTitle || product.title}
-                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                    />
-                    <span className="absolute bottom-1.5 left-1.5 max-w-[85%] truncate px-1.5 py-0.5 bg-primary/90 text-white rounded font-label text-[8px] uppercase font-bold">
-                      {product.categoryDisplay}
-                    </span>
-                  </div>
-                  <div className="pt-1.5 text-center">
-                    <p className="font-headline text-xs sm:text-sm font-medium text-on-surface line-clamp-1">
-                      {product.bengaliTitle || product.title}
-                    </p>
-                    <p className="font-label text-[9px] sm:text-[10px] text-on-surface-variant uppercase line-clamp-1">
-                      {product.title}
-                    </p>
-                  </div>
-                </Link>
-              ))}
+            {/* Right Asymmetric Layered Poster Triptych */}
+            <div className="relative mx-auto flex min-h-[370px] w-full max-w-[440px] items-center justify-center overflow-hidden py-6 sm:min-h-[470px] sm:max-w-none sm:overflow-visible lg:col-span-6 lg:min-h-[520px]">
+              {/* Subtle framed backdrop ring */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute h-64 w-64 rounded-full border border-gold/30 sm:h-80 sm:w-80 lg:h-96 lg:w-96"
+              />
 
+              {loading ? (
+                <div className="atelier-skeleton aspect-[3/4] w-48 rounded-2xl shadow-gallery sm:w-60 lg:w-64" />
+              ) : (
+                heroItems.map((product, index) => {
+                  const cfg = heroCardPlacement[index];
+                  return (
+                    <div
+                      key={product.id}
+                      className={cfg.wrapper}
+                      style={{
+                        transform: `translate3d(${parallax.x * cfg.depth}px, ${parallax.y * (cfg.depth * 0.6)}px, 0)`,
+                        transition: 'transform 0.45s cubic-bezier(0.22, 1, 0.36, 1)',
+                      }}
+                    >
+                      <Link
+                        to={`/product/${product.id}`}
+                        className={`group block rounded-2xl border border-surface-container bg-surface-container-lowest p-2.5 shadow-gallery transition-all duration-500 hover:z-30 hover:scale-[1.05] hover:border-gold/50 sm:p-3 ${cfg.motion}`}
+                      >
+                        <div className="relative aspect-[3/4] overflow-hidden rounded-xl bg-surface-container ring-1 ring-black/5">
+                          <img
+                            src={product.image}
+                            alt={product.bengaliTitle || product.title}
+                            className="h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-105"
+                          />
+                          {product.categoryDisplay && (
+                            <span className="absolute bottom-2 left-2 max-w-[85%] truncate rounded-full bg-ink/78 px-2 py-0.5 font-label text-[9px] font-bold uppercase tracking-wider text-white backdrop-blur-sm">
+                              {product.categoryDisplay}
+                            </span>
+                          )}
+                        </div>
+                        <div className="pt-2 text-center">
+                          <p className="line-clamp-1 font-headline text-xs font-medium text-on-surface sm:text-sm">
+                            {product.bengaliTitle || product.title}
+                          </p>
+                          <p className="line-clamp-1 font-label text-[10px] uppercase tracking-wider text-on-surface-variant">
+                            {product.title}
+                          </p>
+                        </div>
+                      </Link>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         </div>
       </section>
 
       {/* 2. CURATED COLLECTIONS ARCHIVES */}
-      <section className="py-12 sm:py-20 bg-surface w-full">
-        <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 w-full">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between mb-8 sm:mb-12 gap-3">
-            <div>
-              <span className="font-label text-xs uppercase tracking-widest text-primary font-bold">
-                Archival Folios
+      <section className="w-full bg-surface py-14 sm:py-20 lg:py-24">
+        <div className="mx-auto w-full max-w-7xl px-4 sm:px-8 lg:px-12">
+          <RevealOnScroll className="mb-9 flex flex-col justify-between gap-4 sm:mb-12 sm:flex-row sm:items-end">
+            <div className="space-y-1.5">
+              <span className="atelier-badge bg-primary/10 px-3 py-1 text-primary">
+                <Sparkles className="h-3 w-3" />
+                <span>Exhibition Rooms</span>
               </span>
-              <h2 className="font-headline text-2xl sm:text-4xl text-on-surface font-normal mt-1">
+              <h2 className="font-headline text-3xl font-normal text-on-surface sm:text-4xl lg:text-5xl">
                 Curated Collections
               </h2>
+              <p className="max-w-xl font-body text-xs text-on-surface-variant sm:text-sm">
+                Step inside each thematic archive — organized across Bengali cinema, literature, typography, and cultural memory.
+              </p>
             </div>
             <Link
               to="/collections"
-              className="text-xs font-label uppercase tracking-wider font-semibold text-primary hover:underline flex items-center gap-1"
+              className="group inline-flex shrink-0 items-center gap-1.5 font-label text-xs font-semibold uppercase tracking-wider text-primary hover:underline"
             >
-              <span>Explore All {collections.length} Categories</span>
-              <ChevronRight className="w-4 h-4" />
+              <span>View All {collectionCards.length} Archives</span>
+              <ChevronRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
             </Link>
-          </div>
+          </RevealOnScroll>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 sm:gap-6">
-            {collections.map((col) => (
-              <Link
-                key={col.id}
-                to={`/collections/${col.id}`}
-                className="group rounded-2xl overflow-hidden bg-surface-container-low shadow-subtle border border-surface-container hover:shadow-atelier transition-all duration-300 flex flex-col justify-between"
-              >
-                <div className="relative aspect-[4/3] w-full overflow-hidden bg-surface-container">
-                  <img
-                    src={col.heroImage}
-                    alt={col.name}
-                    className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
-                  <div className="absolute bottom-3 left-4 right-4 text-white">
-                    <span className="font-bengali text-xs text-white/90 block">
-                      {col.bengaliName}
-                    </span>
-                    <h3 className="font-headline text-lg sm:text-xl font-medium leading-tight">
-                      {col.name}
-                    </h3>
+          {loading ? (
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4 sm:gap-6">
+              {[0, 1, 2, 3].map((i) => (
+                <div key={i} className="overflow-hidden rounded-2xl border border-surface-container bg-surface-container-lowest">
+                  <div className="atelier-skeleton aspect-[4/3] w-full" />
+                  <div className="space-y-2.5 p-5">
+                    <div className="atelier-skeleton h-3 w-3/4 rounded" />
+                    <div className="atelier-skeleton h-3 w-1/2 rounded" />
                   </div>
                 </div>
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 sm:gap-6 lg:grid-cols-4">
+              {collectionCards.map((item, idx) => {
+                const isDynamic = Boolean(item.slug && item.name_en);
+                const linkTo = isDynamic
+                  ? `/shop?category=${encodeURIComponent(item.slug)}`
+                  : `/collections/${item.id}`;
+                const title = isDynamic ? item.name_en : item.name;
+                const bnTitle = isDynamic ? item.name_bn : item.bengaliName;
+                const desc = isDynamic
+                  ? item.description || 'Explore curated Bengali posters in this category.'
+                  : item.description;
+                const count = isDynamic ? (item.product_count ?? 0) : item.count;
+                const imgUrl = isDynamic ? item.thumbnail_url : item.heroImage;
 
-                <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between">
-                  <p className="text-xs text-on-surface-variant line-clamp-2 leading-relaxed">
-                    {col.description}
-                  </p>
-                  <div className="mt-4 pt-3 border-t border-surface-container flex items-center justify-between text-xs font-label">
-                    <span className="text-on-surface-variant font-medium">
-                      {col.count} Archival Plates
-                    </span>
-                    <span className="text-primary font-semibold group-hover:translate-x-1 transition-transform inline-flex items-center gap-1">
-                      View Folio →
-                    </span>
-                  </div>
-                </div>
-              </Link>
-            ))}
-          </div>
+                return (
+                  <RevealOnScroll key={item.id} delay={Math.min(idx * 65, 260)}>
+                    <Link
+                      to={linkTo}
+                      className="atelier-card group flex h-full flex-col overflow-hidden rounded-2xl hover:-translate-y-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    >
+                      <div className="relative aspect-[4/3] w-full overflow-hidden bg-surface-container">
+                        {imgUrl ? (
+                          <img
+                            src={imgUrl}
+                            alt={title}
+                            loading="lazy"
+                            className="h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.08]"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-primary-fixed via-surface-container-low to-surface-container">
+                            <Palette className="h-10 w-10 text-primary/45" />
+                          </div>
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-ink/85 via-ink/25 to-transparent transition-opacity duration-500 group-hover:opacity-95" />
+
+                        <span className="absolute right-3 top-3 rounded-full bg-surface-container-lowest/90 px-2.5 py-0.5 font-label text-[10px] font-bold text-on-surface shadow-sm backdrop-blur-sm">
+                          {count} {count === 1 ? 'Plate' : 'Plates'}
+                        </span>
+
+                        <div className="absolute bottom-3.5 left-4 right-4 text-white transition-transform duration-300 group-hover:-translate-y-0.5">
+                          {bnTitle && (
+                            <span className="block font-bengali text-xs text-primary-fixed">
+                              {bnTitle}
+                            </span>
+                          )}
+                          <h3 className="font-headline text-xl font-medium leading-tight">
+                            {title}
+                          </h3>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-1 flex-col justify-between p-4 sm:p-5">
+                        <p className="line-clamp-2 text-xs leading-relaxed text-on-surface-variant">
+                          {desc}
+                        </p>
+                        <div className="mt-4 flex items-center justify-between border-t border-surface-container pt-3 font-label text-xs">
+                          <span className="font-medium text-on-surface-variant">
+                            Exhibition Room
+                          </span>
+                          <span className="inline-flex items-center gap-1 font-semibold text-primary transition-transform duration-300 group-hover:translate-x-1">
+                            <span>Explore</span>
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </span>
+                        </div>
+                      </div>
+                    </Link>
+                  </RevealOnScroll>
+                );
+              })}
+            </div>
+          )}
         </div>
       </section>
 
-      {/* 3. FEATURED ARTWORKS WITH FILTER TABS */}
-      <section className="py-12 sm:py-20 bg-surface-container-low/50 border-y border-surface-container w-full">
-        <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 w-full">
-          <div className="flex flex-col md:flex-row md:items-end justify-between mb-8 gap-4">
-            <div>
-              <span className="font-label text-xs uppercase tracking-widest text-primary font-bold">
+      {/* 3. FEATURED ARTWORKS WITH ANIMATED FILTER TABS */}
+      <section className="w-full border-y border-surface-container bg-surface-container-low/60 py-14 sm:py-20 lg:py-24">
+        <div className="mx-auto w-full max-w-7xl px-4 sm:px-8 lg:px-12">
+          <RevealOnScroll className="mb-8 flex flex-col justify-between gap-5 md:flex-row md:items-end">
+            <div className="space-y-1">
+              <span className="font-label text-xs font-bold uppercase tracking-widest text-primary">
                 Bengal Canvas Exhibition
               </span>
-              <h2 className="font-headline text-2xl sm:text-4xl text-on-surface font-normal mt-1">
+              <h2 className="font-headline text-3xl font-normal text-on-surface sm:text-4xl lg:text-5xl">
                 Featured Art Plates
               </h2>
             </div>
 
             {/* Filter Pills */}
-            <div className="flex flex-wrap items-center gap-2">
-              {categories.map((cat) => (
-                <button
-                  key={cat}
-                  onClick={() => setSelectedFilter(cat)}
-                  className={`px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-label transition-all ${
-                    selectedFilter === cat
-                      ? 'bg-primary text-on-primary font-semibold shadow-xs'
-                      : 'bg-surface text-on-surface hover:bg-surface-container border border-surface-container'
-                  }`}
-                >
-                  {cat}
-                </button>
-              ))}
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none md:flex-wrap md:overflow-visible">
+              {categories.map((cat) => {
+                const active = selectedFilter === cat;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setSelectedFilter(cat)}
+                    aria-pressed={active}
+                    className={`shrink-0 rounded-full px-4 py-1.5 font-label text-xs transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                      active
+                        ? 'bg-primary font-semibold text-on-primary shadow-subtle -translate-y-0.5'
+                        : 'border border-outline-variant/60 bg-surface text-on-surface hover:border-primary/40 hover:text-primary'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                );
+              })}
             </div>
-          </div>
+          </RevealOnScroll>
 
-          {/* Artwork Cards Grid */}
+          {/* Artwork Cards Grid (consistent 2-col mobile grid) */}
           {loading ? (
-            <div className="py-16 text-center space-y-3">
-              <div className="w-10 h-10 border-2 border-primary border-t-transparent rounded-full animate-spin mx-auto" />
-              <p className="font-headline text-lg text-on-surface">Curating Featured Plates...</p>
-            </div>
+            <ProductGridSkeleton count={8} />
           ) : filteredArtworks.length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 sm:gap-6">
-              {filteredArtworks.slice(0, 8).map((product) => (
-                <ProductCard key={product.id} product={product} />
+            <div
+              key={selectedFilter}
+              className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-4"
+            >
+              {filteredArtworks.slice(0, 8).map((product, idx) => (
+                <div
+                  key={product.id}
+                  style={{ animationDelay: `${Math.min(idx * 45, 280)}ms` }}
+                  className="animate-cart-item-in"
+                >
+                  <ProductCard
+                    product={product}
+                    onQuickView={setQuickViewProduct}
+                  />
+                </div>
               ))}
             </div>
           ) : (
-            <div className="py-12 text-center space-y-2 bg-surface-container-low rounded-2xl border border-surface-container p-6">
-              <h3 className="font-headline text-xl text-on-surface">Atelier Catalog Opening Soon</h3>
-              <p className="text-xs font-body text-on-surface-variant max-w-md mx-auto">
-                New limited-edition serigraphs are currently being curated and proofed. Check back shortly.
+            <div className="rounded-3xl border border-surface-container bg-surface p-10 text-center space-y-2">
+              <h3 className="font-headline text-2xl text-on-surface">
+                No Posters in This Selection Yet
+              </h3>
+              <p className="mx-auto max-w-md font-body text-xs text-on-surface-variant sm:text-sm">
+                Try choosing another category filter or browse the complete catalog.
               </p>
             </div>
           )}
 
-          <div className="mt-10 sm:mt-12 text-center">
+          <div className="mt-10 text-center sm:mt-14">
             <Link
               to="/shop"
-              className="inline-flex items-center gap-2 px-6 sm:px-8 py-3 sm:py-3.5 rounded-xl bg-surface-container-highest hover:bg-surface-container text-on-surface font-label text-xs sm:text-sm font-semibold tracking-wider transition-colors border border-outline-variant/60"
+              className="btn-atelier-secondary inline-flex items-center gap-2 rounded-xl px-7 py-3.5 font-label text-xs font-semibold tracking-wider sm:px-9 sm:text-sm"
             >
-              <span>Explore All Bengal Art Posters</span>
-              <ArrowRight className="w-4 h-4" />
+              <span>Explore All Bengali Posters</span>
+              <ArrowRight className="h-4 w-4" />
             </Link>
           </div>
         </div>
       </section>
 
-      {/* 4. INTERACTIVE FRAME VISUALIZER SPOTLIGHT */}
-      <section className="py-12 sm:py-20 bg-surface w-full">
-        <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 w-full">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
-            
-            <div className="lg:col-span-5 space-y-4 sm:space-y-5">
-              <span className="font-label text-xs uppercase tracking-widest text-primary font-bold">
-                Architectural In-Situ Visualizer
+      {/* 4. INTERACTIVE POSTER SHOWCASE (Strictly Unframed Scale Preview) */}
+      <section className="w-full bg-surface py-14 sm:py-20 lg:py-24">
+        <div className="mx-auto w-full max-w-7xl px-4 sm:px-8 lg:px-12">
+          <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-14">
+            <RevealOnScroll className="space-y-5 lg:col-span-5">
+              <span className="atelier-badge bg-secondary-container/80 px-3 py-1 text-on-surface">
+                In-Situ Scale Preview
               </span>
-              <h2 className="font-headline text-2xl sm:text-4xl text-on-surface font-normal leading-tight">
-                Preview Real Plantation Teak & Room Scales Before Acquiring
+              <h2 className="font-headline text-3xl font-normal leading-tight text-on-surface sm:text-4xl lg:text-[2.75rem]">
+                Preview Poster Proportions on Your Wall Before Ordering
               </h2>
-              <p className="text-xs sm:text-sm font-body text-on-surface-variant leading-relaxed">
-                Every home has its own atmospheric light. Test how our museum-grade archival plates look inside a Calcutta study with warm brass, a sunlit Scandinavian lounge, or a clean white gallery wall.
+              <p className="font-body text-sm leading-relaxed text-on-surface-variant">
+                Every wall carries its own light and scale. Compare how our unframed <strong className="text-on-surface">A5, A4, and A3</strong> poster prints sit against a sunlit gallery wall, above a living room sofa, or over a quiet study desk.
               </p>
 
-              <div className="space-y-3 pt-2">
+              <div className="space-y-3 pt-1">
                 <div className="flex items-start gap-3">
-                  <div className="w-5 h-5 rounded-full bg-primary/10 flex items-center justify-center text-primary mt-0.5 flex-shrink-0">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                  </div>
+                  <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  </span>
                   <div>
-                    <h4 className="text-xs font-label font-bold text-on-surface">Precision Mitered Corner Joints</h4>
-                    <p className="text-[11px] text-on-surface-variant">Hand-waxed solid teakwood that matures with a natural deep luster.</p>
+                    <h4 className="font-label text-xs font-bold text-on-surface">Compare True Size Proportions</h4>
+                    <p className="text-xs text-on-surface-variant">Switch between A5, A4, and A3 with smooth room-scale transitions.</p>
                   </div>
                 </div>
-
                 <div className="flex items-start gap-3">
-                  <div className="w-5 h-5 rounded-full bg-primary/10 flex items-center justify-center text-primary mt-0.5 flex-shrink-0">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                  </div>
+                  <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  </span>
                   <div>
-                    <h4 className="text-xs font-label font-bold text-on-surface">Acid-Free Bevel Cut Passe-Partout</h4>
-                    <p className="text-[11px] text-on-surface-variant">Prevents pigment contact with glass, ensuring 100+ year conservation.</p>
+                    <h4 className="font-label text-xs font-bold text-on-surface">Interactive Close-Up Inspection</h4>
+                    <p className="text-xs text-on-surface-variant">Open the zoom viewer to inspect Bengali lettering and print details.</p>
                   </div>
                 </div>
               </div>
 
               <div className="pt-2">
                 <Link
-                  to={products.length > 0 ? `/product/${products[0].id}` : '/shop'}
-                  className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-primary text-on-primary font-label text-xs font-semibold hover:bg-primary-hover transition-colors"
+                  to={visualizerProduct ? `/product/${visualizerProduct.id}` : '/shop'}
+                  className="btn-atelier-cta inline-flex items-center gap-2 rounded-xl px-6 py-3.5 font-label text-xs font-semibold tracking-wider sm:text-sm"
                 >
-                  <span>{products.length > 0 ? `Customize This ${products[0].title} Print` : 'Explore Atelier Customizer'}</span>
-                  <ArrowRight className="w-4 h-4" />
+                  <span>
+                    {visualizerProduct
+                      ? `Explore ${visualizerProduct.title}`
+                      : 'Browse Posters'}
+                  </span>
+                  <ArrowRight className="h-4 w-4" />
                 </Link>
               </div>
-            </div>
+            </RevealOnScroll>
 
-            <div className="lg:col-span-7 w-full max-w-full">
+            <RevealOnScroll delay={120} className="w-full max-w-full lg:col-span-7">
               {visualizerProduct ? (
                 <FrameVisualizer
                   product={visualizerProduct}
                   selectedSize={demoSize}
                   setSelectedSize={setDemoSize}
+                  availableSizes={visualizerSizes}
                   selectedFrame={demoFrame}
-                  setSelectedFrame={setDemoFrame}
                   selectedMat={demoMat}
-                  setSelectedMat={setDemoMat}
                 />
               ) : (
-                <div className="rounded-2xl bg-surface-container-low p-8 text-center text-sm text-on-surface-variant">
-                  The visualizer will be available when active posters are listed.
+                <div className="rounded-3xl border border-surface-container bg-surface-container-low p-10 text-center text-sm text-on-surface-variant">
+                  The interactive preview will appear once active posters are listed.
                 </div>
               )}
-            </div>
-
+            </RevealOnScroll>
           </div>
         </div>
       </section>
 
-      {/* 5. THE ATELIER STANDARD */}
-      <section className="py-12 sm:py-20 bg-surface-container text-on-surface border-t border-surface-container-high w-full">
-        <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 text-center w-full">
-          <span className="font-label text-xs uppercase tracking-widest text-primary font-bold">
-            Curatorial Manifesto
-          </span>
-          <h2 className="font-headline text-2xl sm:text-4xl font-normal mt-1 mb-3">
-            The Archival Atelier Standard
-          </h2>
-          <p className="text-xs sm:text-sm font-body text-on-surface-variant max-w-2xl mx-auto mb-10 sm:mb-14">
-            We don't print on commercial poster gloss or synthetic banner vinyl. Every plate leaving our Calcutta workshop honors museum conservation criteria.
-          </p>
+      {/* 5. THE PEEKPAGE STANDARD (Honest Store Commitments) */}
+      <section className="relative w-full overflow-hidden border-t border-surface-container-high bg-surface-container py-14 text-on-surface sm:py-20">
+        <div className="pointer-events-none absolute inset-0 paper-grain opacity-60" aria-hidden="true" />
+        <div className="relative mx-auto w-full max-w-7xl px-4 text-center sm:px-8 lg:px-12">
+          <RevealOnScroll className="mx-auto mb-10 max-w-2xl space-y-2 sm:mb-14">
+            <span className="font-label text-xs font-bold uppercase tracking-widest text-primary">
+              Thoughtful Bengali Design
+            </span>
+            <h2 className="font-headline text-3xl font-normal sm:text-4xl lg:text-5xl">
+              The PeekPage Promise
+            </h2>
+            <p className="font-body text-xs text-on-surface-variant sm:text-sm">
+              Transparent pricing, simple shipping, and personal support from our independently run store in West Bengal.
+            </p>
+          </RevealOnScroll>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 text-left">
-            <div className="p-5 sm:p-6 rounded-2xl bg-surface shadow-subtle border border-surface-container">
-              <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center mb-4">
-                <Palette className="w-5 h-5" />
-              </div>
-              <h3 className="font-headline text-lg font-semibold text-on-surface">
-                300 GSM Heavy Rag
-              </h3>
-              <p className="text-xs font-body text-on-surface-variant mt-2 leading-relaxed">
-                100% long-staple cotton fiber, acid-free and optical-brightener-free (OBA-free) for authentic natural warm cream texture.
-              </p>
-            </div>
-
-            <div className="p-5 sm:p-6 rounded-2xl bg-surface shadow-subtle border border-surface-container">
-              <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center mb-4">
-                <Sparkles className="w-5 h-5" />
-              </div>
-              <h3 className="font-headline text-lg font-semibold text-on-surface">
-                12-Color Giclée
-              </h3>
-              <p className="text-xs font-body text-on-surface-variant mt-2 leading-relaxed">
-                Ultra-high-definition micro-pigment droplets capture vintage letterpress ink variations and deep velvety monochrome blacks.
-              </p>
-            </div>
-
-            <div className="p-5 sm:p-6 rounded-2xl bg-surface shadow-subtle border border-surface-container">
-              <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center mb-4">
-                <Layers className="w-5 h-5" />
-              </div>
-              <h3 className="font-headline text-lg font-semibold text-on-surface">
-                Plantation Teak Timber
-              </h3>
-              <p className="text-xs font-body text-on-surface-variant mt-2 leading-relaxed">
-                Sustainably harvested Bengal teak wood, kiln-dried and polished by hereditary woodworkers in north Kolkata workshops.
-              </p>
-            </div>
-
-            <div className="p-5 sm:p-6 rounded-2xl bg-surface shadow-subtle border border-surface-container">
-              <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center mb-4">
-                <Award className="w-5 h-5" />
-              </div>
-              <h3 className="font-headline text-lg font-semibold text-on-surface">
-                Embossed Proof Seal
-              </h3>
-              <p className="text-xs font-body text-on-surface-variant mt-2 leading-relaxed">
-                Each print run is individually inspected and stamped with the PeekPage archival wax/metallic seal certifying authenticity.
-              </p>
-            </div>
+          <div className="grid grid-cols-1 gap-5 text-left sm:grid-cols-2 lg:grid-cols-4 sm:gap-6">
+            {[
+              {
+                icon: Palette,
+                title: 'Curated Bengali Art',
+                text: 'Designs celebrating Bengali literature, cinema, typography, and cultural nostalgia — organized clearly by collection.',
+              },
+              {
+                icon: Layers,
+                title: 'Mix & Match Bulk Tiers',
+                text: 'Combine different standard poster designs of the same size to unlock automatic quantity-based discounts.',
+              },
+              {
+                icon: Truck,
+                title: 'Flat ₹69 Shipping',
+                text: 'Simple flat shipping across India in INR. Your expected delivery date is shared clearly after order confirmation.',
+              },
+              {
+                icon: MessageCircle,
+                title: '24/7 Direct Support',
+                text: 'Questions about sizes, pre-dispatch cancellations, or replacements? Reach us anytime on email, WhatsApp, or Instagram.',
+              },
+            ].map((item, idx) => {
+              const Icon = item.icon;
+              return (
+                <RevealOnScroll key={item.title} delay={idx * 70}>
+                  <div className="atelier-card h-full rounded-2xl p-6 hover:-translate-y-1">
+                    <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                      <Icon className="h-5 w-5" />
+                    </div>
+                    <h3 className="font-headline text-xl font-medium text-on-surface">
+                      {item.title}
+                    </h3>
+                    <p className="mt-2 font-body text-xs leading-relaxed text-on-surface-variant">
+                      {item.text}
+                    </p>
+                  </div>
+                </RevealOnScroll>
+              );
+            })}
           </div>
         </div>
       </section>
 
+      {/* Quick View Modal */}
+      <QuickViewModal
+        product={quickViewProduct}
+        onClose={() => setQuickViewProduct(null)}
+      />
     </div>
   );
 }

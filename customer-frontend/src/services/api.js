@@ -220,6 +220,13 @@ export function adaptProduct(poster) {
 
   const category = poster.category || 'Classic Cinema';
   const categoryDisplay = poster.category_display || category;
+  const sizePricings = Array.isArray(poster.size_pricings) ? poster.size_pricings : [];
+  const availableSizes = Array.isArray(poster.available_sizes) && poster.available_sizes.length > 0
+    ? poster.available_sizes
+    : ['A4'];
+  const startingPrice = poster.starting_price !== undefined && poster.starting_price !== null
+    ? (parseFloat(poster.starting_price) || price)
+    : price;
 
   return {
     id,
@@ -230,9 +237,18 @@ export function adaptProduct(poster) {
     category,
     categoryDisplay,
     collection: categoryDisplay,
+    categories: Array.isArray(poster.categories) ? poster.categories.map(Number) : [],
+    categoryDetails: Array.isArray(poster.category_details) ? poster.category_details : [],
     image,
     hoverImage: image, // Single primary artwork image from backend
     price,
+    startingPrice,
+    pricingMode: poster.pricing_mode || 'STANDARD',
+    bulkDiscountEnabled: poster.bulk_discount_enabled !== false,
+    allowIndividualPurchase: poster.allow_individual_purchase !== false,
+    allowBulkPurchase: poster.allow_bulk_purchase !== false,
+    sizePricings,
+    availableSizes,
     stock: typeof poster.stock === 'number' ? poster.stock : 0,
     isActive: poster.is_active !== false,
     createdAt: poster.created_at,
@@ -295,8 +311,17 @@ export const productsApi = {
       apiParams.search = params.search.trim();
     }
 
-    if (params.category && params.category !== 'All') {
+    if (params.categories && Array.isArray(params.categories) && params.categories.length > 0) {
+      apiParams.categories = params.categories.join(',');
+    } else if (params.category && params.category !== 'All') {
       apiParams.category = params.category;
+    }
+
+    if (params.page && Number(params.page) > 1) {
+      apiParams.page = Number(params.page);
+    }
+    if (params.pageSize) {
+      apiParams.page_size = Number(params.pageSize);
     }
 
     if (params.ordering) {
@@ -307,7 +332,9 @@ export const productsApi = {
       else if (params.sort === 'newest') apiParams.ordering = '-created_at';
     }
 
-    const response = await apiClient.get('/products/', { params: apiParams });
+    const response = await apiClient.get('/products/', {
+      params: { ...apiParams, _ts: Date.now() },
+    });
     const data = response.data;
 
     // Handle both plain array and paginated { results: [...] } structures
@@ -329,8 +356,22 @@ export const productsApi = {
 
     return {
       count,
+      next: data?.next || null,
+      previous: data?.previous || null,
       results,
     };
+  },
+
+  /**
+   * Fetches active dynamic categories from GET /api/products/public-categories/.
+   */
+  getCategories: async () => {
+    const response = await apiClient.get('/products/public-categories/', {
+      params: { _ts: Date.now() },
+    });
+    const data = response.data;
+    const list = Array.isArray(data) ? data : (Array.isArray(data?.results) ? data.results : []);
+    return list;
   },
 
   /**
@@ -338,8 +379,55 @@ export const productsApi = {
    * Throws error on 404 or network failure — no mock fallback.
    */
   getById: async (id) => {
-    const response = await apiClient.get(`/products/${id}/`);
+    const response = await apiClient.get(`/products/${id}/`, {
+      params: { _ts: Date.now() },
+    });
     return adaptProduct(response.data);
+  },
+
+  /**
+   * Fetches fresh product & pricing data for a list of numeric poster IDs (used to sync existing cart items).
+   */
+  getByIds: async (ids = []) => {
+    const uniqueIds = [...new Set((ids || []).map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0))];
+    if (uniqueIds.length === 0) return [];
+    const response = await apiClient.get('/products/', {
+      params: { ids: uniqueIds.join(','), page_size: Math.min(100, Math.max(uniqueIds.length, 12)), _ts: Date.now() },
+    });
+    const data = response.data;
+    const rawList = Array.isArray(data) ? data : (Array.isArray(data?.results) ? data.results : []);
+    return rawList.map(adaptProduct).filter(Boolean);
+  },
+
+  /**
+   * Requests the shared global mixed-design pricing table from GET /api/products/global-pricing/.
+   */
+  getGlobalPricing: async () => {
+    const response = await apiClient.get('/products/global-pricing/', {
+      params: { _ts: Date.now() },
+    });
+    return response.data;
+  },
+
+  /**
+   * Requests an authoritative server-side dynamic price quote for a poster, size, and quantity.
+   */
+  calculatePrice: async ({ posterId, size, quantity, cartSizeQuantity = 0 }) => {
+    const response = await apiClient.post('/products/calculate-price/', {
+      poster_id: Number(posterId),
+      size,
+      quantity: Number(quantity),
+      cart_size_quantity: Math.max(0, Number(cartSizeQuantity) || 0),
+    });
+    return response.data;
+  },
+
+  /**
+   * Requests authoritative server-side mixed-design cart pricing from POST /api/products/calculate-cart-pricing/.
+   */
+  calculateCartPricing: async (items) => {
+    const response = await apiClient.post('/products/calculate-cart-pricing/', { items });
+    return response.data;
   },
 
   /**
@@ -426,19 +514,32 @@ export function getApiErrorMessage(error) {
   return 'The checkout request could not be completed. Review the details and try again.';
 }
 
+function adaptCustomerUser(user) {
+  return {
+    id: user.id,
+    fullName: user.full_name,
+    email: user.email,
+    phone: user.phone,
+    dateOfBirth: user.date_of_birth,
+    age: user.age,
+    isUnder18: user.is_under_18,
+    ageCategory: user.age_category,
+    guardian: user.guardian || null,
+    gender: user.gender,
+    whatsappNumber: user.whatsapp_number,
+    whatsappCountryCode: user.whatsapp_country_code,
+    consentWhatsappTransactional: user.consent_whatsapp_transactional,
+    consentEmailTransactional: user.consent_email_transactional,
+    consentMarketing: user.consent_marketing,
+    createdAt: user.created_at,
+  };
+}
+
 export const authApi = {
   /**
    * POST /api/auth/login/
-   * Payload: { identifier, password }
-   * Response: { message, user: { id, full_name, email, phone, created_at }, tokens: { access, refresh } }
-   *
-   * Maps frontend email/phone input → backend `identifier` field.
-   * Maps backend `tokens.access` → frontend `token`.
-   * Maps backend `full_name` → frontend `fullName` for consistent naming.
-   * Errors are propagated — no mock fallback.
    */
   login: async ({ email, phone, password }) => {
-    // `identifier` accepts either email or phone per the backend LoginSerializer
     const identifier = email || phone || '';
     const response = await apiClient.post('/auth/login/', {
       identifier,
@@ -446,13 +547,7 @@ export const authApi = {
     });
     const { user, tokens } = response.data;
     return {
-      user: {
-        id: user.id,
-        fullName: user.full_name,
-        email: user.email,
-        phone: user.phone,
-        createdAt: user.created_at,
-      },
+      user: adaptCustomerUser(user),
       token: tokens.access,
       refreshToken: tokens.refresh,
     };
@@ -460,11 +555,6 @@ export const authApi = {
 
   /**
    * POST /api/auth/register/
-   * Payload: { full_name, email, phone, password }
-   * Response: { message, user: {...}, tokens: { access, refresh } }
-   *
-   * Maps frontend `fullName` → backend `full_name`.
-   * Errors are propagated — no mock fallback.
    */
   register: async (userData) => {
     const payload = {
@@ -483,30 +573,15 @@ export const authApi = {
       guardian_name: userData.guardian_name || userData.guardianName || '',
       guardian_email: userData.guardian_email || userData.guardianEmail || '',
       guardian_phone: userData.guardian_phone || userData.guardianPhone || '',
-      guardian_relationship: userData.guardian_relationship || userData.guardianRelationship || 'LEGAL_GUARDIAN',
+      guardian_relationship: userData.guardian_relationship || userData.guardianRelationship || '',
+      guardian_notify_order_placed: userData.guardian_notify_order_placed ?? userData.guardianNotifyOrderPlaced ?? true,
+      guardian_notify_order_status: userData.guardian_notify_order_status ?? userData.guardianNotifyOrderStatus ?? true,
+      guardian_notify_payment: userData.guardian_notify_payment ?? userData.guardianNotifyPayment ?? true,
     };
     const response = await apiClient.post('/auth/register/', payload);
     const { user, tokens } = response.data;
     return {
-      user: {
-        id: user.id,
-        fullName: user.full_name,
-        email: user.email,
-        phone: user.phone,
-        dateOfBirth: user.date_of_birth,
-        age: user.age,
-        isUnder18: user.is_under_18,
-        ageCategory: user.age_category,
-        isGuardianVerified: user.is_guardian_verified,
-        guardian: user.guardian,
-        gender: user.gender,
-        whatsappNumber: user.whatsapp_number,
-        whatsappCountryCode: user.whatsapp_country_code,
-        consentWhatsappTransactional: user.consent_whatsapp_transactional,
-        consentEmailTransactional: user.consent_email_transactional,
-        consentMarketing: user.consent_marketing,
-        createdAt: user.created_at,
-      },
+      user: adaptCustomerUser(user),
       token: tokens.access,
       refreshToken: tokens.refresh,
     };
@@ -514,36 +589,14 @@ export const authApi = {
 
   /**
    * GET /api/auth/me/
-   * Requires Authorization: Bearer <access_token> header (attached by request interceptor).
-   * Returns the authenticated customer's profile.
    */
   getProfile: async () => {
     const response = await apiClient.get('/auth/me/');
-    const user = response.data;
-    return {
-      id: user.id,
-      fullName: user.full_name,
-      email: user.email,
-      phone: user.phone,
-      dateOfBirth: user.date_of_birth,
-      age: user.age,
-      isUnder18: user.is_under_18,
-      ageCategory: user.age_category,
-      isGuardianVerified: user.is_guardian_verified,
-      guardian: user.guardian,
-      gender: user.gender,
-      whatsappNumber: user.whatsapp_number,
-      whatsappCountryCode: user.whatsapp_country_code,
-      consentWhatsappTransactional: user.consent_whatsapp_transactional,
-      consentEmailTransactional: user.consent_email_transactional,
-      consentMarketing: user.consent_marketing,
-      createdAt: user.created_at,
-    };
+    return adaptCustomerUser(response.data);
   },
 
   /**
    * PATCH /api/auth/me/
-   * Updates customer profile fields and tracks consent changes.
    */
   updateProfile: async (data) => {
     const payload = {};
@@ -564,52 +617,10 @@ export const authApi = {
     if (data.consent_email_transactional !== undefined) payload.consent_email_transactional = data.consent_email_transactional;
     if (data.consentMarketing !== undefined) payload.consent_marketing = data.consentMarketing;
     if (data.consent_marketing !== undefined) payload.consent_marketing = data.consent_marketing;
+    if (data.guardian !== undefined) payload.guardian = data.guardian;
 
     const response = await apiClient.patch('/auth/me/', payload);
-    const user = response.data;
-    return {
-      id: user.id,
-      fullName: user.full_name,
-      email: user.email,
-      phone: user.phone,
-      dateOfBirth: user.date_of_birth,
-      age: user.age,
-      gender: user.gender,
-      whatsappNumber: user.whatsapp_number,
-      whatsappCountryCode: user.whatsapp_country_code,
-      consentWhatsappTransactional: user.consent_whatsapp_transactional,
-      consentEmailTransactional: user.consent_email_transactional,
-      consentMarketing: user.consent_marketing,
-      createdAt: user.created_at,
-    };
-  },
-
-  // ==========================================
-  // PHASE 6: GUARDIAN VERIFICATION (DPDP ACT 2023)
-  // ==========================================
-  getGuardianTokenInfo: async (token) => {
-    const response = await publicAuthClient.get(`/auth/guardian/verify-info/?token=${encodeURIComponent(token)}`);
-    return response.data;
-  },
-
-  submitGuardianVerification: async (payload) => {
-    const response = await publicAuthClient.post('/auth/guardian/verify/', payload);
-    return response.data;
-  },
-
-  resendGuardianVerification: async () => {
-    const response = await apiClient.post('/auth/guardian/resend/');
-    return response.data;
-  },
-
-  withdrawGuardianConsent: async (payload) => {
-    const response = await publicAuthClient.post('/auth/guardian/withdraw/', payload);
-    return response.data;
-  },
-
-  getGuardianStatus: async () => {
-    const response = await apiClient.get('/auth/guardian/status/');
-    return response.data;
+    return adaptCustomerUser(response.data);
   },
 
   /**
@@ -639,6 +650,28 @@ export const authApi = {
       new_password,
       confirm_password,
     });
+    return response.data;
+  },
+};
+
+export const siteContentApi = {
+  getSettings: async () => {
+    const response = await publicAuthClient.get('/site-content/settings/');
+    return response.data;
+  },
+
+  getBlock: async (key) => {
+    const response = await publicAuthClient.get(`/site-content/${encodeURIComponent(key)}/`);
+    return response.data;
+  },
+
+  getSocialLinks: async () => {
+    const response = await publicAuthClient.get('/site-content/social-links/');
+    return response.data;
+  },
+
+  submitContact: async (payload) => {
+    const response = await publicAuthClient.post('/site-content/contact/', payload);
     return response.data;
   },
 };

@@ -1,0 +1,41 @@
+{
+  "_comment": "Copy to sync_config.json (ignored by Git). Never store SSH passwords or Restic passwords here.",
+  "vps": {
+    "host": "backup-vps.example.com",
+    "port": 22,
+    "user": "peekpage-sync",
+    "ssh_key_path": "~/.ssh/peekpage_backup_sync_ed25519",
+    "strict_host_key_checking": true,
+    "remote_repo_path": "/var/backups/peekpage/restic-repo",
+    "remote_export_path": "/var/backups/peekpage/sync-export",
+    "connect_timeout_seconds": 15
+  },
+  "local": {
+    "repo_dir": "D:/PeekPageBackups/restic-repo",
+    "manifest_dir": "D:/PeekPageBackups/manifests",
+    "state_file": "D:/PeekPageBackups/sync_state.json",
+    "log_file": "D:/PeekPageBackups/local_sync.log",
+    "verify_after_sync": true,
+    "restic_binary": "restic",
+    "restic_password_file": "D:/PeekPageSecrets/restic.pass",
+    "keep_historical_snapshots": true
+  },
+  "usb": {
+    "enabled": true,
+    "expected_volume_label": "PEEKPAGE_BKP",
+    "expected_drive_id": "REPLACE_WITH_DRIVE_UUID_OR_VOLUME_SERIAL",
+    "marker_filename": ".peekpage_backup_drive_id",
+    "marker_token": "REPLACE_WITH_UNIQUE_MARKER_UUID",
+    "mount_candidates_windows": ["E:/", "F:/", "G:/", "H:/"],
+    "mount_candidates_linux": ["/media", "/mnt", "/run/media"],
+    "backup_subdir": "PeekPageBackups",
+    "verify_sha256_after_copy": true,
+    "min_free_gb": 2,
+    "never_auto_format_or_delete": true
+  },
+  "status_callback": {
+    "enabled": false,
+    "api_url": "https://api.example.com/api/admin-portal/backups/sync-report/",
+    "token_env_var": "PEEKPAGE_SYNC_REPORT_TOKEN"
+  }
+}

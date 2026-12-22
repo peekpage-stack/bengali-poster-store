@@ -13,7 +13,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
 from django.db.models import Q
-from django.http import HttpResponse
+from django.http import HttpResponse, StreamingHttpResponse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
@@ -30,7 +30,104 @@ from .serializers import (
     CustomerBanSerializer,
 )
 from apps.admin_auth.permissions import IsMongoDBAdminAuthenticated
-from apps.undo.models import UndoAction
+from apps.undo.models import UNDO_WINDOW_SECONDS, UndoAction
+
+
+# ============================================================================
+# Shared Customer Filtering & Ordering Helper
+# ============================================================================
+
+ALLOWED_CUSTOMER_ORDERING = {
+    'created_at': 'created_at',
+    '-created_at': '-created_at',
+    'full_name': 'full_name',
+    '-full_name': '-full_name',
+    'id': 'id',
+    '-id': '-id',
+}
+
+
+def _apply_customer_filters(queryset, query_params):
+    """
+    Applies consistent admin customer filters, search (including Customer ID),
+    demographic filters, guardian presence filter, and sorting across both the
+    Admin Panel list endpoint and the CSV export endpoint.
+    """
+    status_filter = query_params.get('status', 'all').strip().lower()
+    now = timezone.now()
+
+    active_ban_user_ids = CustomerBanHistory.objects.filter(
+        unbanned_at__isnull=True
+    ).filter(
+        Q(expires_at__isnull=True) | Q(expires_at__gt=now)
+    ).values_list('user_id', flat=True)
+
+    if status_filter == 'deleted':
+        queryset = queryset.filter(is_deleted=True)
+    elif status_filter == 'banned':
+        queryset = queryset.filter(is_deleted=False, id__in=active_ban_user_ids)
+    elif status_filter == 'active':
+        queryset = queryset.filter(is_deleted=False, is_active=True).exclude(id__in=active_ban_user_ids)
+    elif status_filter == 'inactive':
+        queryset = queryset.filter(is_deleted=False, is_active=False).exclude(id__in=active_ban_user_ids)
+    else:
+        include_deleted = query_params.get('include_deleted', 'false').lower() == 'true'
+        if not include_deleted:
+            queryset = queryset.filter(is_deleted=False)
+
+    # Keyword search across name, email, phone, WhatsApp, and numeric Customer ID
+    search = query_params.get('search', '').strip()
+    if search:
+        search_q = (
+            Q(full_name__icontains=search) |
+            Q(email__icontains=search) |
+            Q(phone__icontains=search) |
+            Q(whatsapp_number__icontains=search)
+        )
+        cleaned_id = search.lstrip('#').strip()
+        if cleaned_id.isdigit():
+            search_q |= Q(id=int(cleaned_id))
+        queryset = queryset.filter(search_q)
+
+    # Gender filter
+    gender_filter = query_params.get('gender', '').strip().upper()
+    if gender_filter in {'MALE', 'FEMALE', 'NON_BINARY', 'PREFER_NOT_TO_SAY'}:
+        queryset = queryset.filter(gender=gender_filter)
+
+    # Age group filter (server-side DOB boundary calculation)
+    age_group = query_params.get('age_group', '').strip().lower()
+    if age_group in {'under_18', 'adult'}:
+        today = timezone.now().date()
+        try:
+            cutoff = today.replace(year=today.year - 18)
+        except ValueError:
+            # Leap day fallback (Feb 29 -> Feb 28)
+            cutoff = today.replace(year=today.year - 18, day=28)
+        if age_group == 'under_18':
+            queryset = queryset.filter(date_of_birth__isnull=False, date_of_birth__gt=cutoff)
+        else:
+            queryset = queryset.filter(date_of_birth__isnull=False, date_of_birth__lte=cutoff)
+
+    # Guardian details presence filter
+    has_guardian = query_params.get('has_guardian', '').strip().lower()
+    if has_guardian in {'true', 'yes', '1', 'with'}:
+        queryset = queryset.filter(guardian__isnull=False)
+    elif has_guardian in {'false', 'no', '0', 'without'}:
+        queryset = queryset.filter(guardian__isnull=True)
+
+    # Consent filter
+    consent_filter = query_params.get('consent', '').strip().lower()
+    if consent_filter == 'email':
+        queryset = queryset.filter(consent_email_transactional=True)
+    elif consent_filter == 'whatsapp':
+        queryset = queryset.filter(consent_whatsapp_transactional=True)
+    elif consent_filter == 'marketing':
+        queryset = queryset.filter(consent_marketing=True)
+
+    # Sorting
+    raw_ordering = query_params.get('ordering', '-created_at').strip()
+    order_field = ALLOWED_CUSTOMER_ORDERING.get(raw_ordering, '-created_at')
+    return queryset.distinct().order_by(order_field)
 
 
 # ============================================================================
@@ -59,42 +156,8 @@ class CustomerListCreateView(generics.ListCreateAPIView):
     pagination_class = CustomerPagination
 
     def get_queryset(self):
-        queryset = User.objects.all().prefetch_related('orders', 'ban_history').select_related('guardian').order_by('-created_at')
-
-        # Status filter
-        status_filter = self.request.query_params.get('status', 'all').strip().lower()
-        now = timezone.now()
-
-        active_ban_user_ids = CustomerBanHistory.objects.filter(
-            unbanned_at__isnull=True
-        ).filter(
-            Q(expires_at__isnull=True) | Q(expires_at__gt=now)
-        ).values_list('user_id', flat=True)
-
-        if status_filter == 'deleted':
-            queryset = queryset.filter(is_deleted=True)
-        elif status_filter == 'banned':
-            queryset = queryset.filter(is_deleted=False, id__in=active_ban_user_ids)
-        elif status_filter == 'active':
-            queryset = queryset.filter(is_deleted=False, is_active=True).exclude(id__in=active_ban_user_ids)
-        elif status_filter == 'inactive':
-            queryset = queryset.filter(is_deleted=False, is_active=False).exclude(id__in=active_ban_user_ids)
-        else:
-            # Default / 'all' shows non-deleted accounts unless include_deleted=true
-            include_deleted = self.request.query_params.get('include_deleted', 'false').lower() == 'true'
-            if not include_deleted:
-                queryset = queryset.filter(is_deleted=False)
-
-        # Keyword search across name, email, phone
-        search = self.request.query_params.get('search', '').strip()
-        if search:
-            queryset = queryset.filter(
-                Q(full_name__icontains=search) |
-                Q(email__icontains=search) |
-                Q(phone__icontains=search)
-            )
-
-        return queryset.distinct()
+        queryset = User.objects.all().prefetch_related('orders', 'ban_history').select_related('guardian')
+        return _apply_customer_filters(queryset, self.request.query_params)
 
     @transaction.atomic
     def create(self, request, *args, **kwargs):
@@ -274,17 +337,25 @@ class CustomerDetailView(generics.RetrieveUpdateDestroyAPIView):
             except Exception:
                 pass
 
-        serializer = AdminCustomerDetailSerializer(instance)
+        serializer = AdminCustomerDetailSerializer(instance, context={'request': request})
         return Response(serializer.data, status=status.HTTP_200_OK)
 
     @transaction.atomic
     def delete(self, request, *args, **kwargs):
         instance = self.get_object()
+        if instance.is_deleted:
+            return Response(
+                {'error': 'This customer account is already deleted.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         cid = instance.id
         customer_label = instance.full_name or instance.email or f'Customer #{cid}'
         prev_active = instance.is_active
+        now = timezone.now()
 
         undo_action_id = str(uuid.uuid4())
+        msg = f'Customer "{customer_label}" deleted successfully.'
         UndoAction.objects.create(
             action_id=undo_action_id,
             action_type='CUSTOMER_DELETE',
@@ -292,6 +363,7 @@ class CustomerDetailView(generics.RetrieveUpdateDestroyAPIView):
             admin_id=str(request.admin_user.get('_id', '')),
             affected_record_id=str(cid),
             affected_record_type='User',
+            description=msg,
             previous_state={'is_active': prev_active, 'is_deleted': False},
             restoration_data={
                 'id': cid,
@@ -303,10 +375,15 @@ class CustomerDetailView(generics.RetrieveUpdateDestroyAPIView):
                 'gender': instance.gender,
                 'whatsapp_number': instance.whatsapp_number,
                 'admin_notes': instance.admin_notes,
-                'password': instance.password,
             },
-            expiry_at=timezone.now() + timezone.timedelta(seconds=5),
+            expiry_at=now + timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
         )
+
+        # Always soft-delete so customer orders, payments, guardian data, and undo restoration stay intact.
+        instance.is_deleted = True
+        instance.deleted_at = now
+        instance.is_active = False
+        instance.save(update_fields=['is_deleted', 'deleted_at', 'is_active', 'updated_at'])
 
         # Audit log
         try:
@@ -316,30 +393,20 @@ class CustomerDetailView(generics.RetrieveUpdateDestroyAPIView):
                 'admin_id': str(request.admin_user.get('_id', '')),
                 'action': 'CUSTOMER_DELETED',
                 'customer_id': cid,
-                'customer_email': instance.email,
-                'timestamp': timezone.now(),
+                'record_type': 'User',
+                'record_id': str(cid),
+                'status': 'pending_undo',
+                'timestamp': now,
             })
         except Exception:
             pass
-
-        # If explicit ?soft=true query param is provided, perform soft-delete
-        if request.query_params.get('soft', '').lower() == 'true':
-            instance.is_deleted = True
-            instance.deleted_at = timezone.now()
-            instance.is_active = False
-            instance.save(update_fields=['is_deleted', 'deleted_at', 'is_active', 'updated_at'])
-            msg = f'Customer "{customer_label}" soft-deleted successfully.'
-        else:
-            # Perform actual database deletion so the row is removed from PostgreSQL accounts_user
-            instance.delete()
-            msg = f'Customer "{customer_label}" deleted successfully from database.'
 
         response_data = {
             'message': msg,
             'customer_id': cid,
             'undo': {
                 'action_id': undo_action_id,
-                'expires_in_seconds': 5,
+                'expires_in_seconds': UNDO_WINDOW_SECONDS,
             },
         }
 
@@ -386,7 +453,7 @@ class CustomerRestoreView(APIView):
 
         return Response({
             'message': f'Customer "{customer.full_name or customer.email}" restored successfully.',
-            'customer': AdminCustomerDetailSerializer(customer).data,
+            'customer': AdminCustomerDetailSerializer(customer, context={'request': request}).data,
         }, status=status.HTTP_200_OK)
 
 
@@ -463,9 +530,10 @@ class CustomerBanCreateView(generics.GenericAPIView):
             admin_id=str(request.admin_user.get('_id', '')),
             affected_record_id=str(ban.id),
             affected_record_type='CustomerBanHistory',
+            description=f'Customer "{user.full_name or user.email}" banned ({ban_type}).',
             previous_state={'unbanned_at': None, 'superseded_bans': previous_active_bans},
             restoration_data={'unbanned_at': None},
-            expiry_at=timezone.now() + timezone.timedelta(seconds=5),
+            expiry_at=timezone.now() + timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
         )
 
         # Audit log
@@ -490,7 +558,7 @@ class CustomerBanCreateView(generics.GenericAPIView):
         }
         response_payload['undo'] = {
             'action_id': undo_action_id,
-            'expires_in_seconds': 5,
+            'expires_in_seconds': UNDO_WINDOW_SECONDS,
         }
 
         return Response(response_payload, status=status.HTTP_201_CREATED)
@@ -569,55 +637,41 @@ class CustomerUnbanDirectView(APIView):
 
         return Response({
             'message': f'Customer "{user.full_name or user.email}" unbanned successfully.',
-            'customer': AdminCustomerDetailSerializer(user).data,
+            'customer': AdminCustomerDetailSerializer(user, context={'request': request}).data,
         }, status=status.HTTP_200_OK)
 
 
 # ============================================================================
-# CSV Export for Customers
+# CSV Export for Customers (Streaming, UTF-8 BOM, Formula-Injection Safe)
 # ============================================================================
+
+class _EchoWriter:
+    """Pseudo-buffer that returns the written value for StreamingHttpResponse."""
+    def write(self, value):
+        return value
+
 
 @method_decorator(never_cache, name='dispatch')
 class CustomerExportCsvView(APIView):
     """
     GET /api/admin-portal/customers/export.csv
-    Exports filtered customer list as CSV.
+    Streams filtered customer records as UTF-8 BOM CSV with full customer info,
+    every unique order shipping/billing address (one row per customer-address pair
+    so no addresses are dropped), and guardian details (RBAC-checked, no OTP fields).
     """
     authentication_classes = []
     permission_classes = [IsMongoDBAdminAuthenticated]
 
     def get(self, request):
-        queryset = User.objects.all().prefetch_related('orders', 'ban_history').order_by('-created_at')
+        from .serializers import (
+            _can_admin_view_guardian,
+            _extract_unique_shipping_addresses,
+            _get_guardian_object,
+        )
+        from utils.security_validation import sanitize_csv_cell
 
-        status_filter = request.query_params.get('status', 'all').strip().lower()
-        now = timezone.now()
-
-        active_ban_user_ids = CustomerBanHistory.objects.filter(
-            unbanned_at__isnull=True
-        ).filter(
-            Q(expires_at__isnull=True) | Q(expires_at__gt=now)
-        ).values_list('user_id', flat=True)
-
-        if status_filter == 'deleted':
-            queryset = queryset.filter(is_deleted=True)
-        elif status_filter == 'banned':
-            queryset = queryset.filter(is_deleted=False, id__in=active_ban_user_ids)
-        elif status_filter == 'active':
-            queryset = queryset.filter(is_deleted=False, is_active=True).exclude(id__in=active_ban_user_ids)
-        elif status_filter == 'inactive':
-            queryset = queryset.filter(is_deleted=False, is_active=False).exclude(id__in=active_ban_user_ids)
-        else:
-            include_deleted = request.query_params.get('include_deleted', 'false').lower() == 'true'
-            if not include_deleted:
-                queryset = queryset.filter(is_deleted=False)
-
-        search = request.query_params.get('search', '').strip()
-        if search:
-            queryset = queryset.filter(
-                Q(full_name__icontains=search) |
-                Q(email__icontains=search) |
-                Q(phone__icontains=search)
-            )
+        queryset = User.objects.all().select_related('guardian').prefetch_related('orders', 'ban_history')
+        queryset = _apply_customer_filters(queryset, request.query_params)
 
         ids_param = request.query_params.get('ids', '').strip()
         if ids_param:
@@ -628,45 +682,221 @@ class CustomerExportCsvView(APIView):
             if selected_ids:
                 queryset = queryset.filter(id__in=selected_ids)
 
-        output = StringIO()
-        writer = csv.writer(output)
-        writer.writerow([
+        include_guardian = _can_admin_view_guardian(request)
+
+        # Audit log for sensitive export (never log customer or guardian PII)
+        try:
+            from apps.admin_auth.mongo import get_admin_logs_collection
+            get_admin_logs_collection().insert_one({
+                'admin': getattr(request, 'admin_user', {}).get('username', 'admin'),
+                'admin_id': str(getattr(request, 'admin_user', {}).get('_id', '')),
+                'action': 'CUSTOMERS_EXPORTED_CSV',
+                'filters': {
+                    'status': request.query_params.get('status', 'all'),
+                    'gender': request.query_params.get('gender', ''),
+                    'age_group': request.query_params.get('age_group', ''),
+                    'has_guardian': request.query_params.get('has_guardian', ''),
+                    'consent': request.query_params.get('consent', ''),
+                    'has_search': bool(request.query_params.get('search', '').strip()),
+                    'selected_ids_count': len(ids_param.split(',')) if ids_param else 0,
+                },
+                'timestamp': timezone.now(),
+            })
+        except Exception:
+            pass
+
+        headers = [
+            # Basic customer info
             'Customer ID',
             'Full Name',
             'Email',
-            'Phone',
-            'Status',
+            'Phone Number',
+            'WhatsApp Country Code',
+            'WhatsApp Number',
+            'Date of Birth',
+            'Age',
+            'Age Category',
+            'Gender',
+            'Account Status',
+            'Is Active',
+            'Is Deleted',
+            'Deleted At',
+            'Registration Date',
+            'Updated Date',
+            # Order summary
             'Total Orders',
-            'Total Spent (BDT)',
-            'Registered Date',
+            'Total Spent (INR)',
             'Last Order Date',
+            # Address info (actual fields from orders_order; 1 row per unique address)
+            'Address Index',
+            'Total Unique Addresses',
+            'Address Source Order ID',
+            'Recipient Name',
+            'Delivery Phone',
+            'Shipping Address',
+            'Billing Address',
+            'City',
+            'PIN Code',
+            'Address Last Used At',
+            # Guardian / Parent info (no removed OTP fields)
+            'Guardian Status',
+            'Guardian Name',
+            'Guardian Email',
+            'Guardian Phone',
+            'Guardian Relationship',
+            'Consent Version',
+            'Consent IP Address',
+            'Consent User Agent',
+            'Consent Created Date',
+            'Consent Updated Date',
+            'Consent Withdrawal Date',
+            'Withdrawal Reason',
+            'Guardian Order Placed Notification',
+            'Guardian Order Status Notification',
+            'Guardian Payment Notification',
+            # Communication preferences & admin notes
+            'Transactional Email Consent',
+            'Transactional WhatsApp Consent',
+            'Marketing Consent',
             'Admin Notes',
-        ])
+        ]
 
-        from utils.security_validation import sanitize_csv_cell
-        for u in queryset:
-            orders = list(u.orders.all())
+        def _fmt_dt(val):
+            return val.strftime('%Y-%m-%d %H:%M') if val else ''
+
+        def _fmt_bool(val):
+            if val is None:
+                return ''
+            return 'Yes' if val else 'No'
+
+        def _format_customer_rows(u, writer):
+            orders = list(u.orders.all()) if hasattr(u.orders, 'all') else []
             total_orders = len(orders)
             total_spent = sum(float(o.total_amount) for o in orders if o.status != 'CANCELLED')
-            last_order = sorted(orders, key=lambda o: o.created_at, reverse=True)[0] if orders else None
-            last_order_str = last_order.created_at.strftime('%Y-%m-%d %H:%M') if last_order else 'N/A'
+            last_order = max(orders, key=lambda o: o.created_at) if orders else None
+            last_order_str = _fmt_dt(last_order.created_at) if last_order else ''
 
-            writer.writerow([
+            addresses = _extract_unique_shipping_addresses(u) if orders else []
+            total_addrs = len(addresses)
+
+            guardian = _get_guardian_object(u)
+            if not guardian:
+                guardian_status = 'MISSING' if getattr(u, 'is_under_18', False) else 'NOT_APPLICABLE'
+            elif guardian.withdrawn_at is not None:
+                guardian_status = 'WITHDRAWN'
+            else:
+                guardian_status = 'PROVIDED'
+
+            if guardian and include_guardian:
+                guardian_cols = [
+                    guardian_status,
+                    sanitize_csv_cell(guardian.guardian_name),
+                    sanitize_csv_cell(guardian.guardian_email),
+                    sanitize_csv_cell(guardian.guardian_phone),
+                    sanitize_csv_cell(guardian.get_relationship_display() if hasattr(guardian, 'get_relationship_display') else guardian.relationship),
+                    sanitize_csv_cell(guardian.consent_version),
+                    sanitize_csv_cell(guardian.consent_ip_address or ''),
+                    sanitize_csv_cell((guardian.consent_user_agent or '').replace('\r', ' ').replace('\n', ' ')),
+                    _fmt_dt(guardian.created_at),
+                    _fmt_dt(guardian.updated_at),
+                    _fmt_dt(guardian.withdrawn_at),
+                    sanitize_csv_cell((guardian.withdrawal_reason or '').replace('\r', ' ').replace('\n', ' ')),
+                    _fmt_bool(guardian.notify_order_placed),
+                    _fmt_bool(guardian.notify_order_status),
+                    _fmt_bool(guardian.notify_payment),
+                ]
+            else:
+                guardian_cols = [guardian_status] + [''] * 14
+
+            gender_display = ''
+            if getattr(u, 'gender', ''):
+                gender_display = u.get_gender_display() if hasattr(u, 'get_gender_display') else u.gender
+
+            dob_val = getattr(u, 'date_of_birth', None)
+            age_val = getattr(u, 'age', None)
+            age_out = age_val if isinstance(age_val, int) else ''
+            age_cat = getattr(u, 'age_category', '') if isinstance(getattr(u, 'age_category', ''), str) else ''
+
+            base_prefix = [
                 u.id,
-                sanitize_csv_cell(u.full_name or 'N/A'),
-                sanitize_csv_cell(u.email),
-                sanitize_csv_cell(u.phone or 'N/A'),
+                sanitize_csv_cell(u.full_name or ''),
+                sanitize_csv_cell(u.email or ''),
+                sanitize_csv_cell(u.phone or ''),
+                sanitize_csv_cell(getattr(u, 'whatsapp_country_code', '') or ''),
+                sanitize_csv_cell(getattr(u, 'whatsapp_number', '') or ''),
+                dob_val.isoformat() if dob_val else '',
+                age_out,
+                sanitize_csv_cell(age_cat),
+                sanitize_csv_cell(gender_display),
                 sanitize_csv_cell(u.account_status),
+                _fmt_bool(getattr(u, 'is_active', True)),
+                _fmt_bool(getattr(u, 'is_deleted', False)),
+                _fmt_dt(getattr(u, 'deleted_at', None)),
+                _fmt_dt(getattr(u, 'created_at', None)),
+                _fmt_dt(getattr(u, 'updated_at', None)),
                 total_orders,
                 f"{total_spent:.2f}",
-                u.created_at.strftime('%Y-%m-%d %H:%M') if u.created_at else 'N/A',
                 last_order_str,
-                sanitize_csv_cell((u.admin_notes or '').replace('\n', ' ')),
-            ])
+            ]
 
-        filename = f"customers_export_{timezone.now().strftime('%Y%m%d_%H%M%S')}.csv"
-        response = HttpResponse(output.getvalue(), content_type='text/csv; charset=utf-8')
+            tail_cols = guardian_cols + [
+                _fmt_bool(getattr(u, 'consent_email_transactional', None)),
+                _fmt_bool(getattr(u, 'consent_whatsapp_transactional', None)),
+                _fmt_bool(getattr(u, 'consent_marketing', None)),
+                sanitize_csv_cell((getattr(u, 'admin_notes', '') or '').replace('\r', ' ').replace('\n', ' ')),
+            ]
+
+            if addresses:
+                for idx, addr in enumerate(addresses, start=1):
+                    addr_cols = [
+                        idx,
+                        total_addrs,
+                        addr['order_id'],
+                        sanitize_csv_cell(addr['recipient_name']),
+                        sanitize_csv_cell(addr['phone']),
+                        sanitize_csv_cell(addr['address'].replace('\r', ' ').replace('\n', ' ')),
+                        sanitize_csv_cell(addr['billing_address'].replace('\r', ' ').replace('\n', ' ')),
+                        sanitize_csv_cell(addr['city']),
+                        sanitize_csv_cell(addr['pincode']),
+                        _fmt_dt(addr['last_used_at']),
+                    ]
+                    yield writer.writerow(base_prefix + addr_cols + tail_cols)
+            else:
+                addr_cols = ['', 0, '', '', '', '', '', '', '', '']
+                yield writer.writerow(base_prefix + addr_cols + tail_cols)
+
+        def _row_generator():
+            pseudo_buffer = _EchoWriter()
+            writer = csv.writer(pseudo_buffer)
+            # UTF-8 BOM for Microsoft Excel compatibility
+            yield '\ufeff'
+            yield writer.writerow(headers)
+
+            # Stream in prefetched batches to preserve select_related/prefetch_related (no N+1)
+            # while bounding memory on large customer datasets.
+            if hasattr(queryset, 'values_list'):
+                ordered_ids = list(queryset.values_list('id', flat=True))
+                batch_size = 200
+                for start in range(0, len(ordered_ids), batch_size):
+                    batch_ids = ordered_ids[start:start + batch_size]
+                    batch_qs = (
+                        User.objects.filter(id__in=batch_ids)
+                        .select_related('guardian')
+                        .prefetch_related('orders', 'ban_history')
+                    )
+                    by_id = {obj.id: obj for obj in batch_qs}
+                    for cid in batch_ids:
+                        u = by_id.get(cid)
+                        if u is not None:
+                            yield from _format_customer_rows(u, writer)
+            else:
+                for u in queryset:
+                    yield from _format_customer_rows(u, writer)
+
+        filename = f"peekpage_customers_{timezone.now().strftime('%Y-%m-%d')}.csv"
+        response = StreamingHttpResponse(_row_generator(), content_type='text/csv; charset=utf-8')
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        response['X-Content-Type-Options'] = 'nosniff'
         return response
 
 
@@ -740,6 +970,7 @@ class CustomerBulkActionView(APIView):
         results = []
         succeeded_count = 0
         failed_count = 0
+        bulk_deleted_snapshots = []
 
         for cid in ids:
             try:
@@ -748,6 +979,16 @@ class CustomerBulkActionView(APIView):
                     label = customer.full_name or customer.email or f'Customer #{cid}'
 
                     if action == 'delete':
+                        if customer.is_deleted:
+                            failed_count += 1
+                            results.append({'id': cid, 'label': label, 'status': 'failed', 'message': 'Customer is already deleted.'})
+                            continue
+                        prev_active = customer.is_active
+                        bulk_deleted_snapshots.append({'id': customer.id, 'is_active': prev_active})
+                        customer.is_deleted = True
+                        customer.deleted_at = timezone.now()
+                        customer.is_active = False
+                        customer.save(update_fields=['is_deleted', 'deleted_at', 'is_active', 'updated_at'])
                         try:
                             from apps.admin_auth.mongo import get_admin_logs_collection
                             get_admin_logs_collection().insert_one({
@@ -755,24 +996,16 @@ class CustomerBulkActionView(APIView):
                                 'admin_id': admin_id,
                                 'action': 'CUSTOMER_DELETED',
                                 'customer_id': customer.id,
-                                'customer_email': customer.email,
+                                'record_type': 'User',
+                                'record_id': str(customer.id),
                                 'bulk': True,
+                                'status': 'pending_undo',
                                 'timestamp': timezone.now(),
                             })
                         except Exception:
                             pass
-
-                        if request.data.get('soft') is True:
-                            customer.is_deleted = True
-                            customer.deleted_at = timezone.now()
-                            customer.is_active = False
-                            customer.save(update_fields=['is_deleted', 'deleted_at', 'is_active', 'updated_at'])
-                            succeeded_count += 1
-                            results.append({'id': cid, 'label': label, 'status': 'success', 'message': 'Soft-deleted successfully.'})
-                        else:
-                            customer.delete()
-                            succeeded_count += 1
-                            results.append({'id': cid, 'label': label, 'status': 'success', 'message': 'Deleted successfully from database.'})
+                        succeeded_count += 1
+                        results.append({'id': cid, 'label': label, 'status': 'success', 'message': 'Deleted successfully (30s undo available).'})
 
                     elif action == 'ban':
                         if customer.is_deleted:
@@ -847,13 +1080,32 @@ class CustomerBulkActionView(APIView):
                 failed_count += 1
                 results.append({'id': cid, 'label': f'Customer #{cid}', 'status': 'failed', 'message': 'Customer not found.'})
 
-        return Response(
-            {
-                'total': len(ids),
-                'succeeded_count': succeeded_count,
-                'failed_count': failed_count,
-                'results': results,
-            },
-            status=status.HTTP_200_OK,
-        )
+        response_body = {
+            'total': len(ids),
+            'succeeded_count': succeeded_count,
+            'failed_count': failed_count,
+            'results': results,
+        }
+        if action == 'delete' and bulk_deleted_snapshots:
+            bulk_undo_id = str(uuid.uuid4())
+            bulk_msg = f'{len(bulk_deleted_snapshots)} customer(s) deleted successfully.'
+            UndoAction.objects.create(
+                action_id=bulk_undo_id,
+                action_type='BULK_CUSTOMER_DELETE',
+                admin_username=admin_username,
+                admin_id=admin_id,
+                affected_record_id=','.join(str(x['id']) for x in bulk_deleted_snapshots)[:100],
+                affected_record_type='UserBulk',
+                description=bulk_msg,
+                previous_state={'items': bulk_deleted_snapshots},
+                restoration_data={'count': len(bulk_deleted_snapshots)},
+                expiry_at=timezone.now() + timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
+            )
+            response_body['message'] = bulk_msg
+            response_body['undo'] = {
+                'action_id': bulk_undo_id,
+                'expires_in_seconds': UNDO_WINDOW_SECONDS,
+            }
+
+        return Response(response_body, status=status.HTTP_200_OK)
 

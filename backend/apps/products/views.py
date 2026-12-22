@@ -28,6 +28,22 @@ from .serializers import (
     CollectionSerializer,
     CollectionCreateUpdateSerializer,
 )
+from .pricing_service import (
+    PricingCalculationError,
+    PricingValidationError,
+    _load_global_tiers_by_size,
+    bulk_update_poster_pricing,
+    calculate_cart_pricing,
+    calculate_poster_price,
+    copy_poster_pricing,
+    get_default_pricing_payload,
+    get_global_pricing_table,
+    serialize_cart_pricing_breakdown,
+    serialize_price_breakdown,
+    serialize_size_pricings,
+    sync_poster_pricing,
+    update_global_pricing_table,
+)
 from apps.admin_auth.permissions import IsMongoDBAdminAuthenticated
 from utils.rate_limiting import TokenBucketThrottle
 
@@ -42,9 +58,11 @@ class PosterPagination(PageNumberPagination):
     max_page_size = 100
 
 
+@method_decorator(never_cache, name='dispatch')
 class PublicPosterListView(generics.ListAPIView):
     """
     GET /api/products/ - List public product catalog.
+    Supports optional ?ids=1,2,3 to fetch fresh pricing/metadata for cart items.
     """
     permission_classes = [AllowAny]
     serializer_class = PosterSerializer
@@ -52,33 +70,209 @@ class PublicPosterListView(generics.ListAPIView):
     throttle_classes = [TokenBucketThrottle]
     token_bucket_scope = 'product_search'
 
-    def get_queryset(self):
-        queryset = Poster.objects.filter(is_active=True, is_archived=False).select_related('category_fk').prefetch_related('collection_items')
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        try:
+            context['global_grouped'] = _load_global_tiers_by_size(include_inactive=False)
+        except Exception:
+            context['global_grouped'] = None
+        return context
 
-        category_slug = self.request.query_params.get('category')
-        if category_slug:
-            queryset = queryset.filter(category_fk__slug=category_slug)
+    def get_queryset(self):
+        queryset = (
+            Poster.objects.filter(is_active=True, is_archived=False)
+            .select_related('category_fk')
+            .prefetch_related('collection_items', 'size_pricings__tiers', 'categories')
+        )
+
+        ids_param = self.request.query_params.get('ids', '').strip()
+        if ids_param:
+            parsed_ids = []
+            for raw in ids_param.split(','):
+                raw = raw.strip()
+                if raw.isdigit():
+                    parsed_ids.append(int(raw))
+            if parsed_ids:
+                queryset = queryset.filter(pk__in=parsed_ids[:50])
+            else:
+                return queryset.none()
+
+        # Supports single or comma-separated multi-category filter via ?category= or ?categories=
+        raw_cat_filter = (
+            self.request.query_params.get('categories')
+            or self.request.query_params.get('category')
+            or ''
+        ).strip()
+        if raw_cat_filter and raw_cat_filter.lower() != 'all':
+            cat_tokens = [tok.strip() for tok in raw_cat_filter.split(',') if tok.strip()]
+            if cat_tokens:
+                cat_q = Q()
+                for tok in cat_tokens:
+                    if tok.isdigit():
+                        cat_q |= (
+                            Q(categories__id=int(tok), categories__is_active=True)
+                            | Q(category_fk__id=int(tok), category_fk__is_active=True)
+                        )
+                    else:
+                        cat_q |= (
+                            Q(categories__slug__iexact=tok, categories__is_active=True)
+                            | Q(categories__name_en__iexact=tok, categories__is_active=True)
+                            | Q(category_fk__slug__iexact=tok, category_fk__is_active=True)
+                            | Q(category_fk__name_en__iexact=tok, category_fk__is_active=True)
+                            | Q(category__iexact=tok)
+                        )
+                queryset = queryset.filter(cat_q).distinct()
 
         search = self.request.query_params.get('search', '').strip()
         if search:
-            queryset = queryset.filter(title__icontains=search)
+            queryset = queryset.filter(
+                Q(title__icontains=search)
+                | Q(bengali_title__icontains=search)
+                | Q(description__icontains=search)
+                | Q(tags__icontains=search)
+                | Q(categories__name_en__icontains=search)
+            ).distinct()
 
         collection_slug = self.request.query_params.get('collection')
         if collection_slug:
             queryset = queryset.filter(collection_items__collection__slug=collection_slug).distinct()
 
-        return queryset.order_by('-created_at')
+        ordering = self.request.query_params.get('ordering', '').strip()
+        allowed_ordering = {
+            'base_price': 'base_price',
+            '-base_price': '-base_price',
+            'created_at': 'created_at',
+            '-created_at': '-created_at',
+            'title': 'title',
+            '-title': '-title',
+        }
+        return queryset.order_by(allowed_ordering.get(ordering, '-created_at'))
 
 
+@method_decorator(never_cache, name='dispatch')
+class PublicCategoryListView(generics.ListAPIView):
+    """
+    GET /api/products/public-categories/
+    Public read-only list of ACTIVE product categories with live active product counts.
+    """
+    permission_classes = [AllowAny]
+    serializer_class = CategorySerializer
+    pagination_class = None
+    throttle_classes = [TokenBucketThrottle]
+    token_bucket_scope = 'product_search'
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context['public_only'] = True
+        return context
+
+    def get_queryset(self):
+        return Category.objects.filter(is_active=True).order_by('display_order', 'name_en')
+
+
+@method_decorator(never_cache, name='dispatch')
 class PublicPosterDetailView(generics.RetrieveAPIView):
     """
     GET /api/products/<pk>/ - Product detail view.
     """
     permission_classes = [AllowAny]
     serializer_class = PosterSerializer
-    queryset = Poster.objects.filter(is_active=True, is_archived=False).select_related('category_fk').prefetch_related('collection_items')
+    queryset = (
+        Poster.objects.filter(is_active=True, is_archived=False)
+        .select_related('category_fk')
+        .prefetch_related('collection_items', 'size_pricings__tiers', 'categories')
+    )
     throttle_classes = [TokenBucketThrottle]
     token_bucket_scope = 'product_detail'
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        try:
+            context['global_grouped'] = _load_global_tiers_by_size(include_inactive=False)
+        except Exception:
+            context['global_grouped'] = None
+        return context
+
+
+@method_decorator(never_cache, name='dispatch')
+class PublicGlobalPricingView(APIView):
+    """
+    GET /api/products/global-pricing/
+    Returns the active shared global pricing table (A5, A4, A3) for standard posters.
+    """
+    permission_classes = [AllowAny]
+    throttle_classes = [TokenBucketThrottle]
+    token_bucket_scope = 'product_detail'
+
+    def get(self, request):
+        return Response({
+            'currency': 'INR',
+            'currency_symbol': '₹',
+            'fetched_at': timezone.now().isoformat(),
+            'size_pricings': get_global_pricing_table(include_inactive=False),
+        }, status=status.HTTP_200_OK)
+
+
+@method_decorator(never_cache, name='dispatch')
+class PublicCalculatePriceView(APIView):
+    """
+    POST /api/products/calculate-price/
+    Centralised server-side price quote endpoint for a single poster, size, and quantity.
+    Accepts optional `cart_size_quantity` (other eligible STANDARD posters of same size in bag).
+    Never trusts frontend-submitted prices.
+    """
+    permission_classes = [AllowAny]
+    throttle_classes = [TokenBucketThrottle]
+    token_bucket_scope = 'product_detail'
+
+    def post(self, request):
+        poster_id = request.data.get('poster_id')
+        size = request.data.get('size', 'A4')
+        quantity = request.data.get('quantity', 1)
+        cart_size_qty = request.data.get('cart_size_quantity', 0)
+
+        try:
+            breakdown = calculate_poster_price(
+                poster_id,
+                size,
+                quantity,
+                existing_cart_qty_for_size=cart_size_qty,
+                enforce_active=True,
+            )
+        except PricingCalculationError as exc:
+            return Response(
+                {'error': exc.detail, 'code': exc.code},
+                status=exc.status_code,
+            )
+        return Response(serialize_price_breakdown(breakdown), status=status.HTTP_200_OK)
+
+
+@method_decorator(never_cache, name='dispatch')
+class PublicCalculateCartPricingView(APIView):
+    """
+    POST /api/products/calculate-cart-pricing/
+    Authoritative mixed-design cart pricing endpoint.
+    Groups eligible STANDARD posters by size across designs and keeps SPECIAL posters fixed.
+    """
+    permission_classes = [AllowAny]
+    throttle_classes = [TokenBucketThrottle]
+    token_bucket_scope = 'product_detail'
+
+    def post(self, request):
+        items = request.data.get('items', [])
+        if not isinstance(items, list):
+            return Response({'error': 'Items must be a list.'}, status=status.HTTP_400_BAD_REQUEST)
+        if len(items) > 30:
+            return Response({'error': 'A cart can contain at most 30 line items.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            result = calculate_cart_pricing(items, enforce_active=True)
+        except PricingCalculationError as exc:
+            return Response(
+                {'error': exc.detail, 'code': exc.code},
+                status=exc.status_code,
+            )
+        return Response(serialize_cart_pricing_breakdown(result), status=status.HTTP_200_OK)
 
 
 # ============================================================================
@@ -123,8 +317,25 @@ class AdminPosterListCreateView(generics.ListCreateAPIView):
     serializer_class = PosterSerializer
     pagination_class = AdminPosterPagination
 
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context['include_disabled_pricing'] = True
+        try:
+            context['global_grouped'] = _load_global_tiers_by_size(include_inactive=False)
+        except Exception:
+            context['global_grouped'] = None
+        return context
+
     def get_queryset(self):
-        qs = Poster.objects.select_related('category_fk').prefetch_related('collection_items').order_by('-created_at')
+        qs = (
+            Poster.objects.select_related('category_fk')
+            .prefetch_related('collection_items', 'size_pricings__tiers', 'categories')
+            .order_by('-created_at')
+        )
+
+        pricing_mode_filter = self.request.query_params.get('pricing_mode', '').strip().upper()
+        if pricing_mode_filter in (Poster.PRICING_MODE_STANDARD, Poster.PRICING_MODE_SPECIAL):
+            qs = qs.filter(pricing_mode=pricing_mode_filter)
 
         status_filter = self.request.query_params.get('status', 'all').strip().lower()
         if status_filter == 'active':
@@ -138,11 +349,16 @@ class AdminPosterListCreateView(generics.ListCreateAPIView):
 
         category_filter = self.request.query_params.get('category', '').strip()
         if category_filter:
-            qs = qs.filter(
-                Q(category__iexact=category_filter) |
-                Q(category_fk__slug__iexact=category_filter) |
-                Q(category_fk__name_en__iexact=category_filter)
-            )
+            if category_filter.isdigit():
+                qs = qs.filter(Q(categories__id=int(category_filter)) | Q(category_fk__id=int(category_filter))).distinct()
+            else:
+                qs = qs.filter(
+                    Q(category__iexact=category_filter) |
+                    Q(category_fk__slug__iexact=category_filter) |
+                    Q(category_fk__name_en__iexact=category_filter) |
+                    Q(categories__slug__iexact=category_filter) |
+                    Q(categories__name_en__iexact=category_filter)
+                ).distinct()
 
         search = self.request.query_params.get('search', '').strip()
         if search:
@@ -186,8 +402,20 @@ class AdminPosterDetailView(generics.RetrieveUpdateDestroyAPIView):
     permission_classes = [IsMongoDBAdminAuthenticated]
     serializer_class = PosterSerializer
 
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context['include_disabled_pricing'] = True
+        try:
+            context['global_grouped'] = _load_global_tiers_by_size(include_inactive=False)
+        except Exception:
+            context['global_grouped'] = None
+        return context
+
     def get_queryset(self):
-        return Poster.objects.select_related('category_fk').prefetch_related('collection_items')
+        return (
+            Poster.objects.select_related('category_fk')
+            .prefetch_related('collection_items', 'size_pricings__tiers', 'categories')
+        )
 
     def perform_update(self, serializer):
         poster = serializer.save()
@@ -211,10 +439,19 @@ class AdminPosterDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     @transaction.atomic
     def destroy(self, request, *args, **kwargs):
-        """Return the undo action_id and 200 (not 204) so the frontend can display the undo toast."""
+        """Archive (soft-delete) the product with a 30-second server-authoritative undo."""
         instance = self.get_object()
-        from apps.undo.models import UndoAction
+        from apps.undo.models import UNDO_WINDOW_SECONDS, UndoAction
+        if instance.is_archived:
+            return Response(
+                {'error': 'This product is already archived/deleted.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        was_active = instance.is_active
+        was_archived = instance.is_archived
         undo_action_id = str(uuid.uuid4())
+        msg = f'Product "{instance.title}" deleted successfully.'
         UndoAction.objects.create(
             action_id=undo_action_id,
             action_type='PRODUCT_DELETE',
@@ -222,38 +459,33 @@ class AdminPosterDetailView(generics.RetrieveUpdateDestroyAPIView):
             admin_id=str(request.admin_user.get('_id', '')),
             affected_record_id=str(instance.id),
             affected_record_type='Poster',
+            description=msg,
             previous_state={
                 'title': instance.title,
-                'description': instance.description,
-                'category': instance.category,
-                'category_fk_id': instance.category_fk_id,
-                'base_price': str(instance.base_price),
-                'stock': instance.stock,
-                'is_active': instance.is_active,
-                'is_archived': instance.is_archived,
-                'image': str(instance.image) if instance.image else None,
+                'is_active': was_active,
+                'is_archived': was_archived,
             },
             restoration_data={'expected_is_active': False, 'expected_is_archived': True},
-            expiry_at=timezone.now() + timezone.timedelta(seconds=5),
+            expiry_at=timezone.now() + timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
         )
+
+        # Soft-delete (archive) so order items, images, and 30s undo remain intact.
+        instance.is_archived = True
+        instance.is_active = False
+        instance.save(update_fields=['is_archived', 'is_active', 'updated_at'])
 
         _write_audit(request.admin_user['username'], 'PRODUCT_DELETED', {
             'poster_id': instance.id,
             'poster_title': instance.title,
+            'record_type': 'Poster',
+            'record_id': str(instance.id),
+            'status': 'pending_undo',
         })
-        from django.db.models import ProtectedError
-        try:
-            instance.delete()
-            msg = f'"{instance.title}" was deleted successfully from the database.'
-        except ProtectedError:
-            instance.is_archived = True
-            instance.is_active = False
-            instance.save(update_fields=['is_archived', 'is_active', 'updated_at'])
-            msg = f'"{instance.title}" is linked to existing order items and was archived to protect sales history.'
 
         return Response({
             'detail': msg,
-            'undo': {'action_id': undo_action_id, 'expires_in_seconds': 5},
+            'message': msg,
+            'undo': {'action_id': undo_action_id, 'expires_in_seconds': UNDO_WINDOW_SECONDS},
         }, status=status.HTTP_200_OK)
 
 
@@ -299,13 +531,247 @@ class AdminPosterDuplicateView(APIView):
             is_new_arrival=False,
             is_best_seller=False,
         )
+        try:
+            copy_poster_pricing(original, copy)
+        except Exception:
+            pass
         _write_audit(request.admin_user['username'], 'PRODUCT_DUPLICATED', {
             'original_id': original.id,
             'copy_id': copy.id,
             'poster_title': original.title,
         })
-        serializer = PosterSerializer(copy, context={'request': request})
+        serializer = PosterSerializer(copy, context={'request': request, 'include_disabled_pricing': True})
         return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+@method_decorator(never_cache, name='dispatch')
+class AdminPricingDefaultsView(APIView):
+    """
+    GET /api/products/manage/pricing-defaults/
+    Returns the initial default poster pricing structure (A5, A4, A3) from the backend
+    so the admin panel never has to hardcode prices.
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+
+    def get(self, request):
+        return Response({
+            'currency': 'INR',
+            'currency_symbol': '₹',
+            'size_pricings': get_default_pricing_payload(),
+        }, status=status.HTTP_200_OK)
+
+
+@method_decorator(never_cache, name='dispatch')
+class AdminPosterPricingDetailView(APIView):
+    """
+    GET       /api/products/manage/<pk>/pricing/ — Fetch full size & tier pricing config.
+    PUT/PATCH /api/products/manage/<pk>/pricing/ — Update dynamic size & tier pricing config.
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+
+    def _get_poster(self, pk):
+        return (
+            Poster.objects.prefetch_related('size_pricings__tiers')
+            .filter(pk=pk)
+            .first()
+        )
+
+    def _serialize(self, poster):
+        fresh_global = _load_global_tiers_by_size(include_inactive=False)
+        size_pricings = serialize_size_pricings(
+            poster,
+            include_disabled=True,
+            global_grouped=fresh_global,
+        )
+        enabled = [sp for sp in size_pricings if sp.get('is_enabled')]
+        available_sizes = [sp['size'] for sp in enabled] or ['A4']
+        starting_price = (
+            f"{min(float(sp['base_price']) for sp in enabled):.2f}"
+            if enabled else f'{poster.base_price:.2f}'
+        )
+        return {
+            'poster_id': poster.id,
+            'poster_title': poster.title,
+            'base_price': f'{poster.base_price:.2f}',
+            'starting_price': starting_price,
+            'available_sizes': available_sizes,
+            'pricing_mode': poster.pricing_mode,
+            'bulk_discount_enabled': poster.bulk_discount_enabled,
+            'allow_individual_purchase': poster.allow_individual_purchase,
+            'allow_bulk_purchase': poster.allow_bulk_purchase,
+            'size_pricings': size_pricings,
+            'updated_at': poster.updated_at.isoformat() if poster.updated_at else None,
+        }
+
+    def get(self, request, pk):
+        poster = self._get_poster(pk)
+        if not poster:
+            return Response({'error': 'Product not found.', 'code': 'not_found'}, status=status.HTTP_404_NOT_FOUND)
+        return Response(self._serialize(poster), status=status.HTTP_200_OK)
+
+    def put(self, request, pk):
+        return self._update(request, pk)
+
+    def patch(self, request, pk):
+        return self._update(request, pk)
+
+    def _update(self, request, pk):
+        poster = self._get_poster(pk)
+        if not poster:
+            return Response({'error': 'Product not found.', 'code': 'not_found'}, status=status.HTTP_404_NOT_FOUND)
+
+        if not isinstance(request.data, dict):
+            return Response({'error': 'Invalid request body.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        size_pricings = request.data.get('size_pricings')
+        if size_pricings is None:
+            return Response(
+                {'error': 'size_pricings is required.', 'code': 'missing_size_pricings'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        pricing_mode = request.data.get('pricing_mode')
+        bulk_enabled = request.data.get('bulk_discount_enabled')
+        allow_individual = request.data.get('allow_individual_purchase')
+        allow_bulk = request.data.get('allow_bulk_purchase')
+        confirm_unusual = bool(request.data.get('confirm_unusual_pricing', False))
+
+        for field_name, val in (
+            ('bulk_discount_enabled', bulk_enabled),
+            ('allow_individual_purchase', allow_individual),
+            ('allow_bulk_purchase', allow_bulk),
+        ):
+            if val is not None and not isinstance(val, bool):
+                return Response({'error': f'`{field_name}` must be a boolean.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            _, warnings = sync_poster_pricing(
+                poster,
+                size_pricings,
+                pricing_mode=pricing_mode,
+                bulk_discount_enabled=bulk_enabled,
+                allow_individual_purchase=allow_individual,
+                allow_bulk_purchase=allow_bulk,
+                confirm_unusual_pricing=confirm_unusual,
+            )
+        except PricingValidationError as exc:
+            body = {'error': exc.detail, 'code': exc.code}
+            if exc.warnings:
+                body['warnings'] = exc.warnings
+            return Response(body, status=status.HTTP_400_BAD_REQUEST)
+
+        _write_audit(request.admin_user['username'], 'PRODUCT_PRICING_UPDATED', {
+            'poster_id': poster.id,
+            'poster_title': poster.title,
+            'pricing_mode': poster.pricing_mode,
+            'base_price': str(poster.base_price),
+            'bulk_discount_enabled': poster.bulk_discount_enabled,
+        })
+
+        refreshed = self._get_poster(pk)
+        payload = self._serialize(refreshed)
+        if warnings:
+            payload['warnings'] = warnings
+        return Response(payload, status=status.HTTP_200_OK)
+
+
+@method_decorator(never_cache, name='dispatch')
+class AdminGlobalPricingView(APIView):
+    """
+    GET       /api/products/manage/global-pricing/ — View shared global pricing table.
+    PUT/PATCH /api/products/manage/global-pricing/ — Update global table (does not touch SPECIAL products).
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+
+    def get(self, request):
+        return Response({
+            'currency': 'INR',
+            'currency_symbol': '₹',
+            'size_pricings': get_global_pricing_table(include_inactive=True),
+        }, status=status.HTTP_200_OK)
+
+    def put(self, request):
+        return self._save(request)
+
+    def patch(self, request):
+        return self._save(request)
+
+    def _save(self, request):
+        if not isinstance(request.data, dict):
+            return Response({'error': 'Invalid request body.'}, status=status.HTTP_400_BAD_REQUEST)
+        sizes_payload = request.data.get('size_pricings')
+        confirm_unusual = bool(request.data.get('confirm_unusual_pricing', False))
+        try:
+            updated_table, warnings = update_global_pricing_table(
+                sizes_payload,
+                confirm_unusual_pricing=confirm_unusual,
+            )
+        except PricingValidationError as exc:
+            body = {'error': exc.detail, 'code': exc.code}
+            if exc.warnings:
+                body['warnings'] = exc.warnings
+            return Response(body, status=status.HTTP_400_BAD_REQUEST)
+
+        _write_audit(request.admin_user['username'], 'GLOBAL_PRICING_UPDATED', {
+            'sizes_updated': [e['size'] for e in updated_table],
+        })
+        payload = {
+            'currency': 'INR',
+            'currency_symbol': '₹',
+            'size_pricings': updated_table,
+            'message': 'Global pricing table updated for all Standard Global Pricing posters.',
+        }
+        if warnings:
+            payload['warnings'] = warnings
+        return Response(payload, status=status.HTTP_200_OK)
+
+
+@method_decorator(never_cache, name='dispatch')
+class AdminBulkPricingActionView(APIView):
+    """
+    POST /api/products/manage/bulk-pricing/
+    Bulk actions:
+      - action='set_mode' with pricing_mode='STANDARD'|'SPECIAL'
+      - action='apply_global'
+      - action='update_special_prices' with size_prices={'A5': '89', 'A4': '129', 'A3': '199'}
+    Returns per-product partial-success results.
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+
+    def post(self, request):
+        if not isinstance(request.data, dict):
+            return Response({'error': 'Invalid request body.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        action = str(request.data.get('action') or '').strip().lower()
+        ids = request.data.get('ids')
+        pricing_mode = request.data.get('pricing_mode')
+        size_prices = request.data.get('size_prices')
+        switch_to_special = request.data.get('switch_to_special', True)
+        if not isinstance(switch_to_special, bool):
+            return Response({'error': '`switch_to_special` must be a boolean.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            report = bulk_update_poster_pricing(
+                action=action,
+                ids=ids,
+                pricing_mode=pricing_mode,
+                size_prices=size_prices,
+                switch_to_special=switch_to_special,
+            )
+        except PricingValidationError as exc:
+            return Response({'error': exc.detail, 'code': exc.code}, status=status.HTTP_400_BAD_REQUEST)
+
+        _write_audit(request.admin_user['username'], 'PRODUCT_BULK_PRICING', {
+            'bulk_action': action,
+            'ids': ids,
+            'succeeded_count': report['succeeded_count'],
+            'failed_count': report['failed_count'],
+        })
+        return Response(report, status=status.HTTP_200_OK)
 
 
 @method_decorator(never_cache, name='dispatch')
@@ -327,10 +793,11 @@ class AdminPosterArchiveView(APIView):
         if action not in ('archive', 'activate'):
             return Response({'error': 'Unknown action.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        from apps.undo.models import UndoAction
+        from apps.undo.models import UNDO_WINDOW_SECONDS, UndoAction
         was_active = poster.is_active
         was_archived = poster.is_archived
         action_id = str(uuid.uuid4())
+        message = f'"{poster.title}" {"archived" if action == "archive" else "activated"}.'
         UndoAction.objects.create(
             action_id=action_id,
             action_type='PRODUCT_ARCHIVE',
@@ -338,12 +805,13 @@ class AdminPosterArchiveView(APIView):
             admin_id=str(request.admin_user.get('_id', '')),
             affected_record_id=str(poster.id),
             affected_record_type='Poster',
+            description=message,
             previous_state={'is_active': was_active, 'is_archived': was_archived},
             restoration_data={
                 'expected_is_active': action == 'activate',
                 'expected_is_archived': action == 'archive',
             },
-            expiry_at=timezone.now() + timezone.timedelta(seconds=5),
+            expiry_at=timezone.now() + timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
         )
 
         poster.is_archived = action == 'archive'
@@ -353,10 +821,10 @@ class AdminPosterArchiveView(APIView):
         _write_audit(request.admin_user['username'], audit_action, {
             'poster_id': poster.id, 'poster_title': poster.title,
         })
-        message = f'"{poster.title}" {"archived" if action == "archive" else "activated"}.'
         return Response({
             'detail': message,
-            'undo': {'action_id': action_id, 'expires_in_seconds': 5},
+            'message': message,
+            'undo': {'action_id': action_id, 'expires_in_seconds': UNDO_WINDOW_SECONDS},
             'is_active': poster.is_active,
             'is_archived': poster.is_archived,
         }, status=status.HTTP_200_OK)
@@ -423,7 +891,19 @@ class AdminPosterBulkActionView(APIView):
         action = str(request.data.get('action') or '').strip().lower()
         raw_ids = request.data.get('ids')
 
-        if action not in {'activate', 'deactivate', 'archive', 'change_category', 'update_flags'}:
+        allowed_actions = {
+            'activate',
+            'deactivate',
+            'archive',
+            'change_category',
+            'assign_category',
+            'replace_category',
+            'add_category',
+            'remove_category',
+            'clear_categories',
+            'update_flags',
+        }
+        if action not in allowed_actions:
             return Response(
                 {'error': 'Unsupported bulk action.'},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -449,13 +929,28 @@ class AdminPosterBulkActionView(APIView):
 
         target_category_name = None
         target_category_obj = None
-        if action == 'change_category':
+        if action in {'change_category', 'assign_category', 'replace_category', 'add_category', 'remove_category'}:
+            raw_cat_id = request.data.get('category_id')
             target_category_name = str(request.data.get('category') or '').strip()
-            if not target_category_name:
-                return Response({'error': 'Target category is required.'}, status=status.HTTP_400_BAD_REQUEST)
-            target_category_obj = Category.objects.filter(name_en__iexact=target_category_name).first()
-            if target_category_obj:
+            if raw_cat_id not in (None, ''):
+                try:
+                    cid = int(raw_cat_id)
+                except (TypeError, ValueError):
+                    return Response({'error': 'Invalid category ID.'}, status=status.HTTP_400_BAD_REQUEST)
+                target_category_obj = Category.objects.filter(pk=cid).first()
+                if not target_category_obj:
+                    return Response({'error': 'Selected category does not exist.'}, status=status.HTTP_404_NOT_FOUND)
                 target_category_name = target_category_obj.name_en
+            elif target_category_name:
+                target_category_obj = Category.objects.filter(
+                    Q(name_en__iexact=target_category_name) | Q(slug__iexact=target_category_name)
+                ).first()
+                if target_category_obj:
+                    target_category_name = target_category_obj.name_en
+                elif action in {'assign_category', 'replace_category', 'add_category', 'remove_category'}:
+                    return Response({'error': 'Selected category does not exist.'}, status=status.HTTP_404_NOT_FOUND)
+            else:
+                return Response({'error': 'Target category is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
         flag_updates = {}
         if action == 'update_flags':
@@ -470,6 +965,7 @@ class AdminPosterBulkActionView(APIView):
         results = []
         succeeded_count = 0
         failed_count = 0
+        bulk_archived_snapshots = []
 
         for pid in ids:
             try:
@@ -498,13 +994,18 @@ class AdminPosterBulkActionView(APIView):
                             failed_count += 1
                             results.append({'id': pid, 'label': label, 'status': 'failed', 'message': 'Product is already archived.'})
                             continue
+                        bulk_archived_snapshots.append({
+                            'id': poster.id,
+                            'is_active': poster.is_active,
+                            'is_archived': poster.is_archived,
+                        })
                         poster.is_archived = True
                         poster.is_active = False
                         poster.save(update_fields=['is_archived', 'is_active', 'updated_at'])
                         succeeded_count += 1
-                        results.append({'id': pid, 'label': label, 'status': 'success', 'message': 'Archived.'})
+                        results.append({'id': pid, 'label': label, 'status': 'success', 'message': 'Archived (30s undo available).'})
 
-                    elif action == 'change_category':
+                    elif action in {'change_category', 'assign_category', 'replace_category'}:
                         if poster.is_archived:
                             failed_count += 1
                             results.append({'id': pid, 'label': label, 'status': 'failed', 'message': 'Cannot change category of an archived product.'})
@@ -514,9 +1015,52 @@ class AdminPosterBulkActionView(APIView):
                         if target_category_obj is not None:
                             poster.category_fk = target_category_obj
                             update_fields.append('category_fk')
+                            poster.categories.set([target_category_obj])
                         poster.save(update_fields=update_fields)
                         succeeded_count += 1
-                        results.append({'id': pid, 'label': label, 'status': 'success', 'message': f'Category changed to {target_category_name}.'})
+                        verb = 'assigned' if action == 'assign_category' else 'replaced with'
+                        results.append({'id': pid, 'label': label, 'status': 'success', 'message': f'Category {verb} {target_category_name}.'})
+
+                    elif action == 'add_category':
+                        if poster.is_archived:
+                            failed_count += 1
+                            results.append({'id': pid, 'label': label, 'status': 'failed', 'message': 'Cannot update categories of an archived product.'})
+                            continue
+                        if poster.category_fk_id and not poster.categories.filter(pk=poster.category_fk_id).exists():
+                            poster.categories.add(poster.category_fk_id)
+                        poster.categories.add(target_category_obj)
+                        if not poster.category_fk_id:
+                            poster.category_fk = target_category_obj
+                            poster.category = target_category_obj.name_en
+                            poster.save(update_fields=['category_fk', 'category', 'updated_at'])
+                        succeeded_count += 1
+                        results.append({'id': pid, 'label': label, 'status': 'success', 'message': f'Added category {target_category_name}.'})
+
+                    elif action == 'remove_category':
+                        if poster.is_archived:
+                            failed_count += 1
+                            results.append({'id': pid, 'label': label, 'status': 'failed', 'message': 'Cannot update categories of an archived product.'})
+                            continue
+                        poster.categories.remove(target_category_obj)
+                        if poster.category_fk_id == target_category_obj.id:
+                            remaining = poster.categories.first()
+                            poster.category_fk = remaining
+                            if remaining:
+                                poster.category = remaining.name_en
+                            poster.save(update_fields=['category_fk', 'category', 'updated_at'])
+                        succeeded_count += 1
+                        results.append({'id': pid, 'label': label, 'status': 'success', 'message': f'Removed category {target_category_name}.'})
+
+                    elif action == 'clear_categories':
+                        if poster.is_archived:
+                            failed_count += 1
+                            results.append({'id': pid, 'label': label, 'status': 'failed', 'message': 'Cannot clear categories of an archived product.'})
+                            continue
+                        poster.categories.clear()
+                        poster.category_fk = None
+                        poster.save(update_fields=['category_fk', 'updated_at'])
+                        succeeded_count += 1
+                        results.append({'id': pid, 'label': label, 'status': 'success', 'message': 'All category assignments cleared.'})
 
                     elif action == 'update_flags':
                         if poster.is_archived:
@@ -539,15 +1083,35 @@ class AdminPosterBulkActionView(APIView):
             'failed_count': failed_count,
         })
 
-        return Response(
-            {
-                'total': len(ids),
-                'succeeded_count': succeeded_count,
-                'failed_count': failed_count,
-                'results': results,
-            },
-            status=status.HTTP_200_OK,
-        )
+        response_body = {
+            'total': len(ids),
+            'succeeded_count': succeeded_count,
+            'failed_count': failed_count,
+            'results': results,
+        }
+        if action == 'archive' and bulk_archived_snapshots:
+            from apps.undo.models import UNDO_WINDOW_SECONDS, UndoAction
+            bulk_undo_id = str(uuid.uuid4())
+            bulk_msg = f'{len(bulk_archived_snapshots)} product(s) deleted/archived successfully.'
+            UndoAction.objects.create(
+                action_id=bulk_undo_id,
+                action_type='BULK_PRODUCT_ARCHIVE',
+                admin_username=request.admin_user['username'],
+                admin_id=str(request.admin_user.get('_id', '')),
+                affected_record_id=','.join(str(x['id']) for x in bulk_archived_snapshots)[:100],
+                affected_record_type='PosterBulk',
+                description=bulk_msg,
+                previous_state={'items': bulk_archived_snapshots},
+                restoration_data={'count': len(bulk_archived_snapshots)},
+                expiry_at=timezone.now() + timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
+            )
+            response_body['message'] = bulk_msg
+            response_body['undo'] = {
+                'action_id': bulk_undo_id,
+                'expires_in_seconds': UNDO_WINDOW_SECONDS,
+            }
+
+        return Response(response_body, status=status.HTTP_200_OK)
 
 
 @method_decorator(never_cache, name='dispatch')
@@ -675,6 +1239,8 @@ class CategoryDetailView(generics.RetrieveUpdateDestroyAPIView):
 
         self.undo_action_id = str(uuid.uuid4())
         poster_ids = list(instance.posters.values_list('id', flat=True))
+        m2m_poster_ids = list(instance.posters.values_list('id', flat=True))
+        from apps.undo.models import UNDO_WINDOW_SECONDS
         UndoAction.objects.create(
             action_id=self.undo_action_id,
             action_type='CATEGORY_DELETE',
@@ -682,6 +1248,7 @@ class CategoryDetailView(generics.RetrieveUpdateDestroyAPIView):
             admin_id=str(self.request.admin_user.get('_id', '')),
             affected_record_id=str(instance.id),
             affected_record_type='Category',
+            description=f'Category "{instance.name_en}" deleted successfully.',
             previous_state={
                 'name_en': instance.name_en,
                 'name_bn': instance.name_bn,
@@ -691,9 +1258,10 @@ class CategoryDetailView(generics.RetrieveUpdateDestroyAPIView):
                 'is_active': instance.is_active,
                 'thumbnail': instance.thumbnail.name if instance.thumbnail else None,
                 'poster_ids': poster_ids,
+                'm2m_poster_ids': m2m_poster_ids,
             },
             restoration_data={'is_active': instance.is_active},
-            expiry_at=timezone.now() + timezone.timedelta(seconds=5),
+            expiry_at=timezone.now() + timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
         )
         try:
             get_admin_logs_collection().insert_one({
@@ -710,11 +1278,68 @@ class CategoryDetailView(generics.RetrieveUpdateDestroyAPIView):
     @transaction.atomic
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
+        reassign_to_raw = request.query_params.get('reassign_to') or (
+            request.data.get('reassign_to') if isinstance(request.data, dict) else None
+        )
+        mode = str(
+            request.query_params.get('mode')
+            or (request.data.get('mode') if isinstance(request.data, dict) else '')
+            or 'remove'
+        ).strip().lower()
+
+        affected_posters = list(
+            Poster.objects.filter(
+                Q(categories=instance) | Q(category_fk=instance) | Q(category__iexact=instance.name_en)
+            ).distinct()
+        )
+        affected_count = len(affected_posters)
+
+        target_cat = None
+        if reassign_to_raw not in (None, ''):
+            try:
+                target_id = int(reassign_to_raw)
+            except (TypeError, ValueError):
+                return Response({'error': 'Invalid target category ID for reassignment.'}, status=status.HTTP_400_BAD_REQUEST)
+            if target_id == instance.id:
+                return Response({'error': 'Cannot reassign products to the category being deleted.'}, status=status.HTTP_400_BAD_REQUEST)
+            target_cat = Category.objects.filter(pk=target_id).first()
+            if not target_cat:
+                return Response({'error': 'Target category for reassignment was not found.'}, status=status.HTTP_404_NOT_FOUND)
+        elif mode == 'block' and affected_count > 0:
+            return Response(
+                {'error': f'Cannot delete "{instance.name_en}" while {affected_count} product(s) are assigned. Reassign or remove them first.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Safely reassign or unlink products — NEVER delete products!
+        for poster in affected_posters:
+            poster.categories.remove(instance)
+            if target_cat is not None:
+                poster.categories.add(target_cat)
+                if poster.category_fk_id == instance.id or poster.category.lower() == instance.name_en.lower():
+                    poster.category_fk = target_cat
+                    poster.category = target_cat.name_en
+                    poster.save(update_fields=['category_fk', 'category', 'updated_at'])
+            elif poster.category_fk_id == instance.id:
+                fallback = poster.categories.first()
+                poster.category_fk = fallback
+                if fallback:
+                    poster.category = fallback.name_en
+                poster.save(update_fields=['category_fk', 'category', 'updated_at'])
+
+        deleted_name = instance.name_en
         self.perform_destroy(instance)
+        detail = (
+            f'Category "{deleted_name}" deleted. {affected_count} product(s) reassigned to "{target_cat.name_en}".'
+            if target_cat is not None and affected_count > 0
+            else f'Category "{deleted_name}" deleted. Products were kept safely.'
+        )
         return Response({
-            'message': f'Category "{instance.name_en}" deleted.',
+            'message': detail,
+            'affected_products': affected_count,
+            'reassigned_to': target_cat.name_en if target_cat else None,
             'undo_action_id': self.undo_action_id,
-            'expires_in_seconds': 5,
+            'expires_in_seconds': 30,
         }, status=status.HTTP_200_OK)
 
 
@@ -815,6 +1440,7 @@ class CollectionDetailView(generics.RetrieveUpdateDestroyAPIView):
             admin_id=str(self.request.admin_user.get('_id', '')),
             affected_record_id=str(instance.id),
             affected_record_type='Collection',
+            description=f'Collection "{instance.name_en}" deleted successfully.',
             previous_state={
                 'name_en': instance.name_en,
                 'name_bn': instance.name_bn,
@@ -828,7 +1454,7 @@ class CollectionDetailView(generics.RetrieveUpdateDestroyAPIView):
                 'items': items,
             },
             restoration_data={'is_active': instance.is_active},
-            expiry_at=timezone.now() + timezone.timedelta(seconds=5),
+            expiry_at=timezone.now() + timezone.timedelta(seconds=30),
         )
         try:
             get_admin_logs_collection().insert_one({
@@ -849,7 +1475,7 @@ class CollectionDetailView(generics.RetrieveUpdateDestroyAPIView):
         return Response({
             'message': f'Collection "{instance.name_en}" deleted.',
             'undo_action_id': self.undo_action_id,
-            'expires_in_seconds': 5,
+            'expires_in_seconds': 30,
         }, status=status.HTTP_200_OK)
 
 

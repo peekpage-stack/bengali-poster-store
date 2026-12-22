@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Package, RefreshCw, ShoppingBag } from 'lucide-react';
+import { ArrowRight, ExternalLink, Package, RefreshCw, ShoppingBag } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import DeliveryBoyAnimation from '../components/DeliveryBoyAnimation';
 import { ordersApi } from '../services/api';
-import { formatOrderAmount, formatOrderDate, getOrderStatusInfo } from '../utils/orderStatus';
+import { formatOrderAmount, formatOrderDate, getOrderStatusInfo, isSafeTrackingUrl } from '../utils/orderStatus';
 
 function getOrderError(error) {
   const status = error?.response?.status;
@@ -86,6 +87,21 @@ export default function MyOrders() {
     };
   }, [customerId, page, retryVersion]);
 
+  // Lightweight polling (20s while visible) + refresh on tab return
+  useEffect(() => {
+    const refreshIfVisible = () => {
+      if (document.visibilityState === 'visible') {
+        setRetryVersion((version) => version + 1);
+      }
+    };
+    const timer = setInterval(refreshIfVisible, 20000);
+    document.addEventListener('visibilitychange', refreshIfVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshIfVisible);
+    };
+  }, []);
+
   const isLoading = result.customerId !== customerId || result.loading;
   const retry = () => {
     setResult((previous) => ({ ...previous, loading: true, error: '' }));
@@ -156,7 +172,7 @@ export default function MyOrders() {
               return (
                 <article
                   key={order.id}
-                  className="rounded-2xl border border-surface-container bg-surface-container-lowest p-4 shadow-subtle sm:p-6"
+                  className="atelier-card rounded-2xl p-4 sm:p-6"
                 >
                   <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                     <div className="min-w-0">
@@ -168,11 +184,17 @@ export default function MyOrders() {
                       </div>
                       <p className="mt-1 text-xs text-on-surface-variant">
                         Placed {formatOrderDate(order.created_at)}
+                        {order.latest_status_at && ` · Updated ${formatOrderDate(order.latest_status_at)}`}
                       </p>
                     </div>
                     <p className="font-headline text-lg font-semibold text-primary">
                       {formatOrderAmount(order.total_amount)}
                     </p>
+                  </div>
+
+                  {/* Status-Driven Delivery Boy / Fulfilment Animation */}
+                  <div className="mt-4">
+                    <DeliveryBoyAnimation status={order.status} updatedAt={order.latest_status_at || order.updated_at} compact />
                   </div>
 
                   <div className="mt-4 divide-y divide-surface-container">
@@ -225,6 +247,16 @@ export default function MyOrders() {
                     >
                       Track order
                     </Link>
+                    {isSafeTrackingUrl(order.tracking_url) && (
+                      <a
+                        href={order.tracking_url.trim()}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/8 px-3.5 py-2 text-xs font-semibold text-primary hover:bg-primary/15"
+                      >
+                        Track Your Order <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    )}
                   </div>
                 </article>
               );

@@ -1,23 +1,39 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { useAdminAuth } from '../context/AdminAuthContext';
+import InteractiveCaptcha from '../components/InteractiveCaptcha.jsx';
 
 export default function AdminLogin() {
   const { admin, login } = useAdminAuth();
   const navigate = useNavigate();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [captcha, setCaptcha] = useState({ challengeId: '', selectedIds: [], isComplete: false });
+  const [captchaReset, setCaptchaReset] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  const handleCaptchaChange = useCallback((state) => {
+    setCaptcha(state);
+  }, []);
 
   if (admin) return <Navigate to="/" replace />;
 
   const submit = async (e) => {
     e.preventDefault();
+    if (!captcha.isComplete) {
+      setError('Please complete the security CAPTCHA verification before signing in.');
+      return;
+    }
     setBusy(true);
     setError('');
     try {
-      await login({ username, password });
+      await login({
+        username,
+        password,
+        captchaId: captcha.challengeId,
+        captchaSelection: captcha.selectedIds,
+      });
       navigate('/', { replace: true });
     } catch (err) {
       setError(
@@ -26,6 +42,8 @@ export default function AdminLogin() {
         err.message ||
         'Authentication failed. Please verify your credentials.'
       );
+      // Always refresh challenge on failure to prevent replay
+      setCaptchaReset((value) => value + 1);
     } finally {
       setBusy(false);
     }
@@ -72,7 +90,14 @@ export default function AdminLogin() {
               autoComplete="current-password"
             />
           </div>
-          <button className="btn btn-primary w-full" disabled={busy}>
+
+          <InteractiveCaptcha
+            resetSignal={captchaReset}
+            onChange={handleCaptchaChange}
+            disabled={busy}
+          />
+
+          <button className="btn btn-primary w-full" disabled={busy || !captcha.isComplete}>
             {busy ? 'Signing in…' : 'Sign in to Admin Panel'}
           </button>
         </div>

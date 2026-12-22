@@ -16,7 +16,17 @@ import {
 
 const AuthContext = createContext(null);
 
-function getAuthFailure(error) {
+function formatRetryWait(seconds) {
+  const totalSeconds = Number.parseInt(seconds, 10);
+  if (!Number.isFinite(totalSeconds) || totalSeconds <= 0) return '';
+  if (totalSeconds >= 60) {
+    const minutes = Math.max(1, Math.ceil(totalSeconds / 60));
+    return `about ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
+  }
+  return `${totalSeconds} ${totalSeconds === 1 ? 'second' : 'seconds'}`;
+}
+
+function getAuthFailure(error, action = 'auth') {
   const status = error?.response?.status;
   const data = error?.response?.data;
 
@@ -27,8 +37,19 @@ function getAuthFailure(error) {
     };
   }
   if (status === 429) {
-    const retryAfter = error.response.headers?.['retry-after'];
-    const msg = data?.error || data?.detail || 'Too many failed login attempts. Please try again later.';
+    const retryAfter = error.response.headers?.['retry-after'] ?? data?.retry_after;
+    const rawDetail = data?.error || data?.detail || '';
+    const isDefaultThrottle = typeof rawDetail === 'string' && rawDetail.startsWith('Request was throttled.');
+    let msg = rawDetail;
+    if (!msg || isDefaultThrottle) {
+      const waitText = formatRetryWait(retryAfter);
+      const prefix = action === 'register'
+        ? 'Too many registration attempts.'
+        : 'Too many attempts.';
+      msg = waitText
+        ? `${prefix} Please try again in ${waitText}.`
+        : `${prefix} Please try again later.`;
+    }
     return { error: msg, fieldErrors: {}, retryAfter };
   }
   if (status === 401) {
@@ -135,7 +156,7 @@ export const AuthProvider = ({ children }) => {
       setToken(result.token);
       return { success: true, user: result.user };
     } catch (error) {
-      return { success: false, ...getAuthFailure(error) };
+      return { success: false, ...getAuthFailure(error, 'login') };
     } finally {
       setLoading(false);
     }
@@ -150,7 +171,7 @@ export const AuthProvider = ({ children }) => {
       setToken(result.token);
       return { success: true, user: result.user };
     } catch (error) {
-      return { success: false, ...getAuthFailure(error) };
+      return { success: false, ...getAuthFailure(error, 'register') };
     } finally {
       setLoading(false);
     }

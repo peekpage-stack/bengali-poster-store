@@ -292,14 +292,40 @@ export default function OrderDetailsModal({
                           <p className="text-xs text-muted mt-0.5">
                             SKU: <span className="font-mono text-[11px] text-ink">{item.poster_details?.id ? `PST-${item.poster_details.id}` : 'PST'}</span> • {item.size} • {item.frame_type} • Qty {item.quantity}
                           </p>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                            {item.pricing_mode === 'SPECIAL' ? (
+                              <span className="rounded bg-amber-100 text-amber-900 px-1.5 py-0.2 text-[10px] font-bold">
+                                Special Price
+                              </span>
+                            ) : (
+                              <span className="rounded bg-terracotta-tint text-terracotta-dark px-1.5 py-0.2 text-[10px] font-semibold">
+                                Standard Global
+                              </span>
+                            )}
+                            {item.applied_tier_label && (
+                              <span className="text-[11px] font-medium text-terracotta">
+                                Applied Tier: {item.applied_tier_label}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </div>
 
                       <div className="text-right text-xs">
+                        {item.regular_unit_price && Number(item.regular_unit_price) > Number(item.price) && (
+                          <p className="text-[11px] line-through text-muted">
+                            {formatAdminOrderAmount(item.regular_unit_price)} regular
+                          </p>
+                        )}
                         <p className="text-muted">{formatAdminOrderAmount(item.price)} each</p>
                         <p className="font-semibold text-ink text-sm">
-                          {formatAdminOrderAmount(item.line_subtotal)}
+                          {formatAdminOrderAmount(item.total_price ?? item.line_subtotal)}
                         </p>
+                        {Number(item.discount_amount) > 0 && (
+                          <p className="text-[11px] font-semibold text-emerald-700">
+                            Bulk savings: {formatAdminOrderAmount(item.discount_amount)}
+                          </p>
+                        )}
                       </div>
                     </article>
                   ))}
@@ -327,6 +353,11 @@ export default function OrderDetailsModal({
                     <span className="font-semibold text-emerald-700 text-sm">
                       -{formatAdminOrderAmount(order.discount_amount || 0)}
                     </span>
+                    {Number(order.pricing_breakdown?.bulk_savings) > 0 && (
+                      <span className="block text-[10px] font-medium text-emerald-700 mt-0.5">
+                        Bulk saved: {formatAdminOrderAmount(order.pricing_breakdown.bulk_savings)}
+                      </span>
+                    )}
                   </div>
 
                   <div className="rounded-lg border border-line/60 bg-white p-2.5">
@@ -426,6 +457,48 @@ export default function OrderDetailsModal({
                   </div>
                 </section>
               </div>
+
+              {/* Read-only Terms & Conditions Acceptance Record */}
+              <section className="rounded-xl border border-line bg-white p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                  <h3 className="font-serif text-sm font-semibold text-ink flex items-center gap-1.5">
+                    <ShieldAlert size={15} className="text-terracotta" /> Terms &amp; Conditions Acceptance
+                  </h3>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold border ${
+                      order.terms_acceptance?.accepted
+                        ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                        : 'bg-amber-100 text-amber-800 border-amber-300'
+                    }`}
+                  >
+                    {order.terms_acceptance?.accepted ? 'Accepted: Yes' : 'Accepted: No'}
+                  </span>
+                </div>
+                {order.terms_acceptance?.accepted ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                    <div className="rounded-lg bg-sand/25 border border-line/60 p-2.5">
+                      <span className="text-muted block text-[11px]">Status</span>
+                      <span className="font-semibold text-emerald-800">Yes (Verified at Checkout)</span>
+                    </div>
+                    <div className="rounded-lg bg-sand/25 border border-line/60 p-2.5">
+                      <span className="text-muted block text-[11px]">Accepted Policy Version</span>
+                      <span className="font-mono font-semibold text-ink break-all">
+                        {order.terms_acceptance.policy_version || '—'}
+                      </span>
+                    </div>
+                    <div className="rounded-lg bg-sand/25 border border-line/60 p-2.5">
+                      <span className="text-muted block text-[11px]">Acceptance Timestamp</span>
+                      <span className="font-semibold text-ink">
+                        {formatAdminOrderDate(order.terms_acceptance.accepted_at)}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted">
+                    No Terms &amp; Conditions acceptance record exists for this historical order. This record is read-only and cannot be modified by administrators.
+                  </p>
+                )}
+              </section>
 
               {/* Internal Notes Section */}
               <section className="rounded-xl border border-line bg-white p-4">

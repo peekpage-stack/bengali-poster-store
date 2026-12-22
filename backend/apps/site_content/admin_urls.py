@@ -13,6 +13,8 @@ from .views import (
     SiteSettingDetailView,
     SocialMediaLinkListCreateView,
     SocialMediaLinkDetailView,
+    ContactInquiryListView,
+    ContactInquiryDetailView,
 )
 
 urlpatterns = [
@@ -22,4 +24,6 @@ urlpatterns = [
     path('settings/<int:pk>/', SiteSettingDetailView.as_view(), name='admin_site_setting_detail'),
     path('social-links/', SocialMediaLinkListCreateView.as_view(), name='admin_social_link_list'),
     path('social-links/<int:pk>/', SocialMediaLinkDetailView.as_view(), name='admin_social_link_detail'),
+    path('inquiries/', ContactInquiryListView.as_view(), name='admin_contact_inquiry_list'),
+    path('inquiries/<int:pk>/', ContactInquiryDetailView.as_view(), name='admin_contact_inquiry_detail'),
 ]

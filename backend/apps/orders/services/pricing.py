@@ -1,19 +1,24 @@
 from decimal import Decimal, ROUND_HALF_UP
 
 from apps.products.models import Poster
+from apps.products.pricing_service import (
+    PricingCalculationError,
+    SUPPORTED_POSTER_SIZE_SET,
+    calculate_cart_pricing,
+)
 
 
 CENT = Decimal('0.01')
 MAX_CART_ITEMS = 30
-MAX_ITEM_QUANTITY = 20
-MAX_CART_QUANTITY = 50
-SUPPORTED_SIZES = {'A4'}
+MAX_ITEM_QUANTITY = 500
+MAX_CART_QUANTITY = 1000
+SUPPORTED_SIZES = set(SUPPORTED_POSTER_SIZE_SET)
 SUPPORTED_FRAME_TYPES = {'None'}
 SUPPORTED_MAT_TYPES = {'none'}
 SUPPORTED_COUPONS = {'PEEL10', 'BENGAL10'}
 COUPON_DISCOUNT_RATE = Decimal('0.10')
-FREE_SHIPPING_THRESHOLD = Decimal('299.00')
-STANDARD_SHIPPING_CHARGE = Decimal('49.00')
+FREE_SHIPPING_THRESHOLD = Decimal('0.00')  # 0 disables automatic free shipping
+STANDARD_SHIPPING_CHARGE = Decimal('69.00')
 
 
 class CheckoutPricingError(Exception):
@@ -35,7 +40,11 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
         raise CheckoutPricingError(f'A cart can contain at most {MAX_CART_ITEMS} line items.')
 
     poster_ids = {item['poster_id'] for item in items}
-    poster_map = posters if posters is not None else Poster.objects.in_bulk(poster_ids)
+    poster_map = (
+        posters
+        if posters is not None
+        else Poster.objects.prefetch_related('size_pricings__tiers').in_bulk(poster_ids)
+    )
     missing_ids = sorted(poster_ids - poster_map.keys())
     if missing_ids:
         raise CheckoutPricingError(
@@ -95,24 +104,24 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
                 status_code=409,
             )
 
-    priced_items = []
-    subtotal = Decimal('0.00')
-    for item in items:
-        poster = poster_map[item['poster_id']]
-        unit_price = _money(poster.base_price)
-        line_subtotal = _money(unit_price * item['quantity'])
-        subtotal += line_subtotal
-        priced_items.append({
-            'poster_id': poster.id,
-            'title': poster.title,
-            'size': item['size'],
-            'frame_type': item['frame_type'],
-            'quantity': item['quantity'],
-            'unit_price': unit_price,
-            'subtotal': line_subtotal,
-        })
+    try:
+        cart_pricing = calculate_cart_pricing(
+            items,
+            posters=poster_map,
+            enforce_active=True,
+        )
+    except PricingCalculationError as exc:
+        raise CheckoutPricingError(
+            exc.detail,
+            code=exc.code,
+            status_code=exc.status_code,
+        ) from exc
 
-    subtotal = _money(subtotal)
+    priced_items = cart_pricing['items']
+    subtotal = cart_pricing['subtotal']
+    regular_subtotal = cart_pricing['regular_subtotal']
+    bulk_savings = cart_pricing['bulk_savings']
+    size_groups = cart_pricing['size_groups']
     normalized_coupon = coupon_code.strip().upper()
     discount = Decimal('0.00')
     is_free_shipping_coupon = False
@@ -246,13 +255,16 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
 
     shipping_charge = (
         Decimal('0.00')
-        if (is_free_shipping_coupon or subtotal >= free_threshold)
+        if (is_free_shipping_coupon or (free_threshold > Decimal('0.00') and subtotal >= free_threshold))
         else std_shipping
     )
     total_amount = _money(max(Decimal('0.00'), subtotal - discount) + shipping_charge)
 
     return {
         'items': priced_items,
+        'size_groups': size_groups,
+        'regular_subtotal': regular_subtotal,
+        'bulk_savings': bulk_savings,
         'subtotal': subtotal,
         'shipping_charge': shipping_charge,
         'discount': discount,
@@ -269,11 +281,18 @@ def quote_response(quote):
         'items': [
             {
                 **item,
+                'regular_unit_price': f"{item.get('regular_unit_price', item['unit_price']):.2f}",
                 'unit_price': f"{item['unit_price']:.2f}",
+                'regular_subtotal': f"{item.get('regular_subtotal', item['subtotal']):.2f}",
                 'subtotal': f"{item['subtotal']:.2f}",
+                'bulk_savings': f"{item.get('bulk_savings', Decimal('0.00')):.2f}",
+                'discount_percent': f"{item.get('discount_percent', Decimal('0.00')):.2f}",
             }
             for item in quote['items']
         ],
+        'size_groups': quote.get('size_groups', {}),
+        'regular_subtotal': f"{quote.get('regular_subtotal', quote['subtotal']):.2f}",
+        'bulk_savings': f"{quote.get('bulk_savings', Decimal('0.00')):.2f}",
         'subtotal': f"{quote['subtotal']:.2f}",
         'shipping_charge': f"{quote['shipping_charge']:.2f}",
         'discount': f"{quote['discount']:.2f}",

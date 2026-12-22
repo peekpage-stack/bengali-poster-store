@@ -25,6 +25,7 @@ const MODULES = [
   'Content',
   'Notifications',
   'Admin & Auth',
+  'Backups',
   'Undo',
   'System',
 ];

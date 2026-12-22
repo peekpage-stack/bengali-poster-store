@@ -26,6 +26,15 @@ class SiteContent(models.Model):
     title_bn = models.CharField(max_length=200, blank=True, help_text="Bengali title (optional)")
     content_en = models.TextField(help_text="Main content in English")
     content_bn = models.TextField(blank=True, help_text="Main content in Bengali (optional)")
+    is_published = models.BooleanField(
+        default=True,
+        help_text="Only published content blocks are exposed to customers publicly.",
+    )
+    effective_date = models.DateField(
+        null=True,
+        blank=True,
+        help_text="Official effective date displayed on policy pages.",
+    )
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -38,8 +47,8 @@ class SiteContent(models.Model):
 
     @property
     def is_active(self):
-        """All site content is considered active once saved."""
-        return True
+        """Returns whether this content block is published publicly."""
+        return bool(self.is_published)
 
 
 class SiteSetting(models.Model):
@@ -149,3 +158,32 @@ class StoreSettings(models.Model):
 
     def __str__(self):
         return f"StoreSettings ({self.store_name})"
+
+
+class ContactInquiry(models.Model):
+    """
+    Stores customer enquiries submitted from the Contact Us page so nothing is lost.
+    """
+    STATUS_CHOICES = [
+        ('NEW', 'New'),
+        ('IN_PROGRESS', 'In Progress'),
+        ('RESOLVED', 'Resolved'),
+    ]
+
+    full_name = models.CharField(max_length=150)
+    email = models.EmailField(max_length=254)
+    order_id = models.CharField(max_length=50, blank=True, default='')
+    subject = models.CharField(max_length=200, blank=True, default='General Enquiry')
+    message = models.TextField(max_length=4000)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='NEW')
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'contact_inquiries'
+        verbose_name = 'Contact Inquiry'
+        verbose_name_plural = 'Contact Inquiries'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"Inquiry #{self.id} - {self.full_name} ({self.subject})"

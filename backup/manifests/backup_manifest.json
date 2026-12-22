@@ -1,0 +1,79 @@
+{
+  "schema_version": "1.0.0",
+  "project": "PeekPage",
+  "backup_id": "TEMPLATE_BACKUP_ID",
+  "backup_type": "manual",
+  "created_at": "2026-01-01T02:00:00+05:30",
+  "timezone": "Asia/Kolkata",
+  "application_version": "1.0.0",
+  "git_commit": "0000000000000000000000000000000000000000",
+  "engine": "restic",
+  "encryption": {
+    "enabled": true,
+    "algorithm": "AES-256-CTR + Poly1305-AES (Restic)",
+    "password_source": "password_file"
+  },
+  "restic_snapshot_id": "",
+  "components": {
+    "postgresql": {
+      "status": "pending",
+      "database": "bengali_poster_db",
+      "format": "custom (pg_dump -Fc)",
+      "globals_included": true,
+      "dump_file": "postgresql/database.dump",
+      "globals_file": "postgresql/globals.sql",
+      "sha256": "",
+      "globals_sha256": "",
+      "size_bytes": 0
+    },
+    "mongodb": {
+      "status": "pending",
+      "database": "admin_portal_db",
+      "format": "mongodump --archive --gzip",
+      "collections_expected": ["admin_users", "admin_audit_logs"],
+      "archive_file": "mongodb/admin_portal_db.archive.gz",
+      "sha256": "",
+      "size_bytes": 0
+    },
+    "media": {
+      "status": "pending",
+      "file_count": 0,
+      "size_bytes": 0,
+      "single_poster_image_constraint": true
+    },
+    "source_code": {
+      "status": "pending",
+      "included": ["customer-frontend", "admin-panel", "backend", "deploy"],
+      "excluded": ["node_modules", ".venv", "venv", "__pycache__", "dist", ".pytest_cache", ".git"]
+    },
+    "configuration": {
+      "status": "pending",
+      "encrypted_in_repo": true,
+      "plaintext_stored": false
+    }
+  },
+  "destinations": {
+    "vps": {
+      "status": "pending",
+      "updated_at": null
+    },
+    "local": {
+      "status": "pending",
+      "updated_at": null
+    },
+    "usb": {
+      "status": "pending",
+      "updated_at": null
+    }
+  },
+  "verification": {
+    "status": "pending",
+    "checked_at": null,
+    "repository_check": false,
+    "checksums_valid": false,
+    "manifest_consistent": false
+  },
+  "total_size_bytes": 0,
+  "checksum_manifest_sha256": "",
+  "status": "template"
+}

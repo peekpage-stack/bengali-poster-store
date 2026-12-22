@@ -6,16 +6,40 @@ export default function OrderStatusTimeline({ status, statusHistory = [] }) {
   const hasHistory = Array.isArray(statusHistory) && statusHistory.length > 0;
 
   const historyList = hasHistory && (
-    <ol className="mt-4 space-y-3">
+    <ol className="relative mt-4 space-y-3 pl-5 before:absolute before:bottom-3 before:left-[7px] before:top-3 before:w-[2px] before:bg-gradient-to-b before:from-primary/60 before:to-surface-container">
       {statusHistory.map((event, index) => {
         const eventInfo = getOrderStatusInfo(event.status);
+        const isLatest = index === 0;
         return (
-          <li key={`${event.status}-${event.changed_at}-${index}`} className="flex items-start gap-3 rounded-xl bg-surface-container-low p-3">
-            <Circle className="mt-0.5 h-4 w-4 flex-shrink-0 fill-primary text-primary" />
-            <div className="min-w-0">
-              <p className="text-sm font-semibold text-on-surface">{eventInfo.label}</p>
-              <time className="mt-0.5 block text-xs text-on-surface-variant">{formatOrderDate(event.changed_at)}</time>
-              {event.note && <p className="mt-2 break-words text-sm text-on-surface-variant">{event.note}</p>}
+          <li
+            key={`${event.status}-${event.changed_at}-${index}`}
+            style={{ animationDelay: `${Math.min(index * 60, 300)}ms` }}
+            className="relative flex items-start gap-3 rounded-2xl border border-surface-container bg-surface-container-low p-3.5 shadow-xs animate-cart-item-in"
+          >
+            <span
+              className={`absolute -left-[20px] top-4 flex h-4 w-4 items-center justify-center rounded-full bg-surface ${
+                isLatest ? 'ring-4 ring-primary/15' : ''
+              }`}
+              aria-hidden="true"
+            >
+              <Circle
+                className={`h-3 w-3 ${
+                  isLatest ? 'fill-primary text-primary' : 'fill-gold text-gold'
+                }`}
+              />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-semibold text-on-surface">{eventInfo.label}</p>
+                <time className="font-label text-[11px] text-on-surface-variant">
+                  {formatOrderDate(event.changed_at)}
+                </time>
+              </div>
+              {event.note && (
+                <p className="mt-1.5 break-words text-xs leading-relaxed text-on-surface-variant">
+                  {event.note}
+                </p>
+              )}
             </div>
           </li>
         );
@@ -55,8 +79,8 @@ export default function OrderStatusTimeline({ status, statusHistory = [] }) {
 
   return (
     <div>
-      <p className="text-xs font-semibold uppercase tracking-wide text-on-surface-variant">
-        Recorded status events · current status: {statusInfo.label}
+      <p className="font-label text-[11px] font-bold uppercase tracking-widest text-on-surface-variant">
+        Recorded status events · current: <span className="text-primary">{statusInfo.label}</span>
       </p>
       {historyList}
     </div>

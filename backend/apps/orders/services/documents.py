@@ -29,7 +29,11 @@ def get_invoice_data(order):
     items_subtotal = Decimal('0.00')
 
     for item in order.items.select_related('poster').all():
-        line_total = Decimal(str(item.price)) * Decimal(str(item.quantity))
+        line_total = (
+            Decimal(str(item.total_price))
+            if getattr(item, 'total_price', None) is not None
+            else Decimal(str(item.price)) * Decimal(str(item.quantity))
+        )
         items_subtotal += line_total
 
         poster_sku = getattr(item.poster, 'sku', '') if item.poster else ''
@@ -43,8 +47,12 @@ def get_invoice_data(order):
             'sku': poster_sku,
             'size': item.size,
             'frame_type': item.frame_type,
+            'pricing_mode': getattr(item, 'pricing_mode', 'STANDARD') or 'STANDARD',
             'quantity': item.quantity,
+            'regular_unit_price': float(item.regular_unit_price) if getattr(item, 'regular_unit_price', None) is not None else float(item.price),
             'unit_price': float(item.price),
+            'applied_tier_label': getattr(item, 'applied_tier_label', '') or '',
+            'bulk_savings': float(getattr(item, 'discount_amount', 0) or 0),
             'line_total': float(line_total),
         })
 
@@ -122,11 +130,14 @@ def render_invoice_html(data):
                 <div style="font-weight: 600; color: #1e1915;">{e(item['title'])}</div>
                 {f'<div style="font-size: 11px; color: #c2652a; font-family: sans-serif;">{e(item["bengali_title"])}</div>' if item['bengali_title'] else ''}
                 <div style="font-size: 11px; color: #78716c; margin-top: 2px;">
-                    SKU: {e(item['sku'])} • Size: {e(item['size'])} • Frame: {e(item['frame_type'])}
+                    SKU: {e(item['sku'])} • Size: {e(item['size'])} • Frame: {e(item['frame_type'])}{f" • Tier: {e(item['applied_tier_label'])}" if item.get('applied_tier_label') else ''}
                 </div>
             </td>
             <td style="padding: 10px 12px; text-align: center; font-size: 13px;">{int(item['quantity'])}</td>
-            <td style="padding: 10px 12px; text-align: right; font-size: 13px;">₹{float(item['unit_price']):.2f}</td>
+            <td style="padding: 10px 12px; text-align: right; font-size: 13px;">
+                ₹{float(item['unit_price']):.2f}
+                {f"<div style='font-size: 10px; color: #15803d;'>Saved ₹{float(item['bulk_savings']):.2f}</div>" if float(item.get('bulk_savings', 0)) > 0 else ''}
+            </td>
             <td style="padding: 10px 12px; text-align: right; font-weight: 600; font-size: 13px;">₹{float(item['line_total']):.2f}</td>
         </tr>
         """
@@ -300,6 +311,7 @@ def get_packing_slip_data(order):
             'sku': poster_sku,
             'size': item.size,
             'frame_type': item.frame_type,
+            'pricing_mode': getattr(item, 'pricing_mode', 'STANDARD') or 'STANDARD',
             'quantity': item.quantity,
         })
 

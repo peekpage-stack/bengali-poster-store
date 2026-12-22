@@ -247,7 +247,7 @@ export default function CustomerProfileModal({
                   <CreditCard size={13} className="text-terracotta" /> Total Spending
                 </p>
                 <p className="mt-1 text-lg font-bold text-ink">
-                  ৳{(customer.total_spent || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  ₹{(customer.total_spent || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </p>
                 <p className="text-[11px] text-muted">Excludes cancelled orders</p>
               </div>
@@ -502,6 +502,37 @@ export default function CustomerProfileModal({
                             <span className="text-muted">Phone Number</span>
                             <span className="font-semibold text-ink">{customer.phone || 'N/A'}</span>
                           </div>
+                          <div className="flex justify-between py-1 border-b border-line/40">
+                            <span className="text-muted">WhatsApp Number</span>
+                            <span className="font-semibold text-ink">
+                              {customer.whatsapp_number
+                                ? `${customer.whatsapp_country_code || '+91'} ${customer.whatsapp_number}`
+                                : 'Not provided'}
+                            </span>
+                          </div>
+                          <div className="flex justify-between py-1 border-b border-line/40">
+                            <span className="text-muted">Date of Birth</span>
+                            <span className="font-semibold text-ink">
+                              {customer.date_of_birth
+                                ? new Date(customer.date_of_birth).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+                                : 'Not provided'}
+                            </span>
+                          </div>
+                          <div className="flex justify-between py-1 border-b border-line/40">
+                            <span className="text-muted">Age</span>
+                            <span className="font-semibold text-ink flex items-center gap-1.5">
+                              {customer.age !== null && customer.age !== undefined ? `${customer.age} years` : 'Unknown'}
+                              {customer.is_under_18 && (
+                                <span className="rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                                  Under 18
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                          <div className="flex justify-between py-1 border-b border-line/40">
+                            <span className="text-muted">Gender</span>
+                            <span className="font-semibold text-ink">{customer.gender_display || customer.gender || 'Not specified'}</span>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -525,9 +556,184 @@ export default function CustomerProfileModal({
                           <span className="text-muted">Account Status</span>
                           <span className="font-semibold text-ink">{customer.account_status}</span>
                         </div>
+                        <div className="flex justify-between py-1 border-b border-line/40">
+                          <span className="text-muted">Age Category</span>
+                          <span className="font-semibold text-ink">{customer.is_under_18 ? 'Minor (Under 18)' : 'Adult (18+)'}</span>
+                        </div>
+                        <div className="flex justify-between py-1 border-b border-line/40">
+                          <span className="text-muted">Guardian Status</span>
+                          <span className="font-semibold text-ink">{customer.guardian_status || 'NOT_APPLICABLE'}</span>
+                        </div>
+                        <div className="flex justify-between py-1 border-b border-line/40">
+                          <span className="text-muted">Password</span>
+                          <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                            <ShieldCheck size={12} /> Protected – Securely Hashed
+                          </span>
+                        </div>
                       </div>
                     </div>
                   </div>
+
+                  {/* Communication Preferences & Consents (Strictly separate, never inferred!) */}
+                  <div className="rounded-xl border border-line bg-white p-5 space-y-3">
+                    <div>
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted">
+                        Communication Preferences &amp; Consents
+                      </h4>
+                      <p className="text-[11px] text-muted mt-0.5">
+                        Transactional consent is kept strictly separate from promotional/marketing consent.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      {(Array.isArray(customer.communication_consents) && customer.communication_consents.length > 0
+                        ? customer.communication_consents
+                        : [
+                          { purpose: 'TRANSACTIONAL_EMAIL', label: 'Transactional Email Updates', enabled: Boolean(customer.consent_email_transactional) },
+                          { purpose: 'TRANSACTIONAL_WHATSAPP', label: 'Shopping WhatsApp Updates', enabled: Boolean(customer.consent_whatsapp_transactional) },
+                          { purpose: 'MARKETING_EMAIL', label: 'Marketing Email Consent', enabled: Boolean(customer.consent_marketing) },
+                        ]
+                      ).map((c) => (
+                        <div
+                          key={c.purpose}
+                          className={`rounded-lg border p-3 flex items-start justify-between gap-2 ${
+                            c.enabled ? 'border-emerald-200 bg-emerald-50/50' : 'border-line bg-sand/20'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold text-ink">{c.label}</p>
+                            {c.recorded_at && (
+                              <p className="text-[10px] text-muted mt-0.5">
+                                Recorded: {new Date(c.recorded_at).toLocaleString('en-GB')}
+                              </p>
+                            )}
+                            {c.withdrawn_at && (
+                              <p className="text-[10px] text-danger mt-0.5">
+                                Withdrawn: {new Date(c.withdrawn_at).toLocaleString('en-GB')}
+                              </p>
+                            )}
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                              c.enabled
+                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                : 'bg-sand text-muted border border-line'
+                            }`}
+                          >
+                            {c.enabled ? 'Enabled' : 'Disabled'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Parent / Legal Guardian Information (Under-18 or whenever guardian record exists) */}
+                  {(customer.is_under_18 || customer.guardian) && (
+                    <div className={`rounded-xl border p-5 space-y-3 ${
+                      customer.is_under_18 && !customer.guardian
+                        ? 'border-amber-300 bg-amber-50/80'
+                        : 'border-line bg-white'
+                    }`}>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h4 className="text-xs font-semibold uppercase tracking-wider text-muted flex items-center gap-1.5">
+                            <Shield size={14} className="text-terracotta" /> Parent / Legal Guardian Information
+                          </h4>
+                          <p className="text-[11px] text-muted mt-0.5">
+                            Recorded guardian contact, consent metadata, and notification preferences.
+                          </p>
+                        </div>
+                        <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold border ${
+                          customer.guardian_status === 'PROVIDED'
+                            ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                            : customer.guardian_status === 'WITHDRAWN'
+                            ? 'bg-rose-100 text-rose-800 border-rose-200'
+                            : 'bg-amber-100 text-amber-900 border-amber-300'
+                        }`}>
+                          {customer.guardian_status || 'MISSING'}
+                        </span>
+                      </div>
+
+                      {!customer.guardian ? (
+                        <div className="rounded-lg border border-amber-300 bg-white/80 p-3 text-xs text-amber-900 flex items-start gap-2">
+                          <AlertCircle size={16} className="shrink-0 mt-0.5 text-amber-700" />
+                          <p>
+                            <strong>Review Required:</strong> This customer is under 18 years old, but parent/guardian details are missing from the database.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-xs pt-1">
+                          <div className="flex justify-between py-1 border-b border-line/40 gap-2">
+                            <span className="text-muted">Guardian Name</span>
+                            <span className="font-semibold text-ink text-right">{customer.guardian.guardian_name || 'N/A'}</span>
+                          </div>
+                          <div className="flex justify-between py-1 border-b border-line/40 gap-2">
+                            <span className="text-muted">Relationship</span>
+                            <span className="font-semibold text-ink text-right">{customer.guardian.relationship_display || customer.guardian.relationship || 'N/A'}</span>
+                          </div>
+                          <div className="flex justify-between py-1 border-b border-line/40 gap-2">
+                            <span className="text-muted">Guardian Email</span>
+                            <span className="font-semibold text-ink text-right break-all">{customer.guardian.guardian_email || 'N/A'}</span>
+                          </div>
+                          <div className="flex justify-between py-1 border-b border-line/40 gap-2">
+                            <span className="text-muted">Guardian Phone / WhatsApp</span>
+                            <span className="font-semibold text-ink text-right font-mono">{customer.guardian.guardian_phone || 'N/A'}</span>
+                          </div>
+                          <div className="flex justify-between py-1 border-b border-line/40 gap-2">
+                            <span className="text-muted">Consent Version</span>
+                            <span className="font-semibold text-ink text-right">{customer.guardian.consent_version || 'N/A'}</span>
+                          </div>
+                          <div className="flex justify-between py-1 border-b border-line/40 gap-2">
+                            <span className="text-muted">Consent IP Address</span>
+                            <span className="font-semibold text-ink text-right font-mono">{customer.guardian.consent_ip_address || '—'}</span>
+                          </div>
+                          <div className="flex justify-between py-1 border-b border-line/40 gap-2">
+                            <span className="text-muted">Consent Created Date</span>
+                            <span className="font-semibold text-ink text-right">
+                              {customer.guardian.created_at ? new Date(customer.guardian.created_at).toLocaleString('en-GB') : '—'}
+                            </span>
+                          </div>
+                          <div className="flex justify-between py-1 border-b border-line/40 gap-2">
+                            <span className="text-muted">Last Updated</span>
+                            <span className="font-semibold text-ink text-right">
+                              {customer.guardian.updated_at ? new Date(customer.guardian.updated_at).toLocaleString('en-GB') : '—'}
+                            </span>
+                          </div>
+                          <div className="flex justify-between py-1 border-b border-line/40 gap-2">
+                            <span className="text-muted">Consent Withdrawal Date</span>
+                            <span className="font-semibold text-ink text-right">
+                              {customer.guardian.withdrawn_at ? new Date(customer.guardian.withdrawn_at).toLocaleString('en-GB') : '—'}
+                            </span>
+                          </div>
+                          <div className="flex justify-between py-1 border-b border-line/40 gap-2">
+                            <span className="text-muted">Withdrawal Reason</span>
+                            <span className="font-semibold text-ink text-right">{customer.guardian.withdrawal_reason || '—'}</span>
+                          </div>
+                          <div className="sm:col-span-2 py-1 border-b border-line/40">
+                            <span className="text-muted block mb-0.5">Consent User Agent</span>
+                            <span className="text-[11px] font-mono text-ink/80 break-all">{customer.guardian.consent_user_agent || '—'}</span>
+                          </div>
+                          <div className="sm:col-span-2 flex flex-wrap gap-2 pt-2">
+                            {[
+                              ['Order Placed Alerts', customer.guardian.notify_order_placed],
+                              ['Order Status Alerts', customer.guardian.notify_order_status],
+                              ['Payment Alerts', customer.guardian.notify_payment],
+                            ].map(([label, enabled]) => (
+                              <span
+                                key={label}
+                                className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold border ${
+                                  enabled
+                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                    : 'bg-sand text-muted border-line'
+                                }`}
+                              >
+                                {label}: {enabled ? 'On' : 'Off'}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -555,7 +761,7 @@ export default function CustomerProfileModal({
                               </td>
                               <td className="px-4 py-3 text-ink">{o.items_count} items</td>
                               <td className="px-4 py-3 font-semibold text-ink">
-                                ৳{o.total_amount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                                ₹{o.total_amount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                               </td>
                               <td className="px-4 py-3">
                                 <span className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
@@ -589,15 +795,21 @@ export default function CustomerProfileModal({
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       {customer.shipping_addresses.map((addr, idx) => (
                         <div key={idx} className="rounded-xl border border-line bg-white p-4 space-y-2">
-                          <div className="flex items-center justify-between">
+                          <div className="flex items-center justify-between gap-2">
                             <span className="text-xs font-semibold text-ink flex items-center gap-1.5">
-                              <MapPin size={14} className="text-terracotta" /> {addr.recipient_name}
+                              <MapPin size={14} className="text-terracotta" /> {addr.recipient_name || 'Recipient'}
                             </span>
                             <span className="text-[10px] text-muted">
+                              {addr.order_id ? `Order #${addr.order_id} • ` : ''}
                               Last used: {new Date(addr.last_used_at).toLocaleDateString('en-GB')}
                             </span>
                           </div>
                           <p className="text-xs text-ink/80 leading-relaxed">{addr.address}</p>
+                          {addr.billing_address && (
+                            <p className="text-[11px] text-muted">
+                              <span className="font-semibold">Billing:</span> {addr.billing_address}
+                            </p>
+                          )}
                           <p className="text-xs font-medium text-muted">
                             {addr.city}{addr.pincode ? ` - ${addr.pincode}` : ''}
                           </p>

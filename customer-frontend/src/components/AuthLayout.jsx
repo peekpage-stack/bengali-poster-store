@@ -3,10 +3,10 @@ import { ArrowLeft, Heart, PackageSearch, ShieldCheck, Sparkles } from 'lucide-r
 import { Logo } from './Navbar.jsx';
 
 const PERKS = [
-  [ShieldCheck, 'Museum-quality prints', '300 GSM acid-free cotton rag, guaranteed 100+ years.'],
-  [Heart, 'Wishlist & private folios', 'Curate your own gallery wall and save it for later.'],
-  [PackageSearch, 'Real-time order tracking', 'SMS and WhatsApp updates from our Calcutta studio.'],
-  [Sparkles, 'Early access to releases', '48-hour head start on limited-edition runs.'],
+  [ShieldCheck, 'Clear INR pricing', 'Mix eligible standard poster designs for bulk discounts.'],
+  [Heart, 'Wishlist & saved picks', 'Save your favourite Bengali poster designs for later.'],
+  [PackageSearch, 'Order status tracking', 'Follow updates and courier tracking links in My Orders.'],
+  [Sparkles, '24/7 customer support', 'Reach us anytime via Email, WhatsApp, or Instagram.'],
 ];
 
 export default function AuthLayout() {
