@@ -15,7 +15,11 @@ __pycache__/
 .pytest_cache/
 backend/staticfiles/
 backend/media/
+# Ignore generated database backup directories
 backups/
+
+# Preserve Django backup application source code
+!/backend/apps/backups/
 backup/config/*.conf
 backup/config/*.env
 backup/config/*.key
