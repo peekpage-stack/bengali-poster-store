@@ -95,10 +95,23 @@ if APP_ENV == 'production' and (
     raise ImproperlyConfigured('Set a unique DJANGO_SECRET_KEY of at least 50 characters in production.')
 SECRET_KEY = configured_secret_key or secrets.token_urlsafe(50)
 
-ALLOWED_HOSTS = env_list(
-    'DJANGO_ALLOWED_HOSTS',
-    ('localhost', '127.0.0.1') if APP_ENV == 'development' else (),
-)
+ALLOWED_HOSTS = [
+    "127.0.0.1",
+    "localhost",
+    "100.76.116.53",
+]
+
+CORS_ALLOWED_ORIGINS = [
+    "http://100.76.116.53:8081",
+    "http://100.76.116.53:8787",
+]
+
+CSRF_TRUSTED_ORIGINS = [
+    "http://100.76.116.53:8081",
+    "http://100.76.116.53:8787",
+]
+
+CORS_ALLOW_CREDENTIALS = True
 if APP_ENV == 'production' and (
     not ALLOWED_HOSTS or any('*' in host for host in ALLOWED_HOSTS)
 ):
