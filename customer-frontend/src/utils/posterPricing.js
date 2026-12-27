@@ -211,6 +211,7 @@ export function evaluateCartPricing(items, globalPricingTable = null) {
   const standardQtyBySize = {};
 
   safeItems.forEach((item) => {
+    if (item?.isBundle) return;
     const sizeId = item?.selectedSize?.id || 'A4';
     const qty = Math.max(1, Math.floor(Number(item?.quantity) || 1));
     const options = getAvailableSizeOptions(item);
@@ -221,6 +222,23 @@ export function evaluateCartPricing(items, globalPricingTable = null) {
   });
 
   const pricedItems = safeItems.map((item) => {
+    if (item?.isBundle) {
+      const qty = Math.max(1, Math.floor(Number(item?.quantity) || 1));
+      const bundleUnit = Number(item.lockedUnitPrice ?? item.unitPrice ?? item.price ?? 0);
+      const regUnit = Number(item.regularUnitPrice ?? bundleUnit);
+      return {
+        ...item,
+        pricingMode: 'BUNDLE',
+        globalGroupQuantity: null,
+        unitPrice: bundleUnit,
+        regularUnitPrice: regUnit > bundleUnit ? regUnit : bundleUnit,
+        lineTotal: Number((bundleUnit * qty).toFixed(2)),
+        bulkSavings: regUnit > bundleUnit ? Number(((regUnit - bundleUnit) * qty).toFixed(2)) : 0,
+        bulkDiscountApplied: false,
+        appliedTierLabel: item.appliedTierLabel || `Bundle (${item.bundleProducts?.length || item.bundleItemCount || 0} posters)`,
+        nextTier: null,
+      };
+    }
     const sizeId = item?.selectedSize?.id || 'A4';
     const qty = Math.max(1, Math.floor(Number(item?.quantity) || 1));
     const options = getAvailableSizeOptions(item);

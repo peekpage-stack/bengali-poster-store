@@ -789,7 +789,7 @@ export default function OrderFulfillment() {
               Delete Order #{deleteTarget.id}
             </h3>
             <p className="mt-2 text-xs leading-relaxed text-muted">
-              Are you sure you want to delete this order? This action will schedule the order for deletion. You will have 15 minutes to cancel it.
+              Are you sure you want to delete this order? It will be moved to the Recycle Bin where you can restore it anytime. Financial and payment records remain protected.
             </p>
             <div className="mt-5 flex items-center justify-end gap-2.5">
               <button

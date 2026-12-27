@@ -5,12 +5,22 @@ import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
 import { evaluatePosterPricing, formatINRPrice, getAvailableSizeOptions } from '../utils/posterPricing';
 
-export default function ProductCard({ product, onQuickView = null }) {
+export default function ProductCard({ product, onQuickView = null, collectionSlug = null }) {
   const { addToCart, globalPricingTable } = useCart();
   const { toggleWishlist, isInWishlist } = useWishlist();
   const [addedNotice, setAddedNotice] = useState(false);
   const [heartKey, setHeartKey] = useState(0);
   const [imageFailed, setImageFailed] = useState(false);
+
+  const productLink = collectionSlug
+    ? `/product/${product.id}?collection=${encodeURIComponent(collectionSlug)}`
+    : `/product/${product.id}`;
+  const productBadges = Array.isArray(product.badges) ? product.badges : [];
+  const primaryBadge = productBadges[0] || (product.pricingMode === 'SPECIAL' ? 'Special Edition' : 'Art Print');
+  const colOptSizes = product.collectionPricing?.purchase_options?.sizes;
+  const colMinPrice = Array.isArray(colOptSizes) && colOptSizes.length > 0
+    ? Math.min(...colOptSizes.map((s) => Number(s.unframed_price || 0)).filter((n) => n > 0))
+    : null;
 
   const isFavorited = isInWishlist(product.id);
   const isSpecialPricing = product.pricingMode === 'SPECIAL';
@@ -70,7 +80,7 @@ export default function ProductCard({ product, onQuickView = null }) {
     <article className="atelier-card group relative flex h-full min-w-0 flex-col overflow-hidden rounded-2xl hover:-translate-y-1">
       {/* Gallery-Mat Artwork Container */}
       <Link
-        to={`/product/${product.id}`}
+        to={productLink}
         className="relative block overflow-hidden bg-surface-container-low p-2.5 sm:p-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
       >
         <div className="relative aspect-[3/4] w-full overflow-hidden rounded-xl bg-surface-container shadow-[0_8px_22px_-12px_rgba(58,48,42,0.3)] ring-1 ring-black/5">
@@ -96,20 +106,27 @@ export default function ProductCard({ product, onQuickView = null }) {
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-ink/45 to-transparent opacity-0 transition-opacity duration-300 group-hover:opacity-100 hidden sm:block" />
           )}
 
-          {/* Edition / Print Badge */}
-          <div
-            className={`absolute left-2 top-2 flex items-center gap-1 rounded-full px-2 py-0.5 font-label text-[9px] font-bold uppercase tracking-wider shadow-sm backdrop-blur-md sm:left-2.5 sm:top-2.5 sm:px-2.5 sm:py-1 sm:text-[10px] ${
-              isSpecialPricing
-                ? 'bg-gold-dark/92 text-white'
-                : 'bg-surface-container-lowest/92 text-on-surface'
-            }`}
-          >
-            {isSpecialPricing ? (
-              <Sparkles className="h-2.5 w-2.5 sm:h-3 sm:w-3 text-gold-light" />
-            ) : (
-              <span className="h-1.5 w-1.5 rounded-full bg-gold" />
+          {/* Edition / Admin Product Badges */}
+          <div className="absolute left-2 top-2 flex flex-col items-start gap-1 sm:left-2.5 sm:top-2.5 max-w-[72%]">
+            <div
+              className={`flex items-center gap-1 rounded-full px-2 py-0.5 font-label text-[9px] font-bold uppercase tracking-wider shadow-sm backdrop-blur-md sm:px-2.5 sm:py-1 sm:text-[10px] ${
+                isSpecialPricing || primaryBadge === 'Sale' || primaryBadge === 'Limited Edition'
+                  ? 'bg-gold-dark/92 text-white'
+                  : 'bg-surface-container-lowest/92 text-on-surface'
+              }`}
+            >
+              {isSpecialPricing ? (
+                <Sparkles className="h-2.5 w-2.5 sm:h-3 sm:w-3 text-gold-light" />
+              ) : (
+                <span className="h-1.5 w-1.5 rounded-full bg-gold" />
+              )}
+              <span className="truncate">{primaryBadge}</span>
+            </div>
+            {productBadges.length > 1 && (
+              <span className="rounded-full bg-surface-container-lowest/90 px-2 py-0.5 font-label text-[8px] font-bold uppercase tracking-wider text-primary shadow-sm backdrop-blur-md">
+                {productBadges[1]}
+              </span>
             )}
-            <span>{isSpecialPricing ? 'Special Edition' : 'Art Print'}</span>
           </div>
 
           {/* Floating Wishlist Action */}
@@ -154,7 +171,7 @@ export default function ProductCard({ product, onQuickView = null }) {
             </p>
           )}
           <Link
-            to={`/product/${product.id}`}
+            to={productLink}
             className="block rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             <h3 className="line-clamp-2 break-words font-headline text-[15px] font-medium leading-snug text-on-surface transition-colors group-hover:text-primary sm:text-lg lg:text-xl">
@@ -173,8 +190,13 @@ export default function ProductCard({ product, onQuickView = null }) {
           <div className="min-w-0">
             <div className="flex flex-wrap items-baseline gap-1.5">
               <span className="font-headline text-lg font-semibold leading-none text-on-surface sm:text-2xl">
-                {hasMultipleSizes ? 'From ' : ''}{formatINRPrice(minLivePrice)}
+                {hasMultipleSizes ? 'From ' : ''}{formatINRPrice(colMinPrice || minLivePrice)}
               </span>
+              {product.mrp && product.mrp > (colMinPrice || minLivePrice) && (
+                <span className="font-label text-[10px] line-through text-on-surface-variant">
+                  {formatINRPrice(product.mrp)}
+                </span>
+              )}
               <span className="font-label text-[10px] font-medium text-on-surface-variant">
                 {hasMultipleSizes ? availableOptions.map((o) => o.id).join(' · ') : defaultSizeOption.id}
               </span>
@@ -205,7 +227,7 @@ export default function ProductCard({ product, onQuickView = null }) {
               </button>
             ) : (
               <Link
-                to={`/product/${product.id}`}
+                to={productLink}
                 aria-label={`View details for ${product.title}`}
                 title="View Details & Sizes"
                 className="flex h-9 w-9 items-center justify-center rounded-xl border border-surface-container bg-surface-container-low text-on-surface transition-colors hover:border-primary/40 hover:bg-surface-container hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"

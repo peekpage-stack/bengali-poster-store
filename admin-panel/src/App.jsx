@@ -21,6 +21,8 @@ import SettingsManager from './pages/SettingsManager.jsx';
 import ActivityLogsManager from './pages/ActivityLogsManager.jsx';
 import ContentManager from './pages/ContentManager.jsx';
 import BackupRecoveryManager from './pages/BackupRecoveryManager.jsx';
+import RecycleBinManager from './pages/RecycleBinManager.jsx';
+import MonitoringDashboard from './pages/MonitoringDashboard.jsx';
 
 function Protected() {
   const { admin, loading } = useAdminAuth();
@@ -81,8 +83,10 @@ export default function App() {
         <Route path="/coupons" element={<RequirePermission permission="promotions"><CouponManager /></RequirePermission>} />
         <Route path="/content" element={<RequirePermission permission="content"><ContentManager /></RequirePermission>} />
         <Route path="/reports" element={<RequirePermission permission="reports"><ReportsManager /></RequirePermission>} />
+        <Route path="/monitoring" element={<RequirePermission permission="reports"><MonitoringDashboard /></RequirePermission>} />
         <Route path="/notifications" element={<RequirePermission permission="notifications"><NotificationCenter /></RequirePermission>} />
         <Route path="/admin" element={<RequirePermission permission="admin_users"><AdminUsers /></RequirePermission>} />
+        <Route path="/recycle-bin" element={<RequirePermission permission="orders"><RecycleBinManager /></RequirePermission>} />
         <Route path="/backups" element={<RequirePermission permission="backups"><BackupRecoveryManager /></RequirePermission>} />
         <Route path="/profile" element={<AdminUsers />} />
         <Route path="/settings" element={<RequirePermission permission="admin_users"><SettingsManager /></RequirePermission>} />

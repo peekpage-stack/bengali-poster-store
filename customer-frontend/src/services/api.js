@@ -240,28 +240,47 @@ export function adaptProduct(poster) {
     categories: Array.isArray(poster.categories) ? poster.categories.map(Number) : [],
     categoryDetails: Array.isArray(poster.category_details) ? poster.category_details : [],
     image,
+    framedImage: poster.framed_image_url || poster.framed_image || null,
     hoverImage: image, // Single primary artwork image from backend
     price,
     startingPrice,
+    mrp: poster.mrp !== null && poster.mrp !== undefined ? parseFloat(poster.mrp) : null,
+    discountPct: poster.discount_pct ?? null,
     pricingMode: poster.pricing_mode || 'STANDARD',
+    pricingProfileId: poster.pricing_profile ?? null,
+    pricingProfileName: poster.pricing_profile_name || '',
+    allowFramed: poster.allow_framed !== false,
+    allowUnframed: poster.allow_unframed !== false,
+    framePricingMode: poster.frame_pricing_mode || '',
     bulkDiscountEnabled: poster.bulk_discount_enabled !== false,
     allowIndividualPurchase: poster.allow_individual_purchase !== false,
     allowBulkPurchase: poster.allow_bulk_purchase !== false,
     sizePricings,
     availableSizes,
+    customPricingOptions: Array.isArray(poster.custom_pricing_options) ? poster.custom_pricing_options : [],
+    materials: Array.isArray(poster.material_details) ? poster.material_details : [],
+    materialNotes: poster.material_notes || '',
+    isFeatured: Boolean(poster.is_featured),
+    isNewArrival: Boolean(poster.is_new_arrival),
+    isBestSeller: Boolean(poster.is_best_seller),
+    isTrending: Boolean(poster.is_trending),
+    isLimitedEdition: Boolean(poster.is_limited_edition),
+    isOnSale: Boolean(poster.is_on_sale),
+    customBadges: Array.isArray(poster.custom_badges) ? poster.custom_badges : [],
+    badges: Array.isArray(poster.badges) ? poster.badges : [],
     stock: typeof poster.stock === 'number' ? poster.stock : 0,
     isActive: poster.is_active !== false,
     createdAt: poster.created_at,
     updatedAt: poster.updated_at,
-    // Sensible presentation tags for UI filtering:
-    tags: [category, categoryDisplay].filter(Boolean),
-    // Missing backend fields - sensible presentation fallbacks (not fabricated data):
+    tags: poster.tags
+      ? String(poster.tags).split(',').map((t) => t.trim()).filter(Boolean)
+      : [category, categoryDisplay].filter(Boolean),
     rating: null,
     reviewsCount: null,
-    edition: null,
-    sku: `PP-${String(id).padStart(4, '0')}`,
+    edition: poster.is_limited_edition ? 'Limited Edition' : null,
+    sku: poster.sku || `PP-${String(id).padStart(4, '0')}`,
     curatorNotes: poster.description || null,
-    paperSpec: '300 GSM Archival Heavyweight Matte Paper',
+    paperSpec: poster.material_notes || '300 GSM Archival Heavyweight Matte Paper',
   };
 }
 
@@ -439,14 +458,84 @@ export const productsApi = {
     return results.slice(0, limit);
   },
 
-  /** Builds collection cards from the active products currently in PostgreSQL. */
-  getCollections: async () => {
-    const { results } = await productsApi.getAll();
-    return buildCollections(results);
+  /**
+   * Fetches backend-authoritative purchase options (sizes, frame prices,
+   * custom options, and collection pricing overrides if in collection context).
+   */
+  getPurchaseOptions: async (id, collectionSlugOrId = null) => {
+    const params = { _ts: Date.now() };
+    if (collectionSlugOrId) params.collection = collectionSlugOrId;
+    const response = await apiClient.get(`/products/${id}/purchase-options/`, { params });
+    return response.data;
   },
 
-  /** Resolves a category collection from active products; API failures propagate. */
+  /**
+   * Fetches active storefront collections from GET /api/products/public-collections/.
+   * Falls back to building category collections only if no custom collections exist.
+   */
+  getCollections: async (params = {}) => {
+    try {
+      const apiParams = { _ts: Date.now() };
+      if (params.featured) apiParams.featured = 'true';
+      if (params.home) apiParams.home = 'true';
+      if (params.bundleOnly) apiParams.bundle_only = 'true';
+      if (params.search) apiParams.search = params.search;
+      if (Array.isArray(params.categories) && params.categories.length > 0) {
+        apiParams.category = params.categories.join(',');
+      } else if (params.category && params.category !== 'All') {
+        apiParams.category = params.category;
+      }
+      if (params.ordering) apiParams.ordering = params.ordering;
+
+      const response = await apiClient.get('/products/public-collections/', {
+        params: apiParams,
+      });
+      const list = Array.isArray(response.data?.results) ? response.data.results : [];
+      return list.map((c) => ({
+        ...c,
+        id: c.slug || c.id,
+        numericId: c.id,
+        slug: c.slug,
+        name: c.name_en || c.name,
+        bengaliName: c.name_bn || c.bengaliName,
+        heroImage: c.heroImage || c.banner_url || c.thumbnail_url || null,
+      }));
+    } catch {
+      if (params.featured || params.home || params.bundleOnly) {
+        return [];
+      }
+      // Fallback below keeps storefront working if endpoint is unreachable
+      const { results } = await productsApi.getAll();
+      return buildCollections(results);
+    }
+  },
+
+  /** Fetches a single active collection and its active posters with collection pricing. */
   getCollectionById: async (id) => {
+    try {
+      const response = await apiClient.get(`/products/public-collections/${encodeURIComponent(id)}/`, {
+        params: { _ts: Date.now() },
+      });
+      const col = response.data;
+      if (col && Array.isArray(col.items)) {
+        return {
+          ...col,
+          id: col.slug || col.id,
+          numericId: col.id,
+          name: col.name_en || col.name,
+          bengaliName: col.name_bn || col.bengaliName,
+          heroImage: col.heroImage || col.banner_url || col.thumbnail_url || null,
+          items: col.items.map((raw) => {
+            const adapted = adaptProduct(raw);
+            return adapted ? { ...adapted, collectionPricing: raw.collection_pricing || null } : null;
+          }).filter(Boolean),
+        };
+      }
+    } catch (err) {
+      if (err?.response?.status && err.response.status !== 404) {
+        throw err;
+      }
+    }
     const { results } = await productsApi.getAll();
     const collection = buildCollections(results).find((item) => item.id === id);
     if (!collection) throw new Error('Collection not found.');
@@ -454,6 +543,29 @@ export const productsApi = {
       ...collection,
       items: results.filter((product) => product.category === collection.category),
     };
+  },
+};
+
+export const addressesApi = {
+  list: async () => {
+    const response = await apiClient.get('/auth/addresses/');
+    return response.data;
+  },
+  create: async (payload) => {
+    const response = await apiClient.post('/auth/addresses/', payload);
+    return response.data;
+  },
+  update: async (id, payload) => {
+    const response = await apiClient.patch(`/auth/addresses/${id}/`, payload);
+    return response.data;
+  },
+  remove: async (id) => {
+    const response = await apiClient.delete(`/auth/addresses/${id}/`);
+    return response.data;
+  },
+  setDefault: async (id) => {
+    const response = await apiClient.post(`/auth/addresses/${id}/set-default/`);
+    return response.data;
   },
 };
 
@@ -483,11 +595,33 @@ export const ordersApi = {
   },
 
   getMyOrder: async (orderId) => {
-    if (!/^[1-9]\d*$/.test(String(orderId))) {
-      throw new Error('A valid numeric order ID is required.');
+    const raw = String(orderId || '').trim();
+    if (!raw || !/^[A-Za-z0-9-]+$/.test(raw)) {
+      throw new Error('A valid order ID is required.');
     }
-    const response = await apiClient.get(`/orders/my-orders/${orderId}/`);
+    const response = await apiClient.get(`/orders/my-orders/${encodeURIComponent(raw)}/`);
     return response.data;
+  },
+
+  downloadInvoicePdf: async (orderIdentifier, displayOrderNumber = '') => {
+    const raw = String(orderIdentifier || '').trim();
+    if (!raw || !/^[A-Za-z0-9-]+$/.test(raw)) {
+      throw new Error('A valid order ID is required.');
+    }
+    const response = await apiClient.get(`/orders/my-orders/${encodeURIComponent(raw)}/invoice/`, {
+      params: { format: 'pdf' },
+      responseType: 'blob',
+    });
+    const blob = new Blob([response.data], { type: 'application/pdf' });
+    const url = window.URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const safeName = String(displayOrderNumber || raw).replace(/[^A-Za-z0-9_-]/g, '_');
+    link.href = url;
+    link.setAttribute('download', `PeekPage_Invoice_${safeName}.pdf`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => window.URL.revokeObjectURL(url), 1000);
   },
 
   getById: async (orderId) => ordersApi.getMyOrder(orderId),
@@ -667,6 +801,20 @@ export const siteContentApi = {
 
   getSocialLinks: async () => {
     const response = await publicAuthClient.get('/site-content/social-links/');
+    return response.data;
+  },
+
+  getAnnouncements: async (location = '') => {
+    const params = { _ts: Date.now() };
+    if (location) params.location = location;
+    const response = await publicAuthClient.get('/site-content/announcements/', { params });
+    return response.data;
+  },
+
+  getPromotionalBanners: async (location = '') => {
+    const params = { _ts: Date.now() };
+    if (location) params.location = location;
+    const response = await publicAuthClient.get('/site-content/promotional-banners/', { params });
     return response.data;
   },
 

@@ -11,7 +11,15 @@ import unicodedata
 from urllib.parse import urlparse
 
 from rest_framework import serializers
-from .models import Order, OrderItem, OrderStatusHistory, OrderTermsAcceptance, ReturnRequest
+from .models import (
+    Order,
+    OrderItem,
+    OrderStatusHistory,
+    OrderTermsAcceptance,
+    OrderShippingAddressSnapshot,
+    OrderAddressChangeHistory,
+    ReturnRequest,
+)
 from .services.fulfillment import allowed_next_statuses
 from utils.security_validation import sanitize_text
 
@@ -31,15 +39,15 @@ def _safe_tracking_url(raw_url):
 
 def get_poster_details(obj, context):
     poster = obj.poster
-    image_url = None
-    if poster.image:
+    image_url = getattr(obj, 'selected_image_url', '') or None
+    if not image_url and poster.image:
         try:
             image_url = poster.image.url
         except ValueError:
             image_url = None
 
     request = context.get('request')
-    if image_url and request is not None:
+    if image_url and request is not None and not image_url.startswith(('http://', 'https://')):
         image_url = request.build_absolute_uri(image_url)
 
     return {
@@ -62,7 +70,23 @@ class AdminOrderItemSerializer(serializers.ModelSerializer):
             'poster_details',
             'poster_title',
             'size',
+            'dimensions',
+            'is_framed',
             'frame_type',
+            'frame_price',
+            'custom_option_name',
+            'pricing_source',
+            'pricing_profile_id',
+            'pricing_profile_name',
+            'collection_id',
+            'collection_name',
+            'materials_snapshot',
+            'selected_image_url',
+            'collection_description_snapshot',
+            'is_bundle',
+            'bundle_collection_id',
+            'bundle_item_count',
+            'bundle_products_snapshot',
             'pricing_mode',
             'regular_unit_price',
             'price',
@@ -144,6 +168,9 @@ class AdminOrderListSerializer(serializers.ModelSerializer):
         model = Order
         fields = [
             'id',
+            'order_number',
+            'invoice_number',
+            'invoice_generated_at',
             'full_name',
             'customer_name',
             'customer_email',
@@ -182,6 +209,8 @@ class OrderTermsAcceptanceSerializer(serializers.ModelSerializer):
         model = OrderTermsAcceptance
         fields = [
             'accepted',
+            'purchase_consent_accepted',
+            'consent_text',
             'policy_version',
             'policy_effective_date',
             'accepted_at',
@@ -189,10 +218,96 @@ class OrderTermsAcceptanceSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class OrderShippingAddressSnapshotSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = OrderShippingAddressSnapshot
+        fields = [
+            'source_address_id',
+            'full_name',
+            'phone',
+            'alternate_phone',
+            'house_flat',
+            'street_area',
+            'landmark',
+            'city',
+            'district',
+            'state',
+            'pincode',
+            'country',
+            'address_type',
+            'formatted_address',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = fields
+
+
+class OrderAddressChangeHistorySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = OrderAddressChangeHistory
+        fields = [
+            'id',
+            'changed_by',
+            'reason',
+            'previous_address',
+            'new_address',
+            'changed_at',
+        ]
+        read_only_fields = fields
+
+
+class AdminOrderShippingAddressUpdateSerializer(serializers.Serializer):
+    full_name = serializers.CharField(max_length=200, required=True)
+    phone = serializers.CharField(max_length=20, required=True)
+    alternate_phone = serializers.CharField(max_length=20, required=False, allow_blank=True, default='')
+    house_flat = serializers.CharField(max_length=200, required=False, allow_blank=True, default='')
+    street_area = serializers.CharField(max_length=500, required=True)
+    landmark = serializers.CharField(max_length=200, required=False, allow_blank=True, default='')
+    city = serializers.CharField(max_length=100, required=True)
+    district = serializers.CharField(max_length=100, required=False, allow_blank=True, default='')
+    state = serializers.CharField(max_length=100, required=False, allow_blank=True, default='')
+    pincode = serializers.CharField(max_length=10, required=True)
+    country = serializers.CharField(max_length=60, required=False, allow_blank=True, default='India')
+    address_type = serializers.CharField(max_length=20, required=False, allow_blank=True, default='')
+    reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default='')
+
+    def validate_full_name(self, value):
+        cleaned = sanitize_text(value, max_length=200)
+        if not cleaned:
+            raise serializers.ValidationError('Full name is required.')
+        return cleaned
+
+    def validate_phone(self, value):
+        cleaned = str(value or '').strip()
+        if not re.fullmatch(r'(?:\+91[\s-]?)?[6-9]\d{9}', cleaned):
+            raise serializers.ValidationError('Enter a valid Indian mobile number.')
+        return cleaned
+
+    def validate_street_area(self, value):
+        cleaned = sanitize_text(value, max_length=500)
+        if not cleaned:
+            raise serializers.ValidationError('Street / Area address is required.')
+        return cleaned
+
+    def validate_city(self, value):
+        cleaned = sanitize_text(value, max_length=100)
+        if not cleaned:
+            raise serializers.ValidationError('City is required.')
+        return cleaned
+
+    def validate_pincode(self, value):
+        cleaned = str(value or '').strip()
+        if not re.fullmatch(r'[1-9]\d{5}', cleaned):
+            raise serializers.ValidationError('Enter a valid 6-digit Indian PIN code.')
+        return cleaned
+
+
 class AdminOrderDetailSerializer(AdminOrderListSerializer):
     status_history = AdminOrderStatusHistorySerializer(many=True, read_only=True)
     return_requests = ReturnRequestSerializer(many=True, read_only=True)
     terms_acceptance = OrderTermsAcceptanceSerializer(read_only=True)
+    shipping_snapshot = OrderShippingAddressSnapshotSerializer(read_only=True)
+    address_change_history = OrderAddressChangeHistorySerializer(many=True, read_only=True)
     allowed_next_statuses = serializers.SerializerMethodField()
     pricing_breakdown = serializers.SerializerMethodField()
 
@@ -200,6 +315,16 @@ class AdminOrderDetailSerializer(AdminOrderListSerializer):
         fields = [
             *AdminOrderListSerializer.Meta.fields,
             'address',
+            'alternate_phone',
+            'house_flat',
+            'landmark',
+            'district',
+            'state',
+            'country',
+            'address_type',
+            'source_address_id',
+            'shipping_snapshot',
+            'address_change_history',
             'billing_address',
             'shipping_charge',
             'discount_amount',
@@ -258,7 +383,23 @@ class CustomerOrderItemSerializer(serializers.ModelSerializer):
             'poster_details',
             'poster_title',
             'size',
+            'dimensions',
+            'is_framed',
             'frame_type',
+            'frame_price',
+            'custom_option_name',
+            'pricing_source',
+            'pricing_profile_id',
+            'pricing_profile_name',
+            'collection_id',
+            'collection_name',
+            'materials_snapshot',
+            'selected_image_url',
+            'collection_description_snapshot',
+            'is_bundle',
+            'bundle_collection_id',
+            'bundle_item_count',
+            'bundle_products_snapshot',
             'pricing_mode',
             'regular_unit_price',
             'price',
@@ -305,11 +446,21 @@ class CustomerOrderSerializer(serializers.ModelSerializer):
         model = Order
         fields = [
             'id',
+            'order_number',
+            'invoice_number',
+            'invoice_generated_at',
             'full_name',
             'phone',
+            'alternate_phone',
+            'house_flat',
             'address',
+            'landmark',
             'city',
+            'district',
+            'state',
             'pincode',
+            'country',
+            'address_type',
             'total_amount',
             'shipping_charge',
             'discount_amount',
@@ -345,28 +496,55 @@ class CustomerOrderSerializer(serializers.ModelSerializer):
 
 class CreateOrderItemInputSerializer(serializers.Serializer):
     """
-    Validates individual item structures in the checkout payload sent from the React cart[cite: 1].
+    Validates individual item structures in the checkout payload sent from the React cart.
+    Supports both individual posters and independent collection bundles.
     """
     poster_id = serializers.IntegerField(
-        required=True,
-        help_text="Primary key of the Poster product in PostgreSQL[cite: 1]."
+        required=False,
+        allow_null=True,
+        help_text="Primary key of the Poster product in PostgreSQL (optional when bundle_collection_id is set)."
     )
-    size = serializers.CharField(max_length=10, default='A4')
-    frame_type = serializers.CharField(max_length=50, default='None')
+    bundle_collection_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        help_text="Collection ID when purchasing a collection as an independent bundle."
+    )
+    is_bundle = serializers.BooleanField(required=False, default=False)
+    size = serializers.CharField(max_length=20, default='A4')
+    is_framed = serializers.BooleanField(required=False, default=False)
+    frame_type = serializers.CharField(max_length=60, default='None', allow_blank=True)
     mat_type = serializers.CharField(max_length=20, default='none')
+    custom_option_id = serializers.IntegerField(required=False, allow_null=True)
+    collection_id = serializers.IntegerField(required=False, allow_null=True)
+    collection_option_name = serializers.CharField(max_length=100, required=False, allow_blank=True, default='')
     quantity = serializers.IntegerField(min_value=1, max_value=500, default=1)
+
+    def validate(self, attrs):
+        has_bundle = bool(attrs.get('bundle_collection_id')) or (bool(attrs.get('is_bundle')) and bool(attrs.get('collection_id')))
+        if not has_bundle and not attrs.get('poster_id'):
+            raise serializers.ValidationError('Either poster_id or bundle_collection_id is required.')
+        return attrs
 
 
 class CreateOrderSerializer(serializers.Serializer):
     """
-    Validates complete checkout payloads submitted by authenticated customers[cite: 1].
-    Converts guest cart arrays stored in localStorage into persistent order instances[cite: 1].
+    Validates complete checkout payloads submitted by authenticated customers.
+    Converts guest cart arrays stored in localStorage into persistent order instances.
     """
-    full_name = serializers.CharField(max_length=200, required=True)
-    phone = serializers.CharField(max_length=20, required=True)
-    address = serializers.CharField(required=True)
-    city = serializers.CharField(max_length=100, required=True)
-    pincode = serializers.CharField(max_length=10, required=True)
+    saved_address_id = serializers.IntegerField(required=False, allow_null=True)
+    save_address = serializers.BooleanField(required=False, default=False)
+    full_name = serializers.CharField(max_length=200, required=False, allow_blank=True, default='')
+    phone = serializers.CharField(max_length=20, required=False, allow_blank=True, default='')
+    alternate_phone = serializers.CharField(max_length=20, required=False, allow_blank=True, default='')
+    house_flat = serializers.CharField(max_length=200, required=False, allow_blank=True, default='')
+    address = serializers.CharField(required=False, allow_blank=True, default='')
+    landmark = serializers.CharField(max_length=200, required=False, allow_blank=True, default='')
+    city = serializers.CharField(max_length=100, required=False, allow_blank=True, default='')
+    district = serializers.CharField(max_length=100, required=False, allow_blank=True, default='')
+    state = serializers.CharField(max_length=100, required=False, allow_blank=True, default='')
+    pincode = serializers.CharField(max_length=10, required=False, allow_blank=True, default='')
+    country = serializers.CharField(max_length=60, required=False, allow_blank=True, default='India')
+    address_type = serializers.CharField(max_length=20, required=False, allow_blank=True, default='')
     coupon_code = serializers.CharField(max_length=32, required=False, allow_blank=True, default='')
     expected_total = serializers.DecimalField(max_digits=10, decimal_places=2, required=True)
     terms_accepted = serializers.BooleanField(
@@ -385,34 +563,37 @@ class CreateOrderSerializer(serializers.Serializer):
             )
         return True
 
-    def validate_full_name(self, value):
-        value = sanitize_text(value, max_length=200)
-        if not value:
-            raise serializers.ValidationError('Full name is required.')
-        return value
-
-    def validate_phone(self, value):
-        if not re.fullmatch(r'(?:\+91[\s-]?)?[6-9]\d{9}', value.strip()):
-            raise serializers.ValidationError('Enter a valid Indian mobile number.')
-        return value.strip()
-
-    def validate_address(self, value):
-        value = sanitize_text(value, max_length=500)
-        if not value:
-            raise serializers.ValidationError('Shipping address is required.')
-        return value
-
-    def validate_city(self, value):
-        value = sanitize_text(value, max_length=100)
-        if not value:
-            raise serializers.ValidationError('City is required.')
-        return value
-
-    def validate_pincode(self, value):
-        value = value.strip()
-        if not re.fullmatch(r'[1-9]\d{5}', value):
-            raise serializers.ValidationError('Enter a valid six-digit Indian PIN code.')
-        return value
+    def validate(self, attrs):
+        if not attrs.get('saved_address_id'):
+            errors = {}
+            full_name = sanitize_text(attrs.get('full_name', ''), max_length=200)
+            phone = str(attrs.get('phone', '')).strip()
+            address = sanitize_text(attrs.get('address', ''), max_length=500)
+            city = sanitize_text(attrs.get('city', ''), max_length=100)
+            pincode = str(attrs.get('pincode', '')).strip()
+            if not full_name:
+                errors['full_name'] = 'Full name is required.'
+            if not re.fullmatch(r'(?:\+91[\s-]?)?[6-9]\d{9}', phone):
+                errors['phone'] = 'Enter a valid Indian mobile number.'
+            if not address:
+                errors['address'] = 'Shipping address is required.'
+            if not city:
+                errors['city'] = 'City is required.'
+            if not re.fullmatch(r'[1-9]\d{5}', pincode):
+                errors['pincode'] = 'Enter a valid six-digit Indian PIN code.'
+            if errors:
+                raise serializers.ValidationError(errors)
+            attrs['full_name'] = full_name
+            attrs['phone'] = phone
+            attrs['address'] = address
+            attrs['city'] = city
+            attrs['pincode'] = pincode
+        attrs['house_flat'] = sanitize_text(attrs.get('house_flat', ''), max_length=200)
+        attrs['landmark'] = sanitize_text(attrs.get('landmark', ''), max_length=200)
+        attrs['district'] = sanitize_text(attrs.get('district', ''), max_length=100)
+        attrs['state'] = sanitize_text(attrs.get('state', ''), max_length=100)
+        attrs['country'] = sanitize_text(attrs.get('country', '') or 'India', max_length=60) or 'India'
+        return attrs
 
     def validate_items(self, value):
         if not value:

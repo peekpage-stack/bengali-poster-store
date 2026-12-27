@@ -27,9 +27,9 @@ urlpatterns = [
     path('checkout/recover/', CheckoutRecoveryView.as_view(), name='customer_checkout_recovery'),
     path('checkout/', CustomerOrderCreateView.as_view(), name='customer_checkout'),
     path('my-orders/', CustomerOrderListView.as_view(), name='customer_my_orders'),
-    path('my-orders/<int:pk>/', CustomerOrderDetailView.as_view(), name='customer_order_detail'),
-    path('my-orders/<int:pk>/invoice/', CustomerOrderInvoiceView.as_view(), name='customer_order_invoice'),
-    path('my-orders/<int:pk>/cancel/', CustomerOrderCancelView.as_view(), name='customer_order_cancel'),
+    path('my-orders/<str:pk>/', CustomerOrderDetailView.as_view(), name='customer_order_detail'),
+    path('my-orders/<str:pk>/invoice/', CustomerOrderInvoiceView.as_view(), name='customer_order_invoice'),
+    path('my-orders/<str:pk>/cancel/', CustomerOrderCancelView.as_view(), name='customer_order_cancel'),
 
     # -------------------------------------------------------------
     # Admin Management & Analytics Routes[cite: 1]

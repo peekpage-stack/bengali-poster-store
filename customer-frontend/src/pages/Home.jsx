@@ -11,11 +11,13 @@ import {
   Sparkles,
 } from 'lucide-react';
 import ProductCard from '../components/ProductCard';
+import CollectionBundleCard from '../components/CollectionBundleCard';
 import { ProductGridSkeleton } from '../components/ProductCardSkeleton';
 import QuickViewModal from '../components/QuickViewModal';
 import FrameVisualizer from '../components/FrameVisualizer';
 import RevealOnScroll from '../components/RevealOnScroll';
 import SeoHead from '../components/SeoHead';
+import { AnnouncementSection, PromotionalBannerStrip } from '../components/DynamicPromotionsAndNotices';
 import { OFFICIAL_BUSINESS } from '../utils/businessInfo';
 import { useCart } from '../context/CartContext';
 import {
@@ -33,6 +35,7 @@ export default function Home() {
   const [products, setProducts] = useState([]);
   const [dynamicCategories, setDynamicCategories] = useState([]);
   const [collections, setCollections] = useState([]);
+  const [featuredBundles, setFeaturedBundles] = useState([]);
   const [loading, setLoading] = useState(true);
   const [quickViewProduct, setQuickViewProduct] = useState(null);
   const [parallax, setParallax] = useState({ x: 0, y: 0 });
@@ -46,12 +49,14 @@ export default function Home() {
     Promise.all([
       productsApi.getAll(),
       productsApi.getCategories().catch(() => []),
+      productsApi.getCollections({ featured: true, home: true, bundleOnly: true }).catch(() => []),
     ])
-      .then(([data, cats]) => {
+      .then(([data, cats, featCols]) => {
         const list = data.results || [];
         setProducts(list);
         setDynamicCategories(Array.isArray(cats) ? cats : []);
         setCollections(buildCollections(list));
+        setFeaturedBundles(Array.isArray(featCols) ? featCols : []);
         if (list[0]) {
           const opts = getAvailableSizeOptions(list[0]);
           const preferred = opts.find((o) => o.id === 'A4') || opts[0];
@@ -162,6 +167,12 @@ export default function Home() {
         canonicalPath="/"
         schemas={[organizationSchema]}
       />
+
+      {/* Dynamic Homepage Promotional Banners & Announcements */}
+      <div className="mx-auto w-full max-w-7xl px-4 sm:px-8 lg:px-12 pt-4 space-y-2">
+        <PromotionalBannerStrip location="HOME_BANNER" />
+        <AnnouncementSection location="HOME_SECTION" />
+      </div>
 
       {/* 1. EDITORIAL HERO SECTION: Layered Bengali Poster Triptych + Archival Texture */}
       <section
@@ -411,6 +422,61 @@ export default function Home() {
                   </RevealOnScroll>
                 );
               })}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 2B. FEATURED COLLECTIONS (ADMIN-CURATED BUNDLES) */}
+      <section className="w-full border-t border-surface-container bg-surface py-12 sm:py-16 lg:py-20">
+        <div className="mx-auto w-full max-w-7xl px-4 sm:px-8 lg:px-12">
+          <RevealOnScroll className="mb-8 flex flex-col justify-between gap-4 sm:mb-10 sm:flex-row sm:items-end">
+            <div className="space-y-1.5">
+              <span className="atelier-badge bg-emerald-100 px-3 py-1 text-emerald-800">
+                <Layers className="h-3 w-3" />
+                <span>Curated Bundles</span>
+              </span>
+              <h2 className="font-headline text-3xl font-normal text-on-surface sm:text-4xl lg:text-5xl">
+                Featured Collections
+              </h2>
+              <p className="max-w-xl font-body text-xs text-on-surface-variant sm:text-sm">
+                Save more with admin-curated poster bundles sold together at a special independent bundle price.
+              </p>
+            </div>
+            <Link
+              to="/shop?type=bundles"
+              className="group inline-flex shrink-0 items-center gap-1.5 font-label text-xs font-semibold uppercase tracking-wider text-primary hover:underline"
+            >
+              <span>Shop All Bundles</span>
+              <ChevronRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+            </Link>
+          </RevealOnScroll>
+
+          {loading ? (
+            <ProductGridSkeleton count={4} />
+          ) : featuredBundles.length > 0 ? (
+            <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-4">
+              {featuredBundles.slice(0, 8).map((col, idx) => (
+                <RevealOnScroll key={col.id} delay={Math.min(idx * 60, 240)}>
+                  <CollectionBundleCard collection={col} compact />
+                </RevealOnScroll>
+              ))}
+            </div>
+          ) : (
+            <div className="rounded-3xl border border-surface-container bg-surface-container-low px-6 py-10 text-center space-y-3">
+              <p className="font-headline text-xl text-on-surface">
+                No Featured Collections Yet
+              </p>
+              <p className="text-xs sm:text-sm text-on-surface-variant max-w-md mx-auto">
+                Browse all curated exhibitions and poster bundles in our collections archive.
+              </p>
+              <Link
+                to="/collections"
+                className="btn-atelier-secondary inline-flex items-center gap-1.5 rounded-xl px-5 py-2.5 font-label text-xs font-semibold"
+              >
+                <span>Explore Collections</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
             </div>
           )}
         </div>

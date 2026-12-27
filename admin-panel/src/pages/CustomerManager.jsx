@@ -202,7 +202,7 @@ export default function CustomerManager() {
   const handlePromptDelete = (customer) => {
     setConfirmDialog({
       title: 'Confirm Deletion',
-      message: `Are you sure you want to delete "${customer.full_name || customer.email}"? Historical orders and payments will be preserved. You will have 30 seconds to undo this operation after confirmation.`,
+      message: `Are you sure you want to delete "${customer.full_name || customer.email}"? Historical orders and payments will be preserved. This account will be moved to the Recycle Bin where you can restore it anytime.`,
       confirmText: 'Yes, Delete',
       confirmVariant: 'danger',
       onConfirm: async () => {
@@ -287,7 +287,7 @@ export default function CustomerManager() {
     if (!selectedIds.length) return;
     setConfirmDialog({
       title: 'Confirm Deletion',
-      message: `Are you sure you want to delete ${selectedCount} selected customer account${selectedCount === 1 ? '' : 's'}? Historical orders, payments, and invoices will be preserved. You will have 30 seconds to undo this operation after confirmation.`,
+      message: `Are you sure you want to delete ${selectedCount} selected customer account${selectedCount === 1 ? '' : 's'}? Historical orders, payments, and invoices will be preserved. They will be moved to the Recycle Bin where you can restore them anytime.`,
       confirmText: 'Yes, Delete',
       confirmVariant: 'danger',
       onConfirm: async () => {

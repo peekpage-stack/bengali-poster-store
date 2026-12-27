@@ -342,10 +342,12 @@ class CustomerDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     @transaction.atomic
     def delete(self, request, *args, **kwargs):
+        from apps.recycle_bin.services import record_recycle_entry
+
         instance = self.get_object()
         if instance.is_deleted:
             return Response(
-                {'error': 'This customer account is already deleted.'},
+                {'error': 'This customer account is already in the Recycle Bin.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -353,64 +355,47 @@ class CustomerDetailView(generics.RetrieveUpdateDestroyAPIView):
         customer_label = instance.full_name or instance.email or f'Customer #{cid}'
         prev_active = instance.is_active
         now = timezone.now()
+        admin_username = request.admin_user.get('username', 'admin')
 
-        undo_action_id = str(uuid.uuid4())
-        msg = f'Customer "{customer_label}" deleted successfully.'
-        UndoAction.objects.create(
-            action_id=undo_action_id,
-            action_type='CUSTOMER_DELETE',
-            admin_username=request.admin_user.get('username', 'admin'),
-            admin_id=str(request.admin_user.get('_id', '')),
-            affected_record_id=str(cid),
-            affected_record_type='User',
-            description=msg,
-            previous_state={'is_active': prev_active, 'is_deleted': False},
-            restoration_data={
-                'id': cid,
-                'email': instance.email,
-                'phone': instance.phone,
-                'full_name': instance.full_name,
-                'is_active': prev_active,
-                'date_of_birth': instance.date_of_birth.isoformat() if instance.date_of_birth else None,
-                'gender': instance.gender,
-                'whatsapp_number': instance.whatsapp_number,
-                'admin_notes': instance.admin_notes,
-            },
-            expiry_at=now + timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
-        )
-
-        # Always soft-delete so customer orders, payments, guardian data, and undo restoration stay intact.
         instance.is_deleted = True
         instance.deleted_at = now
         instance.is_active = False
         instance.save(update_fields=['is_deleted', 'deleted_at', 'is_active', 'updated_at'])
 
+        entry = record_recycle_entry(
+            item_type='CUSTOMER',
+            original_id=cid,
+            item_name=customer_label,
+            original_section='Customers',
+            deleted_by=admin_username,
+            metadata={
+                'email': instance.email or '',
+                'phone': instance.phone or '',
+                'was_active': prev_active,
+            },
+        )
+
         # Audit log
         try:
             from apps.admin_auth.mongo import get_admin_logs_collection
             get_admin_logs_collection().insert_one({
-                'admin': request.admin_user.get('username', 'admin'),
+                'admin': admin_username,
                 'admin_id': str(request.admin_user.get('_id', '')),
-                'action': 'CUSTOMER_DELETED',
+                'action': 'CUSTOMER_MOVED_TO_RECYCLE_BIN',
                 'customer_id': cid,
                 'record_type': 'User',
                 'record_id': str(cid),
-                'status': 'pending_undo',
                 'timestamp': now,
             })
         except Exception:
             pass
 
-        response_data = {
+        msg = f'Customer "{customer_label}" moved to the Recycle Bin.'
+        return Response({
             'message': msg,
             'customer_id': cid,
-            'undo': {
-                'action_id': undo_action_id,
-                'expires_in_seconds': UNDO_WINDOW_SECONDS,
-            },
-        }
-
-        return Response(response_data, status=status.HTTP_200_OK)
+            'recycle_bin_entry_id': entry.id,
+        }, status=status.HTTP_200_OK)
 
 
 # ============================================================================
@@ -981,31 +966,43 @@ class CustomerBulkActionView(APIView):
                     if action == 'delete':
                         if customer.is_deleted:
                             failed_count += 1
-                            results.append({'id': cid, 'label': label, 'status': 'failed', 'message': 'Customer is already deleted.'})
+                            results.append({'id': cid, 'label': label, 'status': 'failed', 'message': 'Customer is already in the Recycle Bin.'})
                             continue
+                        from apps.recycle_bin.services import record_recycle_entry
                         prev_active = customer.is_active
                         bulk_deleted_snapshots.append({'id': customer.id, 'is_active': prev_active})
                         customer.is_deleted = True
                         customer.deleted_at = timezone.now()
                         customer.is_active = False
                         customer.save(update_fields=['is_deleted', 'deleted_at', 'is_active', 'updated_at'])
+                        record_recycle_entry(
+                            item_type='CUSTOMER',
+                            original_id=customer.id,
+                            item_name=label,
+                            original_section='Customers',
+                            deleted_by=admin_username,
+                            metadata={
+                                'email': customer.email or '',
+                                'phone': customer.phone or '',
+                                'was_active': prev_active,
+                            },
+                        )
                         try:
                             from apps.admin_auth.mongo import get_admin_logs_collection
                             get_admin_logs_collection().insert_one({
                                 'admin': admin_username,
                                 'admin_id': admin_id,
-                                'action': 'CUSTOMER_DELETED',
+                                'action': 'CUSTOMER_MOVED_TO_RECYCLE_BIN',
                                 'customer_id': customer.id,
                                 'record_type': 'User',
                                 'record_id': str(customer.id),
                                 'bulk': True,
-                                'status': 'pending_undo',
                                 'timestamp': timezone.now(),
                             })
                         except Exception:
                             pass
                         succeeded_count += 1
-                        results.append({'id': cid, 'label': label, 'status': 'success', 'message': 'Deleted successfully (30s undo available).'})
+                        results.append({'id': cid, 'label': label, 'status': 'success', 'message': 'Moved to Recycle Bin.'})
 
                     elif action == 'ban':
                         if customer.is_deleted:
@@ -1087,25 +1084,7 @@ class CustomerBulkActionView(APIView):
             'results': results,
         }
         if action == 'delete' and bulk_deleted_snapshots:
-            bulk_undo_id = str(uuid.uuid4())
-            bulk_msg = f'{len(bulk_deleted_snapshots)} customer(s) deleted successfully.'
-            UndoAction.objects.create(
-                action_id=bulk_undo_id,
-                action_type='BULK_CUSTOMER_DELETE',
-                admin_username=admin_username,
-                admin_id=admin_id,
-                affected_record_id=','.join(str(x['id']) for x in bulk_deleted_snapshots)[:100],
-                affected_record_type='UserBulk',
-                description=bulk_msg,
-                previous_state={'items': bulk_deleted_snapshots},
-                restoration_data={'count': len(bulk_deleted_snapshots)},
-                expiry_at=timezone.now() + timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
-            )
-            response_body['message'] = bulk_msg
-            response_body['undo'] = {
-                'action_id': bulk_undo_id,
-                'expires_in_seconds': UNDO_WINDOW_SECONDS,
-            }
+            response_body['message'] = f'{len(bulk_deleted_snapshots)} customer(s) moved to the Recycle Bin.'
 
         return Response(response_body, status=status.HTTP_200_OK)
 

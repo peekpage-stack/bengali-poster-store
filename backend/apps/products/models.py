@@ -14,19 +14,38 @@ from PIL import Image
 
 def poster_image_upload_to(instance, _filename):
     uploaded_file = instance.image.file
-    position = uploaded_file.tell()
+    position = uploaded_file.tell() if hasattr(uploaded_file, 'tell') else 0
     try:
         uploaded_file.seek(0)
         with Image.open(uploaded_file) as image:
             image_format = image.format
     finally:
-        uploaded_file.seek(position)
+        if hasattr(uploaded_file, 'seek'):
+            uploaded_file.seek(position)
     extension = {
         'JPEG': 'jpg',
         'PNG': 'png',
         'WEBP': 'webp',
     }.get(image_format, 'img')
     return f'posters/{uuid.uuid4().hex}.{extension}'
+
+
+def poster_framed_image_upload_to(instance, _filename):
+    uploaded_file = instance.framed_image.file
+    position = uploaded_file.tell() if hasattr(uploaded_file, 'tell') else 0
+    try:
+        uploaded_file.seek(0)
+        with Image.open(uploaded_file) as image:
+            image_format = image.format
+    finally:
+        if hasattr(uploaded_file, 'seek'):
+            uploaded_file.seek(position)
+    extension = {
+        'JPEG': 'jpg',
+        'PNG': 'png',
+        'WEBP': 'webp',
+    }.get(image_format, 'img')
+    return f'posters/framed/{uuid.uuid4().hex}.{extension}'
 
 
 class Poster(models.Model):
@@ -73,9 +92,9 @@ class Poster(models.Model):
     )
     category = models.CharField(
         max_length=100,
-        choices=CATEGORY_CHOICES,
         default='Classic Cinema',
-        help_text="Primary storefront category classification (legacy enum)."
+        blank=True,
+        help_text="Primary storefront category name (legacy sync field; dynamic categories supported without hardcoded choices)."
     )
     # Legacy category field - will be deprecated in favor of category_fk / categories M2M
     category_fk = models.ForeignKey(
@@ -93,10 +112,17 @@ class Poster(models.Model):
         help_text="One or more dynamic categories assigned to this poster."
     )
 
-    # Single primary artwork image uploaded manually by the admin[cite: 1]
+    # Single primary artwork image uploaded manually by the admin
     image = models.ImageField(
         upload_to=poster_image_upload_to,
-        help_text="High-resolution poster image file stored in media/posters/[cite: 1]."
+        help_text="High-resolution poster image file stored in media/posters/."
+    )
+    # Optional single additional image showing the framed version of the poster
+    framed_image = models.ImageField(
+        upload_to=poster_framed_image_upload_to,
+        null=True,
+        blank=True,
+        help_text="Optional framed poster preview image shown when customer selects With Frame."
     )
     image_alt = models.CharField(
         max_length=255,
@@ -163,6 +189,49 @@ class Poster(models.Model):
         help_text="Allow customers to purchase bulk quantities and receive bulk discount tiers."
     )
 
+    # Dynamic pricing profile & framing configuration
+    pricing_profile = models.ForeignKey(
+        'products.GlobalPricingProfile',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='posters',
+        help_text="Assigned global pricing profile (optional; falls back to default active profile)."
+    )
+    allow_framed = models.BooleanField(
+        default=True,
+        help_text="Allow customers to purchase this poster with a frame."
+    )
+    allow_unframed = models.BooleanField(
+        default=True,
+        help_text="Allow customers to purchase this poster without a frame."
+    )
+    FRAME_MODE_OVERRIDE_CHOICES = [
+        ('', 'Use Profile Default'),
+        ('ADDITIONAL', 'Additional Frame Price'),
+        ('TOTAL', 'Total Framed Price'),
+    ]
+    frame_pricing_mode = models.CharField(
+        max_length=16,
+        blank=True,
+        default='',
+        choices=FRAME_MODE_OVERRIDE_CHOICES,
+        help_text="Optional per-product override for frame pricing mode."
+    )
+
+    # Dynamic materials relationship & notes
+    materials = models.ManyToManyField(
+        'products.ProductMaterial',
+        blank=True,
+        related_name='posters',
+        help_text="Dynamic product materials assigned to this poster."
+    )
+    material_notes = models.TextField(
+        blank=True,
+        default='',
+        help_text="Optional product-specific material description shown on the storefront."
+    )
+
     # Status flags
     is_active = models.BooleanField(
         default=True,
@@ -183,6 +252,23 @@ class Poster(models.Model):
     is_best_seller = models.BooleanField(
         default=False,
         help_text="Marks the product as a best seller."
+    )
+    is_trending = models.BooleanField(
+        default=False,
+        help_text="Marks the product with a Trending badge."
+    )
+    is_limited_edition = models.BooleanField(
+        default=False,
+        help_text="Marks the product with a Limited Edition badge."
+    )
+    is_on_sale = models.BooleanField(
+        default=False,
+        help_text="Marks the product with a Sale badge."
+    )
+    custom_badges = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Optional list of custom admin badge labels shown on the storefront."
     )
 
     # Timestamps
@@ -275,8 +361,74 @@ class Collection(models.Model):
     )
     display_order = models.PositiveIntegerField(default=0)
     is_active = models.BooleanField(default=True)
+    is_featured = models.BooleanField(
+        default=False,
+        db_index=True,
+        help_text="Marks this collection to appear in the Featured Collections section on the Home Page."
+    )
+    show_on_home = models.BooleanField(
+        default=True,
+        db_index=True,
+        help_text="Controls whether this collection is eligible to display on the Home Page."
+    )
     description = models.TextField(blank=True)
+    thumbnail = models.ImageField(
+        upload_to='collections/',
+        null=True,
+        blank=True,
+        help_text="Optional collection thumbnail image."
+    )
+    banner = models.ImageField(
+        upload_to='collections/banners/',
+        null=True,
+        blank=True,
+        help_text="Optional collection banner image."
+    )
+    discount_percent = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Optional collection-wide promotional discount percentage (0-100)."
+    )
+    # Independent purchasable bundle fields (never mutates individual product prices)
+    is_bundle = models.BooleanField(
+        default=True,
+        help_text="When enabled, customers can purchase this collection as an independent bundle."
+    )
+    bundle_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Independent fixed selling price for the entire collection bundle in INR."
+    )
+    bundle_size_prices = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Optional per-size independent bundle pricing configuration."
+    )
+    allow_framed = models.BooleanField(
+        default=True,
+        help_text="Allow purchasing this collection bundle with frames."
+    )
+    allow_unframed = models.BooleanField(
+        default=True,
+        help_text="Allow purchasing this collection bundle without frames."
+    )
+    bundle_materials = models.ManyToManyField(
+        'products.ProductMaterial',
+        blank=True,
+        related_name='bundle_collections',
+        help_text="Optional materials configured specifically for this collection bundle."
+    )
+    bundle_description = models.TextField(
+        blank=True,
+        default='',
+        help_text="Optional bundle-specific purchase description shown on the collection detail page."
+    )
     created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         db_table = 'products_collection'
@@ -306,6 +458,55 @@ class CollectionItem(models.Model):
         related_name='collection_items'
     )
     display_order = models.PositiveIntegerField(default=0)
+    custom_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Optional collection-specific base price override in INR."
+    )
+    custom_unframed_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Optional collection-specific unframed price override."
+    )
+    custom_framed_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Optional collection-specific framed price override."
+    )
+    custom_size_prices = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Optional per-size collection overrides, e.g. {'A4': {'unframed': '199.00', 'framed': '599.00'}}."
+    )
+    custom_options = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Optional collection-specific purchasing options."
+    )
+    custom_description = models.TextField(
+        blank=True,
+        default='',
+        help_text="Optional collection-specific product description shown when viewing through this collection."
+    )
+    custom_materials = models.ManyToManyField(
+        'products.ProductMaterial',
+        blank=True,
+        related_name='collection_items',
+        help_text="Optional collection-specific materials configured for this product inside this collection."
+    )
+    discount_percent = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Optional item-specific collection discount percentage."
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -342,14 +543,42 @@ class PosterSizePricing(models.Model):
         help_text="Poster product this size pricing configuration belongs to.",
     )
     size = models.CharField(
-        max_length=10,
-        choices=SIZE_CHOICES,
-        help_text="Poster print size (A5, A4, or A3).",
+        max_length=20,
+        help_text="Poster print size (e.g., A5, A4, A3, or custom size).",
+    )
+    name = models.CharField(
+        max_length=60,
+        blank=True,
+        default='',
+        help_text="Optional display name override for this size.",
+    )
+    dimensions = models.CharField(
+        max_length=100,
+        blank=True,
+        default='',
+        help_text="Optional dimensions display label override.",
     )
     base_price = models.DecimalField(
         max_digits=10,
         decimal_places=2,
         help_text="Regular single-poster price in INR for this size.",
+    )
+    frame_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Optional per-product custom frame price override in INR.",
+    )
+    allow_framed = models.BooleanField(
+        null=True,
+        blank=True,
+        help_text="Optional size-level override for framed purchasing (null = inherit).",
+    )
+    allow_unframed = models.BooleanField(
+        null=True,
+        blank=True,
+        help_text="Optional size-level override for unframed purchasing (null = inherit).",
     )
     is_enabled = models.BooleanField(
         default=True,
@@ -504,3 +733,211 @@ class GlobalPosterPricingTier(models.Model):
     def __str__(self):
         range_label = f"{self.min_quantity}+" if self.max_quantity is None else f"{self.min_quantity}-{self.max_quantity}"
         return f"Global [{self.size}] {range_label}: ₹{self.price_per_poster}"
+
+
+class FrameType(models.Model):
+    """
+    Future-extensible frame type catalog.
+    Currently only the default global frame type is active for storefront purchasing.
+    """
+    code = models.CharField(max_length=40, unique=True)
+    name = models.CharField(max_length=100)
+    description = models.TextField(blank=True, default='')
+    is_default = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True)
+    display_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'products_frametype'
+        ordering = ['display_order', 'id']
+        verbose_name = 'Frame Type'
+        verbose_name_plural = 'Frame Types'
+
+    def __str__(self):
+        return self.name
+
+
+class GlobalPricingProfile(models.Model):
+    """
+    Independent global pricing profiles (e.g., Standard Pricing, Festival Pricing, Premium Pricing).
+    Each profile stores its own sizes, bulk quantity tiers, and frame pricing settings.
+    """
+    FRAME_PRICING_MODE_ADDITIONAL = 'ADDITIONAL'
+    FRAME_PRICING_MODE_TOTAL = 'TOTAL'
+    FRAME_PRICING_MODE_CHOICES = [
+        (FRAME_PRICING_MODE_ADDITIONAL, 'Additional Frame Price (Poster Base + Frame Price)'),
+        (FRAME_PRICING_MODE_TOTAL, 'Total Framed Price (Frame Price is Complete Framed Price)'),
+    ]
+
+    name = models.CharField(max_length=120, unique=True)
+    slug = models.SlugField(max_length=140, unique=True)
+    description = models.TextField(blank=True, default='')
+    is_default = models.BooleanField(default=False, db_index=True)
+    is_active = models.BooleanField(default=True, db_index=True)
+    allow_framed = models.BooleanField(default=True)
+    allow_unframed = models.BooleanField(default=True)
+    frame_pricing_mode = models.CharField(
+        max_length=16,
+        choices=FRAME_PRICING_MODE_CHOICES,
+        default=FRAME_PRICING_MODE_ADDITIONAL,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'products_globalpricingprofile'
+        ordering = ['-is_default', 'name', 'id']
+        verbose_name = 'Global Pricing Profile'
+        verbose_name_plural = 'Global Pricing Profiles'
+
+    def __str__(self):
+        return f"{self.name}{' (Default)' if self.is_default else ''}"
+
+
+class GlobalPricingSize(models.Model):
+    """
+    Per-profile poster size & frame price configuration.
+    Supports A5, A4, A3 and future custom sizes added by admins.
+    """
+    profile = models.ForeignKey(
+        GlobalPricingProfile,
+        on_delete=models.CASCADE,
+        related_name='sizes',
+    )
+    size_code = models.CharField(max_length=20)
+    name = models.CharField(max_length=60, blank=True, default='')
+    dimensions = models.CharField(max_length=100, blank=True, default='')
+    is_popular = models.BooleanField(default=False)
+    base_price = models.DecimalField(max_digits=10, decimal_places=2)
+    frame_price = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    allow_framed = models.BooleanField(default=True)
+    allow_unframed = models.BooleanField(default=True)
+    is_enabled = models.BooleanField(default=True)
+    bulk_discount_enabled = models.BooleanField(default=True)
+    display_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'products_globalpricingsize'
+        ordering = ['display_order', 'id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['profile', 'size_code'],
+                name='unique_profile_size_code',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(base_price__gte=0),
+                name='global_profile_size_base_gte_0',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(frame_price__gte=0),
+                name='global_profile_size_frame_gte_0',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['profile', 'is_enabled'], name='gprof_size_active_idx'),
+        ]
+
+    def __str__(self):
+        return f"{self.profile.name} [{self.size_code}] Base ₹{self.base_price} / Frame ₹{self.frame_price}"
+
+
+class GlobalPricingProfileTier(models.Model):
+    """
+    Quantity-based bulk pricing tiers belonging to a specific GlobalPricingSize.
+    """
+    pricing_size = models.ForeignKey(
+        GlobalPricingSize,
+        on_delete=models.CASCADE,
+        related_name='tiers',
+    )
+    min_quantity = models.PositiveIntegerField()
+    max_quantity = models.PositiveIntegerField(null=True, blank=True)
+    price_per_poster = models.DecimalField(max_digits=10, decimal_places=2)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'products_globalpricingprofiletier'
+        ordering = ['min_quantity', 'id']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(min_quantity__gte=1),
+                name='gprof_tier_min_gte_1',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(max_quantity__isnull=True) | models.Q(max_quantity__gte=models.F('min_quantity')),
+                name='gprof_tier_max_gte_min',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(price_per_poster__gte=0),
+                name='gprof_tier_price_gte_0',
+            ),
+        ]
+
+    def __str__(self):
+        range_label = f"{self.min_quantity}+" if self.max_quantity is None else f"{self.min_quantity}-{self.max_quantity}"
+        return f"{self.pricing_size} ({range_label}): ₹{self.price_per_poster}"
+
+
+class ProductCustomPricingOption(models.Model):
+    """
+    Dynamic product-specific custom purchasing options (e.g., Standard / Premium / Framed combos).
+    """
+    poster = models.ForeignKey(
+        Poster,
+        on_delete=models.CASCADE,
+        related_name='custom_pricing_options',
+    )
+    name = models.CharField(max_length=100)
+    size = models.CharField(max_length=20)
+    dimensions = models.CharField(max_length=100, blank=True, default='')
+    is_framed = models.BooleanField(default=False)
+    frame_type = models.CharField(max_length=60, blank=True, default='')
+    price = models.DecimalField(max_digits=10, decimal_places=2)
+    is_active = models.BooleanField(default=True)
+    display_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'products_productcustompricingoption'
+        ordering = ['display_order', 'id']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(price__gt=0),
+                name='custom_option_price_gt_0',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['poster', 'is_active'], name='custom_opt_poster_active_idx'),
+        ]
+
+    def __str__(self):
+        frame_label = 'With Frame' if self.is_framed else 'Without Frame'
+        return f"{self.poster.title} — {self.name} ({self.size}, {frame_label}): ₹{self.price}"
+
+
+class ProductMaterial(models.Model):
+    """
+    Reusable dynamic product materials catalog managed through the backend.
+    """
+    name = models.CharField(max_length=120, unique=True)
+    description = models.TextField(blank=True, default='')
+    is_active = models.BooleanField(default=True)
+    display_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'products_productmaterial'
+        ordering = ['display_order', 'name']
+        verbose_name = 'Product Material'
+        verbose_name_plural = 'Product Materials'
+
+    def __str__(self):
+        return self.name

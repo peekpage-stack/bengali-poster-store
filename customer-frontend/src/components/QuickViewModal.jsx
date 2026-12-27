@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, Check, Heart, ShoppingBag, Sparkles, X } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
+import { FRAME_FINISHES, MAT_OPTIONS, productsApi } from '../services/api';
 import {
   evaluatePosterPricing,
   formatINRPrice,
@@ -14,12 +15,33 @@ function QuickViewContent({ product, onClose }) {
   const { addToCart, globalPricingTable, getStandardCartQtyForSize } = useCart();
   const { toggleWishlist, isInWishlist } = useWishlist();
 
-  const availableSizes = getAvailableSizeOptions(product);
-  const initialSizeId = (availableSizes.find((s) => s.id === 'A4') || availableSizes[0])?.id || 'A4';
+  const fallbackSizes = getAvailableSizeOptions(product);
+  const initialSizeId = (fallbackSizes.find((s) => s.id === 'A4') || fallbackSizes[0])?.id || 'A4';
 
+  const [purchaseOptions, setPurchaseOptions] = useState(null);
   const [selectedSizeId, setSelectedSizeId] = useState(initialSizeId);
+  const [isFramed, setIsFramed] = useState(false);
   const [added, setAdded] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
+
+  // Fetch authoritative size & frame pricing options from Django backend
+  useEffect(() => {
+    let active = true;
+    productsApi.getPurchaseOptions(product.id)
+      .then((opts) => {
+        if (!active || !opts) return;
+        setPurchaseOptions(opts);
+        const sizes = Array.isArray(opts.sizes) ? opts.sizes : [];
+        const matched = sizes.find((s) => s.size === initialSizeId) || sizes[0];
+        if (matched && !matched.allow_unframed && matched.allow_framed) {
+          setIsFramed(true);
+        }
+      })
+      .catch(() => {
+        // Fallback to product payload fields if purchase-options endpoint fails
+      });
+    return () => { active = false; };
+  }, [product.id, initialSizeId]);
 
   useEffect(() => {
     const handleKey = (e) => {
@@ -36,17 +58,73 @@ function QuickViewContent({ product, onClose }) {
 
   const isFavorited = isInWishlist(product.id);
   const isSpecialPricing = product.pricingMode === 'SPECIAL';
+  const backendSizes = Array.isArray(purchaseOptions?.sizes) && purchaseOptions.sizes.length > 0
+    ? purchaseOptions.sizes
+    : null;
+  const availableSizes = backendSizes
+    ? backendSizes.map((s) => ({
+        id: s.size,
+        name: s.name || s.size,
+        dimensions: s.dimensions || '',
+        basePrice: Number(s.unframed_price) || 0,
+        framedPrice: Number(s.framed_price) || 0,
+        framePrice: Number(s.frame_price) || 0,
+        allowUnframed: s.allow_unframed !== false,
+        allowFramed: s.allow_framed !== false,
+        frameTypeName: s.frame_type_name || purchaseOptions?.default_frame_type || 'Standard Frame',
+        isPopular: Boolean(s.is_popular),
+      }))
+    : fallbackSizes.map((s) => ({
+        ...s,
+        allowUnframed: product.allowUnframed !== false,
+        allowFramed: product.allowFramed !== false,
+        framedPrice: Number(s.basePrice) || 0,
+        framePrice: 0,
+        frameTypeName: 'Standard Frame',
+      }));
+
   const selectedSize = availableSizes.find((s) => s.id === selectedSizeId) || availableSizes[0];
+  const allowUnframed = selectedSize?.allowUnframed !== false;
+  const allowFramed = selectedSize?.allowFramed !== false;
+  const effectiveIsFramed = isFramed && allowFramed ? true : (!allowUnframed && allowFramed);
   const minQty = getMinOrderQuantity(product, selectedSize?.id || 'A4');
-  const pricing = evaluatePosterPricing(product, selectedSize?.id || 'A4', minQty, {
+
+  const unframedPricing = evaluatePosterPricing(product, selectedSize?.id || 'A4', minQty, {
     globalPricingTable,
     extraCartQty: isSpecialPricing ? 0 : getStandardCartQtyForSize(selectedSize?.id || 'A4'),
   });
+  const unframedUnitPrice = backendSizes && Number(selectedSize?.basePrice) > 0 && unframedPricing.bulkDiscountApplied === false
+    ? Number(selectedSize.basePrice)
+    : unframedPricing.unitPrice;
+  const framedUnitPrice = backendSizes && Number(selectedSize?.framedPrice) > 0
+    ? Number(selectedSize.framedPrice)
+    : Number(unframedUnitPrice) + Number(selectedSize?.framePrice || 0);
+  const displayUnitPrice = effectiveIsFramed ? framedUnitPrice : unframedUnitPrice;
+
+  const unframedImg = purchaseOptions?.image_url || product.image;
+  const framedImg = purchaseOptions?.framed_image_url || product.framedImage || unframedImg;
+  const activeDisplayImage = effectiveIsFramed ? framedImg : unframedImg;
+
+  const handleSizeSelect = (size) => {
+    setSelectedSizeId(size.id);
+    if (isFramed && !size.allowFramed && size.allowUnframed) setIsFramed(false);
+    if (!isFramed && !size.allowUnframed && size.allowFramed) setIsFramed(true);
+    setImageFailed(false);
+  };
 
   const handleAdd = () => {
     if (!selectedSize) return;
+    const frameName = selectedSize.frameTypeName || 'Standard Frame';
     const res = addToCart(product, {
       size: selectedSize,
+      frame: effectiveIsFramed
+        ? { id: frameName, name: frameName, price: Number(selectedSize.framePrice || 0) }
+        : FRAME_FINISHES[0],
+      mat: MAT_OPTIONS[0],
+      isFramed: effectiveIsFramed,
+      framePrice: effectiveIsFramed ? Number(selectedSize.framePrice || 0) : 0,
+      unitPriceOverride: effectiveIsFramed ? framedUnitPrice : undefined,
+      imageOverride: activeDisplayImage,
       quantity: minQty,
       openDrawer: false,
       showToast: true,
@@ -81,14 +159,17 @@ function QuickViewContent({ product, onClose }) {
         </button>
 
         <div className="grid grid-cols-1 md:grid-cols-12">
-          {/* Left Artwork Frame */}
+          {/* Left Artwork Frame (switches dynamically between Unframed and Framed image) */}
           <div className="flex items-center justify-center bg-surface-container-low p-5 paper-grain sm:p-7 md:col-span-5">
-            <div className="relative aspect-[3/4] w-full max-w-[260px] overflow-hidden rounded-xl border border-white/80 bg-surface-container shadow-gallery">
-              {product.image && !imageFailed ? (
+            <div className={`relative aspect-[3/4] w-full max-w-[260px] overflow-hidden rounded-xl bg-surface-container shadow-gallery transition-all duration-300 ${
+              effectiveIsFramed ? 'border-[6px] border-ink/90 ring-2 ring-gold/40' : 'border border-white/80'
+            }`}>
+              {activeDisplayImage && !imageFailed ? (
                 <img
-                  src={product.image}
-                  alt={product.imageAlt || product.title}
-                  className="h-full w-full object-cover"
+                  key={activeDisplayImage}
+                  src={activeDisplayImage}
+                  alt={`${product.imageAlt || product.title}${effectiveIsFramed ? ' (Framed)' : ' (Unframed)'}`}
+                  className="h-full w-full object-cover transition-opacity duration-300"
                   onError={() => setImageFailed(true)}
                 />
               ) : (
@@ -96,7 +177,14 @@ function QuickViewContent({ product, onClose }) {
                   Artwork unavailable
                 </div>
               )}
-              {isSpecialPricing && (
+              <span className="absolute bottom-2.5 right-2.5 rounded-full bg-ink/80 px-2.5 py-0.5 font-label text-[9px] font-bold uppercase tracking-wider text-white backdrop-blur-sm">
+                {effectiveIsFramed ? 'Framed' : 'Unframed'}
+              </span>
+              {Array.isArray(product.badges) && product.badges.length > 0 ? (
+                <span className="absolute left-2.5 top-2.5 inline-flex items-center gap-1 rounded-full bg-gold-dark/90 px-2.5 py-1 font-label text-[10px] font-bold uppercase tracking-wider text-white shadow-sm">
+                  <Sparkles className="h-3 w-3" /> {product.badges[0]}
+                </span>
+              ) : isSpecialPricing && (
                 <span className="absolute left-2.5 top-2.5 inline-flex items-center gap-1 rounded-full bg-gold-dark/90 px-2.5 py-1 font-label text-[10px] font-bold uppercase tracking-wider text-white shadow-sm">
                   <Sparkles className="h-3 w-3" /> Special Edition
                 </span>
@@ -105,7 +193,7 @@ function QuickViewContent({ product, onClose }) {
           </div>
 
           {/* Right Info & Actions */}
-          <div className="flex flex-col justify-between gap-5 p-5 sm:p-7 md:col-span-7">
+          <div className="flex flex-col justify-between gap-4 p-5 sm:p-7 md:col-span-7">
             <div className="space-y-3">
               {product.categoryDisplay && (
                 <span className="atelier-badge bg-secondary-container/80 px-2.5 py-1 text-on-surface">
@@ -128,7 +216,7 @@ function QuickViewContent({ product, onClose }) {
               </div>
 
               {(product.synopsis || product.description) && (
-                <p className="line-clamp-3 font-body text-xs leading-relaxed text-on-surface-variant sm:text-sm">
+                <p className="line-clamp-2 font-body text-xs leading-relaxed text-on-surface-variant sm:text-sm">
                   {product.synopsis || product.description}
                 </p>
               )}
@@ -138,32 +226,81 @@ function QuickViewContent({ product, onClose }) {
                 <div className="flex items-baseline justify-between gap-2">
                   <div>
                     <span
-                      key={`qv-price-${selectedSize?.id}-${pricing.unitPrice}`}
+                      key={`qv-price-${selectedSize?.id}-${effectiveIsFramed}-${displayUnitPrice}`}
                       className="inline-block font-headline text-3xl font-semibold text-on-surface animate-price-pop"
                     >
-                      {formatINRPrice(pricing.unitPrice)}
+                      {formatINRPrice(displayUnitPrice)}
                     </span>
                     <span className="ml-1.5 font-label text-xs text-on-surface-variant">
-                      / {selectedSize?.name || 'A4'}
+                      / {selectedSize?.name || 'A4'} · {effectiveIsFramed ? 'Framed' : 'Unframed'}
                     </span>
                   </div>
-                  {pricing.bulkDiscountApplied && pricing.regularUnitPrice > pricing.unitPrice && (
+                  {!effectiveIsFramed && unframedPricing.bulkDiscountApplied && unframedPricing.regularUnitPrice > unframedPricing.unitPrice && (
                     <span className="font-label text-xs text-on-surface-variant line-through">
-                      {formatINRPrice(pricing.regularUnitPrice)}
+                      {formatINRPrice(unframedPricing.regularUnitPrice)}
                     </span>
                   )}
                 </div>
                 <p className="mt-1 font-label text-[11px] text-on-surface-variant">
-                  {isSpecialPricing
-                    ? 'Fixed edition price · Unframed print'
-                    : pricing.bulkDiscountApplied
-                      ? `${pricing.appliedTierLabel} applied across standard ${selectedSize?.id} posters`
-                      : 'Mix & match standard designs of the same size for bulk discounts'}
+                  {effectiveIsFramed
+                    ? `${selectedSize?.frameTypeName || 'Standard Frame'} included · Validated at checkout`
+                    : isSpecialPricing
+                      ? 'Fixed edition price · Unframed print'
+                      : unframedPricing.bulkDiscountApplied
+                        ? `${unframedPricing.appliedTierLabel} applied across standard ${selectedSize?.id} posters`
+                        : 'Mix & match standard designs of the same size for bulk discounts'}
                 </p>
               </div>
 
+              {/* Frame Selection (Unframed / Framed) */}
+              {(allowUnframed || allowFramed) && (
+                <div className="space-y-1.5">
+                  <span className="block font-label text-[11px] font-bold uppercase tracking-wider text-on-surface">
+                    Frame Option
+                  </span>
+                  <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Select frame option">
+                    {allowUnframed && (
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={!effectiveIsFramed}
+                        onClick={() => { setIsFramed(false); setImageFailed(false); }}
+                        className={`rounded-xl border px-3 py-2.5 text-left transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                          !effectiveIsFramed
+                            ? 'border-primary bg-primary/10 text-on-surface ring-1 ring-primary'
+                            : 'border-surface-container bg-surface-container-lowest text-on-surface-variant hover:border-primary/40'
+                        }`}
+                      >
+                        <span className="block font-label text-xs font-bold text-on-surface">Unframed</span>
+                        <span className="block font-label text-[11px] font-semibold text-primary">
+                          {formatINRPrice(unframedUnitPrice)}
+                        </span>
+                      </button>
+                    )}
+                    {allowFramed && (
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={effectiveIsFramed}
+                        onClick={() => { setIsFramed(true); setImageFailed(false); }}
+                        className={`rounded-xl border px-3 py-2.5 text-left transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                          effectiveIsFramed
+                            ? 'border-primary bg-primary/10 text-on-surface ring-1 ring-primary'
+                            : 'border-surface-container bg-surface-container-lowest text-on-surface-variant hover:border-primary/40'
+                        }`}
+                      >
+                        <span className="block font-label text-xs font-bold text-on-surface">Framed</span>
+                        <span className="block font-label text-[11px] font-semibold text-primary">
+                          {formatINRPrice(framedUnitPrice)}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Size Picker */}
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 <div className="flex items-center justify-between font-label text-[11px]">
                   <span className="font-bold uppercase tracking-wider text-on-surface">
                     Select Size
@@ -179,18 +316,21 @@ function QuickViewContent({ product, onClose }) {
                 >
                   {availableSizes.map((size) => {
                     const active = size.id === selectedSize?.id;
-                    const sPrice = evaluatePosterPricing(product, size.id, 1, {
+                    const sPriceBase = evaluatePosterPricing(product, size.id, 1, {
                       globalPricingTable,
                       extraCartQty: isSpecialPricing ? 0 : getStandardCartQtyForSize(size.id),
                     });
+                    const sizeDisplay = effectiveIsFramed && size.allowFramed
+                      ? (Number(size.framedPrice) > 0 ? Number(size.framedPrice) : sPriceBase.unitPrice + Number(size.framePrice || 0))
+                      : (backendSizes && Number(size.basePrice) > 0 && !sPriceBase.bulkDiscountApplied ? Number(size.basePrice) : sPriceBase.unitPrice);
                     return (
                       <button
                         key={size.id}
                         type="button"
                         role="radio"
                         aria-checked={active}
-                        onClick={() => setSelectedSizeId(size.id)}
-                        className={`size-card-atelier rounded-xl border px-2 py-2.5 text-center focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                        onClick={() => handleSizeSelect(size)}
+                        className={`size-card-atelier rounded-xl border px-2 py-2 text-center focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                           active
                             ? 'border-primary text-on-primary'
                             : 'border-surface-container bg-surface-container-lowest text-on-surface hover:border-primary/50'
@@ -204,7 +344,7 @@ function QuickViewContent({ product, onClose }) {
                             active ? 'text-on-primary/90' : 'text-on-surface-variant'
                           }`}
                         >
-                          {formatINRPrice(sPrice.unitPrice)}
+                          {formatINRPrice(sizeDisplay)}
                         </span>
                       </button>
                     );
@@ -232,7 +372,7 @@ function QuickViewContent({ product, onClose }) {
                   ) : (
                     <>
                       <ShoppingBag className="h-4 w-4" />
-                      <span>Add {selectedSize?.name || ''} to Bag</span>
+                      <span>Add {selectedSize?.name || ''} ({effectiveIsFramed ? 'Framed' : 'Unframed'})</span>
                     </>
                   )}
                 </button>
@@ -269,7 +409,8 @@ function QuickViewContent({ product, onClose }) {
 
 /**
  * Gallery-style Quick View dialog allowing customers to preview a poster,
- * compare sizes, save to wishlist, or add to bag without leaving the listing.
+ * select Unframed or Framed with live pricing & image preview, compare sizes,
+ * save to wishlist, or add to bag without leaving the listing.
  */
 export default function QuickViewModal({ product, onClose }) {
   if (!product) return null;

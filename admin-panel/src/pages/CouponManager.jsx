@@ -137,7 +137,7 @@ export default function CouponManager() {
   const handleDeleteCoupon = (coupon) => {
     setConfirmDialog({
       title: 'Confirm Deletion',
-      message: `Are you sure you want to delete coupon code "${coupon.code}"? Customers will no longer be able to use it. You will have 30 seconds to undo this operation after confirmation.`,
+      message: `Are you sure you want to delete coupon code "${coupon.code}"? Customers will no longer be able to use it. It will be moved to the Recycle Bin where you can restore it anytime.`,
       confirmLabel: 'Yes, Delete',
       onConfirm: async () => {
         setConfirmDialog(null);

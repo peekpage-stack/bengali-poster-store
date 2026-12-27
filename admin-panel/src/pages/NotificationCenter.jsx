@@ -563,7 +563,7 @@ export default function NotificationCenter() {
       {deleteTarget && (
         <DeleteConfirmationModal
           title="Confirm Deletion"
-          message={`Are you sure you want to delete this notification ("${deleteTarget.title}")? You will have 30 seconds to undo this operation after confirmation.`}
+          message={`Are you sure you want to delete this notification ("${deleteTarget.title}")?`}
           confirmText="Yes, Delete"
           cancelText="Cancel"
           loading={busyId === deleteTarget.id}

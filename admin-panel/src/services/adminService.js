@@ -136,6 +136,23 @@ export const adminOrdersApi = {
     window.open(`${api.defaults.baseURL}/admin-portal/orders/${id}/invoice/?type=html`, '_blank', 'noopener,noreferrer');
   },
 
+  async downloadInvoicePdf(id, orderNumber = '') {
+    const response = await api.get(`/admin-portal/orders/${id}/invoice/`, {
+      params: { format: 'pdf' },
+      responseType: 'blob',
+    });
+    const blob = new Blob([response.data], { type: 'application/pdf' });
+    const url = window.URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const safeName = String(orderNumber || id).replace(/[^A-Za-z0-9_-]/g, '_');
+    link.href = url;
+    link.setAttribute('download', `PeekPage_Invoice_${safeName}.pdf`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+  },
+
   async getPackingSlipData(id) {
     const response = await api.get(`/admin-portal/orders/${id}/packing-slip/`);
     return response.data;
@@ -191,6 +208,16 @@ export const adminOrdersApi = {
 
   async bulkUpdateStatus(payload) {
     const response = await api.post('/admin-portal/orders/bulk-status/', payload);
+    return response.data;
+  },
+
+  async updateShippingAddress(id, payload) {
+    const response = await api.patch(`/admin-portal/orders/${id}/shipping-address/`, payload);
+    return response.data;
+  },
+
+  async getAddressHistory(id) {
+    const response = await api.get(`/admin-portal/orders/${id}/address-history/`);
     return response.data;
   },
 };

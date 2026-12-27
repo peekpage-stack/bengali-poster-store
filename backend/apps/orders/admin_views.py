@@ -29,12 +29,20 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Order, OrderStatusHistory, ReturnRequest
+from .models import (
+    Order,
+    OrderStatusHistory,
+    OrderShippingAddressSnapshot,
+    OrderAddressChangeHistory,
+    ReturnRequest,
+)
 from .serializers import (
     AdminOrderDeliveryUpdateSerializer,
     AdminOrderDetailSerializer,
     AdminOrderListSerializer,
     AdminOrderStatusHistorySerializer,
+    AdminOrderShippingAddressUpdateSerializer,
+    OrderAddressChangeHistorySerializer,
     ReturnRequestSerializer,
     ReturnRequestReviewSerializer,
 )
@@ -227,8 +235,8 @@ class AdminPortalOrderDetailView(generics.RetrieveAPIView):
     def get_queryset(self):
         finalize_expired_order_deletions()
         return (
-            Order.objects.select_related('user')
-            .prefetch_related('items__poster', 'status_history')
+            Order.objects.select_related('user', 'shipping_snapshot')
+            .prefetch_related('items__poster', 'status_history', 'address_change_history')
         )
 
 
@@ -725,14 +733,15 @@ class AdminPortalOrderInvoiceView(APIView):
     permission_classes = [IsMongoDBAdminAuthenticated]
 
     def perform_content_negotiation(self, request, force=False):
-        if request.query_params.get('format', '').lower() == 'html':
+        fmt = (request.query_params.get('format') or request.query_params.get('type') or '').lower()
+        if fmt in ('html', 'pdf'):
             from rest_framework.renderers import BaseRenderer
-            class PassthroughHTMLRenderer(BaseRenderer):
-                media_type = 'text/html'
-                format = 'html'
+            class PassthroughRenderer(BaseRenderer):
+                media_type = 'application/pdf' if fmt == 'pdf' else 'text/html'
+                format = fmt
                 def render(self, data, accepted_media_type=None, renderer_context=None):
                     return data
-            return PassthroughHTMLRenderer(), 'text/html'
+            return PassthroughRenderer(), fmt
         return super().perform_content_negotiation(request, force=force)
 
     def get(self, request, pk):
@@ -743,6 +752,14 @@ class AdminPortalOrderInvoiceView(APIView):
 
         data = get_invoice_data(order)
         requested_format = (request.query_params.get('format') or request.query_params.get('type') or '').lower()
+        if requested_format == 'pdf':
+            from .services.pdf_invoice import generate_invoice_pdf_bytes
+            pdf_bytes = generate_invoice_pdf_bytes(data)
+            safe_ref = (order.order_number or f'ORDER-{order.pk}').replace('/', '-').replace(' ', '_')
+            resp = HttpResponse(pdf_bytes, content_type='application/pdf')
+            resp['Content-Disposition'] = f'attachment; filename="PeekPage_Invoice_{safe_ref}.pdf"'
+            resp['X-Content-Type-Options'] = 'nosniff'
+            return resp
         if requested_format == 'html':
             html_content = render_invoice_html(data)
             return HttpResponse(html_content, content_type='text/html; charset=utf-8')
@@ -1016,56 +1033,105 @@ class AdminPortalOrderCsvExportView(APIView):
 
 
 # ---------------------------------------------------------------------------
-# Scheduled Order Soft-Deletion (15-minute cancellation window)
+# Order Soft-Deletion (Centralized Recycle Bin — immediate, no timer)
 # ---------------------------------------------------------------------------
 
 @method_decorator(never_cache, name='dispatch')
 class AdminPortalOrderDeleteView(APIView):
     """
     DELETE /api/admin-portal/orders/<pk>/delete/
-    Schedules an eligible order for soft deletion in 15 minutes.
+    Immediately soft-deletes an eligible order and moves it to the centralized Recycle Bin.
+    Financial records, payment transactions, and order history are strictly preserved.
     """
     authentication_classes = []
     permission_classes = [IsMongoDBAdminAuthenticated]
 
     def delete(self, request, pk):
-        try:
-            order = schedule_order_deletion(pk, request.admin_user)
-        except Order.DoesNotExist:
-            return Response({'error': 'Order not found.'}, status=status.HTTP_404_NOT_FOUND)
-        except OrderDeletionConflict as exc:
-            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        from apps.recycle_bin.services import record_recycle_entry
+        from .services.deletion import INELIGIBLE_DELETION_STATUSES
 
-        payload = serialize_pending_deletion(order)
-        payload['message'] = (
-            f'Order #{order.id} scheduled for deletion at {payload["deletion_scheduled_for_ist"]}. '
-            'You have 15 minutes to cancel.'
+        order = Order.objects.filter(pk=pk).first()
+        if not order:
+            return Response({'error': 'Order not found.'}, status=status.HTTP_404_NOT_FOUND)
+        if order.is_deleted:
+            return Response({'error': 'This order is already in the Recycle Bin.'}, status=status.HTTP_400_BAD_REQUEST)
+        if order.status in INELIGIBLE_DELETION_STATUSES:
+            return Response(
+                {'error': f'Orders with status "{order.get_status_display()}" cannot be deleted. Only pre-shipment, cancelled, failed, returned, or refunded orders are eligible.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        now = timezone.now()
+        admin_username = request.admin_user.get('username', 'admin')
+        order.is_deleted = True
+        order.deleted_at = now
+        order.deletion_requested_at = now
+        order.deletion_scheduled_for = None
+        order.deletion_requested_by = admin_username
+        order.save(update_fields=[
+            'is_deleted', 'deleted_at', 'deletion_requested_at',
+            'deletion_scheduled_for', 'deletion_requested_by', 'updated_at',
+        ])
+
+        order_label = order.order_number or f'Order #{order.id}'
+        entry = record_recycle_entry(
+            item_type='ORDER',
+            original_id=order.id,
+            item_name=f'{order_label} ({order.full_name or "Customer"})',
+            original_section='Orders',
+            deleted_by=admin_username,
+            metadata={
+                'order_number': order.order_number or '',
+                'customer_name': order.full_name or '',
+                'status': order.status,
+                'payment_status': order.payment_status,
+                'total_amount': str(order.total_amount),
+            },
         )
-        return Response(payload, status=status.HTTP_200_OK)
+        _log_order_action(
+            admin_username=admin_username,
+            order=order,
+            action='ORDER_MOVED_TO_RECYCLE_BIN',
+            previous_status=order.status,
+            changed_fields={'is_deleted': True},
+            client_ip=request.META.get('REMOTE_ADDR', ''),
+        )
+        return Response({
+            'message': f'{order_label} moved to the Recycle Bin.',
+            'order_id': order.id,
+            'recycle_bin_entry_id': entry.id,
+        }, status=status.HTTP_200_OK)
 
 
 @method_decorator(never_cache, name='dispatch')
 class AdminPortalOrderCancelDeletionView(APIView):
     """
     POST /api/admin-portal/orders/<pk>/cancel-deletion/
-    Cancels a scheduled order deletion within the 15-minute grace window.
+    Legacy endpoint kept for compatibility; restores a soft-deleted order from the Recycle Bin.
     """
     authentication_classes = []
     permission_classes = [IsMongoDBAdminAuthenticated]
 
     def post(self, request, pk):
-        try:
-            order = cancel_order_deletion(pk, request.admin_user)
-        except Order.DoesNotExist:
+        from apps.recycle_bin.models import RecycleBinEntry
+        from apps.recycle_bin.services import restore_recycle_entry
+
+        order = Order.objects.filter(pk=pk).first()
+        if not order:
             return Response({'error': 'Order not found.'}, status=status.HTTP_404_NOT_FOUND)
-        except OrderDeletionExpired as exc:
-            return Response({'error': str(exc), 'code': 'deletion_expired'}, status=status.HTTP_410_GONE)
-        except OrderDeletionConflict as exc:
-            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        entry = RecycleBinEntry.objects.filter(item_type='ORDER', original_id=str(order.id)).first()
+        if entry:
+            restore_recycle_entry(entry, request.admin_user.get('username', 'admin'))
+            order.refresh_from_db()
+        else:
+            order.is_deleted = False
+            order.deleted_at = None
+            order.deletion_scheduled_for = None
+            order.save(update_fields=['is_deleted', 'deleted_at', 'deletion_scheduled_for', 'updated_at'])
 
         return Response(
             {
-                'message': f'Deletion cancelled for Order #{order.id}. The order is active again.',
+                'message': f'Order #{order.id} restored from Recycle Bin.',
                 'order_id': order.id,
                 'order': AdminOrderDetailSerializer(order).data,
             },
@@ -1077,27 +1143,16 @@ class AdminPortalOrderCancelDeletionView(APIView):
 class AdminPortalOrderPendingDeletionsView(APIView):
     """
     GET /api/admin-portal/orders/pending-deletions/
-    Finalizes any expired deletions and returns all active pending order deletions
-    with server timestamps for synchronized frontend countdowns.
+    Deletion timers have been replaced by the centralized Recycle Bin, so this always returns empty.
     """
     authentication_classes = []
     permission_classes = [IsMongoDBAdminAuthenticated]
 
     def get(self, request):
-        now = timezone.now()
-        finalize_expired_order_deletions(now=now)
-        pending = (
-            Order.objects.filter(
-                is_deleted=False,
-                deletion_scheduled_for__isnull=False,
-                deletion_scheduled_for__gt=now,
-            )
-            .order_by('deletion_scheduled_for')
-        )
         return Response(
             {
-                'server_now': now.isoformat(),
-                'results': [serialize_pending_deletion(order, now=now) for order in pending],
+                'server_now': timezone.now().isoformat(),
+                'results': [],
             },
             status=status.HTTP_200_OK,
         )
@@ -1254,5 +1309,156 @@ class AdminPortalOrderBulkStatusView(APIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+@method_decorator(never_cache, name='dispatch')
+class AdminPortalOrderShippingAddressView(APIView):
+    """
+    PATCH /api/admin-portal/orders/<pk>/shipping-address/
+    Allows authorized administrators to correct an order's shipping address snapshot.
+    Records an immutable OrderAddressChangeHistory entry and MongoDB audit log.
+    Never modifies any CustomerAddress record in the customer's address book.
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+
+    def patch(self, request, pk):
+        serializer = AdminOrderShippingAddressUpdateSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        data = serializer.validated_data
+        admin_username = request.admin_user['username']
+
+        from django.db import transaction as db_transaction
+        with db_transaction.atomic():
+            order = Order.objects.select_for_update().filter(pk=pk).first()
+            if not order:
+                return Response({'error': 'Order not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+            snapshot = OrderShippingAddressSnapshot.objects.filter(order=order).first()
+            if snapshot:
+                previous_addr = snapshot.to_dict()
+            else:
+                previous_addr = {
+                    'full_name': order.full_name,
+                    'phone': order.phone,
+                    'alternate_phone': order.alternate_phone,
+                    'house_flat': order.house_flat,
+                    'street_area': order.address,
+                    'landmark': order.landmark,
+                    'city': order.city,
+                    'district': order.district,
+                    'state': order.state,
+                    'pincode': order.pincode,
+                    'country': order.country,
+                    'address_type': order.address_type,
+                    'formatted_address': order.address,
+                }
+
+            parts = [data.get('house_flat', ''), data['street_area']]
+            if data.get('landmark'):
+                parts.append(f"Near {data['landmark']}")
+            if data.get('district') and data['district'].lower() != data['city'].lower():
+                parts.append(data['district'])
+            if data.get('state'):
+                parts.append(data['state'])
+            formatted = ', '.join(p.strip() for p in parts if p and p.strip()) or data['street_area']
+
+            order.full_name = data['full_name']
+            order.phone = data['phone']
+            order.alternate_phone = data.get('alternate_phone', '')
+            order.house_flat = data.get('house_flat', '')
+            order.address = formatted
+            order.landmark = data.get('landmark', '')
+            order.city = data['city']
+            order.district = data.get('district', '')
+            order.state = data.get('state', '')
+            order.pincode = data['pincode']
+            order.country = data.get('country', 'India') or 'India'
+            order.address_type = data.get('address_type', '')
+            order.save(update_fields=[
+                'full_name', 'phone', 'alternate_phone', 'house_flat', 'address',
+                'landmark', 'city', 'district', 'state', 'pincode', 'country',
+                'address_type', 'updated_at',
+            ])
+
+            if snapshot:
+                snapshot.full_name = order.full_name
+                snapshot.phone = order.phone
+                snapshot.alternate_phone = order.alternate_phone
+                snapshot.house_flat = order.house_flat
+                snapshot.street_area = data['street_area']
+                snapshot.landmark = order.landmark
+                snapshot.city = order.city
+                snapshot.district = order.district
+                snapshot.state = order.state
+                snapshot.pincode = order.pincode
+                snapshot.country = order.country
+                snapshot.address_type = order.address_type
+                snapshot.formatted_address = formatted
+                snapshot.save(allow_admin_update=True)
+            else:
+                snapshot = OrderShippingAddressSnapshot.objects.create(
+                    order=order,
+                    source_address_id=order.source_address_id,
+                    full_name=order.full_name,
+                    phone=order.phone,
+                    alternate_phone=order.alternate_phone,
+                    house_flat=order.house_flat,
+                    street_area=data['street_area'],
+                    landmark=order.landmark,
+                    city=order.city,
+                    district=order.district,
+                    state=order.state,
+                    pincode=order.pincode,
+                    country=order.country,
+                    address_type=order.address_type,
+                    formatted_address=formatted,
+                )
+
+            history_entry = OrderAddressChangeHistory.objects.create(
+                order=order,
+                changed_by=admin_username,
+                reason=data.get('reason', '').strip(),
+                previous_address=previous_addr,
+                new_address=snapshot.to_dict(),
+            )
+
+        _log_order_action(
+            admin_username=admin_username,
+            order=order,
+            action='ORDER_SHIPPING_ADDRESS_UPDATED',
+            previous_status=order.status,
+            changed_fields=['shipping_address'],
+            client_ip=request.META.get('REMOTE_ADDR'),
+        )
+
+        refreshed = (
+            Order.objects.select_related('user', 'shipping_snapshot')
+            .prefetch_related('items__poster', 'status_history', 'address_change_history')
+            .get(pk=order.pk)
+        )
+        return Response({
+            'message': 'Order shipping address updated and recorded in audit history.',
+            'order': AdminOrderDetailSerializer(refreshed, context={'request': request}).data,
+            'history_entry': OrderAddressChangeHistorySerializer(history_entry).data,
+        }, status=status.HTTP_200_OK)
+
+
+@method_decorator(never_cache, name='dispatch')
+class AdminPortalOrderAddressHistoryView(generics.ListAPIView):
+    """
+    GET /api/admin-portal/orders/<pk>/address-history/
+    Returns immutable shipping address modification audit history for an order.
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+    serializer_class = OrderAddressChangeHistorySerializer
+    pagination_class = None
+
+    def get_queryset(self):
+        return OrderAddressChangeHistory.objects.filter(order_id=self.kwargs['pk']).order_by('-changed_at', '-id')
+
 
 

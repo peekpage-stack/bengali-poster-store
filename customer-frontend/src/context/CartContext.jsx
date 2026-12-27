@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from './AuthContext';
 import { productsApi, siteContentApi } from '../services/api';
+import { trackMonitoringEvent } from '../utils/monitoring';
 import {
   evaluateCartPricing,
   evaluatePosterPricing,
@@ -48,13 +49,24 @@ const stableOptionKey = (option) => {
 };
 
 const getVariantKey = (item) => {
+  if (item?.isBundle && (item.bundleCollectionId || item.collectionId)) {
+    return JSON.stringify([
+      'bundle',
+      String(item.bundleCollectionId || item.collectionId),
+      stableOptionKey(item.selectedSize),
+      Boolean(item.isFramed),
+    ]);
+  }
   const productId = item?.id ?? item?.productId;
   if (productId === undefined || productId === null) return null;
   return JSON.stringify([
     String(productId),
     stableOptionKey(item.selectedSize),
+    Boolean(item.isFramed),
     stableOptionKey(item.selectedFrame),
     stableOptionKey(item.selectedMat),
+    item.customOptionId ?? null,
+    item.collectionId ?? null,
   ]);
 };
 
@@ -89,7 +101,7 @@ const mergeCartItems = (savedItems, guestItems) => {
 
 const normalizeCoupon = (value) => {
   const code = typeof value === 'string' ? value.trim().toUpperCase() : '';
-  return PROMO_CODES.has(code) ? code : '';
+  return /^[A-Z0-9_-]{3,32}$/.test(code) ? code : '';
 };
 
 export const CartProvider = ({ children }) => {
@@ -103,6 +115,7 @@ export const CartProvider = ({ children }) => {
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [pricingUpdatedNotice, setPricingUpdatedNotice] = useState('');
   const [cartToast, setCartToast] = useState(null);
+  const [celebration, setCelebration] = useState(null);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [coupon, setCoupon] = useState('');
   const [couponError, setCouponError] = useState('');
@@ -116,6 +129,8 @@ export const CartProvider = ({ children }) => {
   const lastSyncRef = useRef(0);
   const syncInFlightRef = useRef(false);
   const toastTimerRef = useRef(null);
+  const prevUnlockedTiersRef = useRef({});
+  const hydratedTiersRef = useRef(false);
   const cartReady = !authLoading && identity !== 'unresolved' && activeIdentity === identity;
 
   useEffect(() => {
@@ -209,6 +224,10 @@ export const CartProvider = ({ children }) => {
     toastTimerRef.current = setTimeout(() => setCartToast(null), 4200);
   }, []);
 
+  const triggerCelebration = useCallback((type = 'add', message = '') => {
+    setCelebration({ key: `${type}-${Date.now()}`, type, message });
+  }, []);
+
   useEffect(() => () => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
   }, []);
@@ -281,7 +300,8 @@ export const CartProvider = ({ children }) => {
               ...item,
               title: latest.title,
               bengaliTitle: latest.bengaliTitle,
-              image: latest.image || item.image,
+              image: item.isFramed && latest.framedImage ? latest.framedImage : (latest.image || item.image),
+              framedImage: latest.framedImage || item.framedImage || null,
               stock: latest.stock,
               price: latest.price,
               pricingMode: latest.pricingMode || 'STANDARD',
@@ -386,7 +406,39 @@ export const CartProvider = ({ children }) => {
 
   const { items: dynamicItems, sizeGroups } = useMemo(() => {
     if (!cartReady || !Array.isArray(items)) return { items: [], sizeGroups: {} };
-    return evaluateCartPricing(items, globalPricingTable);
+    const evaluated = evaluateCartPricing(items, globalPricingTable);
+    // Preserve explicit backend-quoted framed / custom option / collection / bundle prices
+    const mergedItems = evaluated.items.map((evalItem) => {
+      if (evalItem.isBundle) {
+        return evalItem;
+      }
+      const hasOverride = (
+        evalItem.isFramed
+        || Boolean(evalItem.customOptionId)
+        || Boolean(evalItem.collectionId)
+      );
+      if (hasOverride && Number(evalItem.lockedUnitPrice) > 0) {
+        const lockedUnit = Number(evalItem.lockedUnitPrice);
+        const qty = Math.max(1, Number(evalItem.quantity) || 1);
+        return {
+          ...evalItem,
+          unitPrice: lockedUnit,
+          regularUnitPrice: lockedUnit,
+          lineTotal: Number((lockedUnit * qty).toFixed(2)),
+          bulkSavings: 0,
+          bulkDiscountApplied: false,
+          appliedTierLabel: evalItem.appliedTierLabel || (
+            evalItem.collectionName
+              ? `Collection: ${evalItem.collectionName}`
+              : evalItem.customOptionName
+                ? `Option: ${evalItem.customOptionName}`
+                : 'Framed'
+          ),
+        };
+      }
+      return evalItem;
+    });
+    return { items: mergedItems, sizeGroups: evaluated.sizeGroups };
   }, [cartReady, items, globalPricingTable]);
 
   const getStandardCartQtyForSize = (sizeId, excludeProductId = null) => {
@@ -419,21 +471,35 @@ export const CartProvider = ({ children }) => {
     };
     const selectedFrame = options.frame || { id: 'unframed', name: 'Unframed Print', price: 0 };
     const selectedMat = options.mat || { id: 'none', name: 'Full Bleed', price: 0 };
+    const isFramed = Boolean(options.isFramed);
+    const framePrice = Number(options.framePrice || 0);
+    const customOptionId = options.customOptionId ?? null;
+    const customOptionName = options.customOptionName || '';
+    const collectionId = options.collectionId ?? null;
+    const collectionName = options.collectionName || '';
+    const collectionOptionName = options.collectionOptionName || '';
+    const pricingSource = options.pricingSource || '';
+    const lockedUnitPrice = options.unitPriceOverride !== undefined && options.unitPriceOverride !== null
+      ? Number(options.unitPriceOverride)
+      : null;
     const minQty = getMinOrderQuantity(product, selectedSize.id);
     const qty = Math.max(minQty, Math.floor(Number(options.quantity) || 1));
     const pricing = evaluatePosterPricing(product, selectedSize.id, qty, {
       globalPricingTable,
-      extraCartQty: isEligibleForGlobalPool(product, validSize)
+      extraCartQty: (!isFramed && !customOptionId && !collectionId && isEligibleForGlobalPool(product, validSize))
         ? getStandardCartQtyForSize(selectedSize.id)
         : 0,
     });
+    const effUnitPrice = lockedUnitPrice !== null && lockedUnitPrice > 0 ? lockedUnitPrice : pricing.unitPrice;
+    const effImage = isFramed && product.framedImage ? product.framedImage : (options.imageOverride || product.image);
     const newItem = {
-      cartItemId: `${product.id}-${selectedSize.id}-${selectedFrame.id}-${selectedMat.id}`,
+      cartItemId: `${product.id}-${selectedSize.id}-${isFramed ? 'framed' : selectedFrame.id}-${selectedMat.id}-${customOptionId || 'std'}-${collectionId || 'reg'}`,
       id: product.id,
       title: product.title,
       bengaliTitle: product.bengaliTitle,
       collection: product.collection,
-      image: product.image,
+      image: effImage,
+      framedImage: product.framedImage || null,
       stock: product.stock,
       price: Number(pricing.regularUnitPrice || product.price) || 0,
       pricingMode: product.pricingMode || 'STANDARD',
@@ -444,9 +510,18 @@ export const CartProvider = ({ children }) => {
       selectedSize,
       selectedFrame,
       selectedMat,
-      unitPrice: pricing.unitPrice,
-      appliedTierLabel: pricing.appliedTierLabel,
-      lineTotal: pricing.totalPrice,
+      isFramed,
+      framePrice,
+      customOptionId,
+      customOptionName,
+      collectionId,
+      collectionName,
+      collectionOptionName,
+      pricingSource,
+      lockedUnitPrice,
+      unitPrice: effUnitPrice,
+      appliedTierLabel: options.appliedTierLabel || pricing.appliedTierLabel,
+      lineTotal: Number((effUnitPrice * qty).toFixed(2)),
       quantity: qty,
     };
 
@@ -478,6 +553,94 @@ export const CartProvider = ({ children }) => {
         unitPrice: pricing.unitPrice,
       });
     }
+    triggerCelebration('add', 'Great choice! Added to your bag! ✨');
+    trackMonitoringEvent('add_to_cart', product.title);
+    return { success: true };
+  };
+
+  const addBundleToCart = (collection, options = {}) => {
+    if (!cartReady || !collection) return { success: false, error: 'Cart is not ready.' };
+    const colId = Number(collection.numericId || collection.id);
+    if (!Number.isInteger(colId) || colId <= 0) {
+      return { success: false, error: 'Invalid collection bundle.' };
+    }
+    const sizeId = String(options.sizeId || 'A4').toUpperCase();
+    const isFramed = Boolean(options.isFramed);
+    const bundleUnitPrice = Number(options.unitPrice || collection.bundle_price || 0);
+    if (!Number.isFinite(bundleUnitPrice) || bundleUnitPrice <= 0) {
+      return { success: false, error: 'Bundle price is unavailable.' };
+    }
+    const qty = Math.max(1, Math.floor(Number(options.quantity) || 1));
+    const includedProducts = Array.isArray(options.includedProducts)
+      ? options.includedProducts
+      : (Array.isArray(collection.items) ? collection.items : []);
+    const bundleProducts = includedProducts.map((p) => ({
+      poster_id: p.id || p.poster_id,
+      title: p.title,
+      bengali_title: p.bengaliTitle || p.bengali_title || '',
+      image_url: p.image || p.image_url || '',
+    }));
+    const newItem = {
+      cartItemId: `bundle-${colId}-${sizeId}-${isFramed ? 'framed' : 'unframed'}`,
+      isBundle: true,
+      bundleCollectionId: colId,
+      collectionId: colId,
+      collectionName: collection.name || collection.name_en || 'Collection Bundle',
+      collectionSlug: collection.slug || String(colId),
+      id: `bundle-${colId}`,
+      title: `${collection.name || collection.name_en} (Bundle)`,
+      bengaliTitle: collection.bengaliName || collection.name_bn || '',
+      image: collection.heroImage || collection.thumbnail_url || bundleProducts[0]?.image_url || '',
+      previewImages: Array.isArray(collection.preview_images) && collection.preview_images.length > 0
+        ? collection.preview_images
+        : bundleProducts.map((p) => p.image_url).filter(Boolean).slice(0, 4),
+      bundleProducts,
+      bundleItemCount: bundleProducts.length,
+      materials: Array.isArray(collection.bundle_materials) ? collection.bundle_materials : [],
+      stock: Number(collection.bundle_stock ?? 99),
+      selectedSize: {
+        id: sizeId,
+        name: sizeId,
+        dimensions: options.dimensions || '',
+      },
+      selectedFrame: isFramed
+        ? { id: 'Standard Frame', name: 'Standard Frame', price: 0 }
+        : { id: 'unframed', name: 'Unframed Print', price: 0 },
+      selectedMat: { id: 'none', name: 'Full Bleed', price: 0 },
+      isFramed,
+      pricingMode: 'BUNDLE',
+      lockedUnitPrice: bundleUnitPrice,
+      unitPrice: bundleUnitPrice,
+      regularUnitPrice: Number(collection.original_total_price || bundleUnitPrice),
+      appliedTierLabel: `Bundle (${bundleProducts.length} posters)`,
+      lineTotal: Number((bundleUnitPrice * qty).toFixed(2)),
+      quantity: qty,
+    };
+
+    setItems((previousItems) => {
+      const safeItems = Array.isArray(previousItems) ? previousItems : [];
+      const key = getVariantKey(newItem);
+      const index = safeItems.findIndex((item) => getVariantKey(item) === key);
+      if (index < 0) return [newItem, ...safeItems];
+      return safeItems.map((item, itemIndex) => (
+        itemIndex === index
+          ? { ...item, quantity: (Number(item.quantity) || 0) + qty }
+          : item
+      ));
+    });
+
+    if (options.openDrawer === true) {
+      setIsCartOpen(true);
+    } else if (options.showToast !== false) {
+      showCartToast({
+        title: newItem.title,
+        size: sizeId,
+        quantity: qty,
+        image: newItem.image,
+        unitPrice: bundleUnitPrice,
+      });
+    }
+    triggerCelebration('add', 'Bundle added to your bag! 🎉');
     return { success: true };
   };
 
@@ -550,6 +713,34 @@ export const CartProvider = ({ children }) => {
     return { success: true };
   };
 
+  const updateItemFrame = (cartItemId, { isFramed, frameName = 'Standard Frame', framePrice = 0, unitPriceOverride = null, imageOverride = null }) => {
+    if (!cartReady) return { success: false, error: 'Cart is not ready.' };
+    setItems((previousItems) => {
+      const safeItems = Array.isArray(previousItems) ? previousItems : [];
+      return safeItems.map((item) => {
+        if (item.cartItemId !== cartItemId) return item;
+        const nextIsFramed = Boolean(isFramed);
+        const nextFrame = nextIsFramed
+          ? { id: frameName, name: frameName, price: Number(framePrice || 0) }
+          : { id: 'unframed', name: 'Unframed Print', price: 0 };
+        const nextImage = nextIsFramed && (imageOverride || item.framedImage)
+          ? (imageOverride || item.framedImage)
+          : (item.baseImage || item.image);
+        return {
+          ...item,
+          baseImage: item.baseImage || item.image,
+          isFramed: nextIsFramed,
+          selectedFrame: nextFrame,
+          framePrice: nextIsFramed ? Number(framePrice || 0) : 0,
+          lockedUnitPrice: unitPriceOverride !== null && Number(unitPriceOverride) > 0 ? Number(unitPriceOverride) : null,
+          unitPrice: unitPriceOverride !== null && Number(unitPriceOverride) > 0 ? Number(unitPriceOverride) : item.unitPrice,
+          image: nextImage,
+        };
+      });
+    });
+    return { success: true };
+  };
+
   const removeFromCart = (cartItemId) => {
     if (!cartReady) return;
     setItems((previous) => (Array.isArray(previous)
@@ -604,15 +795,18 @@ export const CartProvider = ({ children }) => {
   const applyCoupon = (code = '') => {
     if (!cartReady) return false;
     const clean = normalizeCoupon(code);
-    if (clean) {
-      setCoupon(clean);
-      setCouponError('');
-      setCouponSuccess('10% Archival Discount Applied!');
-      return true;
+    if (!clean) {
+      setCouponError('Enter a valid coupon code (3–32 letters/numbers).');
+      setCouponSuccess('');
+      return false;
     }
-    setCouponError('Invalid promo code. Try BENGAL10');
-    setCouponSuccess('');
-    return false;
+    setCoupon(clean);
+    setCouponError('');
+    setCouponSuccess(`Coupon ${clean} selected — validated by server at checkout.`);
+    if (PROMO_CODES.has(clean)) {
+      triggerCelebration('coupon', `Coupon ${clean} applied! You saved 10%! 🎉`);
+    }
+    return true;
   };
 
   const removeCoupon = () => {
@@ -656,6 +850,36 @@ export const CartProvider = ({ children }) => {
     : (freeShippingThreshold > 0 && subtotal >= freeShippingThreshold ? 0 : shippingCharge);
   const total = Number(Math.max(0, subtotal - discount + shipping).toFixed(2));
 
+  // Trigger celebration ONLY when crossing into a strictly better bulk discount tier (never on initial hydration/refresh)
+  useEffect(() => {
+    if (!cartReady) return;
+    if (!hydratedTiersRef.current) {
+      const initial = {};
+      Object.values(sizeGroups || {}).forEach((g) => {
+        initial[g.size] = Number(g.unitPrice) || 0;
+      });
+      prevUnlockedTiersRef.current = initial;
+      hydratedTiersRef.current = true;
+      return;
+    }
+    const prev = prevUnlockedTiersRef.current || {};
+    const next = {};
+    let unlockedMsg = '';
+    Object.values(sizeGroups || {}).forEach((g) => {
+      const currPrice = Number(g.unitPrice) || 0;
+      const regPrice = Number(g.regularUnitPrice) || 0;
+      next[g.size] = currPrice;
+      const prevPrice = prev[g.size];
+      if (currPrice < regPrice && ((prevPrice === undefined) || currPrice < prevPrice)) {
+        unlockedMsg = `${g.size} bulk discount unlocked! ${g.appliedTierLabel} 🎉`;
+      }
+    });
+    prevUnlockedTiersRef.current = next;
+    if (unlockedMsg) {
+      triggerCelebration('bulk', unlockedMsg);
+    }
+  }, [cartReady, sizeGroups, triggerCelebration]);
+
   return (
     <CartContext.Provider
       value={{
@@ -670,15 +894,19 @@ export const CartProvider = ({ children }) => {
         refreshPricing,
         cartToast,
         dismissToast,
+        celebration,
+        triggerCelebration,
         getStandardCartQtyForSize,
         isCartOpen: cartReady && isCartOpen,
         openCart,
         closeCart,
         toggleCart,
         addToCart,
+        addBundleToCart,
         removeFromCart,
         updateQuantity,
         updateSize,
+        updateItemFrame,
         clearCart,
         removeOrderedItems,
         coupon: cartReady ? coupon : '',

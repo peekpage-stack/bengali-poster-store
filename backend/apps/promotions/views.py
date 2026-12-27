@@ -137,22 +137,21 @@ class CouponDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     @transaction.atomic
     def destroy(self, request, *args, **kwargs):
+        from apps.recycle_bin.services import record_recycle_entry
+
         instance = self.get_object()
-        action_id = str(uuid.uuid4())
-        from apps.undo.models import UndoAction
         product_ids = list(instance.applicable_products.values_list('id', flat=True))
         category_ids = list(instance.applicable_categories.values_list('id', flat=True))
-        usages = list(instance.usages.values('id', 'order_id', 'used_at'))
+        code = instance.code
 
-        UndoAction.objects.create(
-            action_id=action_id,
-            action_type='COUPON_DELETE',
-            admin_username=self.request.admin_user.get('username', 'admin'),
-            admin_id=str(self.request.admin_user.get('_id', '')),
-            affected_record_id=str(instance.id),
-            affected_record_type='Coupon',
-            previous_state={
-                'code': instance.code,
+        entry = record_recycle_entry(
+            item_type='COUPON',
+            original_id=instance.id,
+            item_name=code,
+            original_section='Coupons',
+            deleted_by=self.request.admin_user.get('username', 'admin'),
+            metadata={
+                'code': code,
                 'discount_type': instance.discount_type,
                 'discount_value': str(instance.discount_value),
                 'min_order_amount': str(instance.min_order_amount),
@@ -161,31 +160,19 @@ class CouponDetailView(generics.RetrieveUpdateDestroyAPIView):
                 'expiry_date': instance.expiry_date.isoformat(),
                 'usage_limit': instance.usage_limit,
                 'per_customer_limit': instance.per_customer_limit,
-                'usage_count': instance.usage_count,
                 'is_active': instance.is_active,
                 'product_ids': product_ids,
                 'category_ids': category_ids,
-                'usages': [
-                    {
-                        'id': usage['id'],
-                        'order_id': usage['order_id'],
-                        'used_at': usage['used_at'].isoformat(),
-                    }
-                    for usage in usages
-                ],
             },
-            restoration_data={'is_active': instance.is_active},
-            description=f"Coupon '{instance.code}' deleted successfully.",
-            expiry_at=timezone.now() + timezone.timedelta(seconds=30),
         )
 
         try:
             from apps.admin_auth.mongo import get_admin_logs_collection
             get_admin_logs_collection().insert_one({
                 'admin': self.request.admin_user.get('username', 'admin'),
-                'action': 'COUPON_DELETED',
+                'action': 'COUPON_MOVED_TO_RECYCLE_BIN',
                 'coupon_id': instance.id,
-                'coupon_code': instance.code,
+                'coupon_code': code,
                 'timestamp': timezone.now(),
             })
         except Exception:
@@ -193,9 +180,8 @@ class CouponDetailView(generics.RetrieveUpdateDestroyAPIView):
 
         instance.delete()
         return Response({
-            'message': f"Coupon '{instance.code}' deleted.",
-            'undo_action_id': action_id,
-            'expires_in_seconds': 30,
+            'message': f"Coupon '{code}' moved to the Recycle Bin.",
+            'recycle_bin_entry_id': entry.id,
         }, status=status.HTTP_200_OK)
 
 

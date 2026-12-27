@@ -214,12 +214,20 @@ def update_order_fulfillment(order_id, actor_username, values, actor_id=''):
         }
 
     if cancelled:
-        quantities = list(
-            OrderItem.objects.filter(order=order)
-            .values('poster_id')
-            .annotate(quantity=Sum('quantity'))
-            .order_by('poster_id')
-        )
+        order_items = list(OrderItem.objects.filter(order=order).order_by('id'))
+        restore_map = {}
+        for oi in order_items:
+            if oi.is_bundle and isinstance(oi.bundle_products_snapshot, list) and oi.bundle_products_snapshot:
+                for entry in oi.bundle_products_snapshot:
+                    bp_id = entry.get('poster_id')
+                    if bp_id:
+                        restore_map[int(bp_id)] = restore_map.get(int(bp_id), 0) + oi.quantity
+            elif oi.poster_id:
+                restore_map[oi.poster_id] = restore_map.get(oi.poster_id, 0) + oi.quantity
+        quantities = [
+            {'poster_id': pid, 'quantity': qty}
+            for pid, qty in sorted(restore_map.items())
+        ]
         if not quantities:
             raise FulfillmentError(
                 'This order has no recorded items for inventory reconciliation.',

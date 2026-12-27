@@ -2,7 +2,6 @@ import {
   AlertTriangle,
   Box,
   CheckCircle2,
-  ClipboardCheck,
   MapPin,
   Printer,
   RotateCcw,
@@ -237,13 +236,79 @@ export default function DeliveryBoyAnimation({ status, updatedAt = null, compact
         )}
 
         {status === 'PENDING' || status === 'CONFIRMED' ? (
-          <div className="flex items-center justify-center gap-4 py-3">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/12 text-primary animate-float-slow">
-              <ClipboardCheck className="h-7 w-7" />
-            </div>
-            <div className="text-left">
-              <p className="font-label text-xs font-bold text-on-surface">Queued at PeekPage Atelier</p>
-              <p className="font-label text-[11px] text-on-surface-variant">We’ll begin printing shortly.</p>
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-4 sm:gap-6 py-3">
+            {/* Animated PeekPage Atelier Printing Workshop SVG */}
+            <svg
+              viewBox="0 0 180 120"
+              className="h-24 w-36 sm:h-28 sm:w-44 shrink-0"
+              role="img"
+              aria-label="PeekPage Atelier printing press preparing your poster"
+            >
+              {/* Soft warm atelier backdrop halo */}
+              <ellipse cx="90" cy="106" rx="64" ry="8" fill="#c2652a" opacity="0.12" />
+
+              {/* Blank archival sheet gliding down into the printer feed */}
+              <g className="animate-atelier-sheet">
+                <rect x="64" y="6" width="52" height="32" rx="2.5" fill="#fffcf7" stroke="#d8cfc2" strokeWidth="1.5" />
+                <line x1="72" y1="15" x2="108" y2="15" stroke="#e5dccf" strokeWidth="2" strokeLinecap="round" />
+                <line x1="72" y1="22" x2="100" y2="22" stroke="#e5dccf" strokeWidth="2" strokeLinecap="round" />
+              </g>
+
+              {/* Printer paper feed tray (back) */}
+              <path d="M54 34 L126 34 L122 46 L58 46 Z" fill="#5e5047" />
+
+              {/* Main atelier printing press body */}
+              <rect x="34" y="42" width="112" height="44" rx="9" fill="#3a302a" />
+              <rect x="40" y="48" width="100" height="14" rx="4" fill="#4f423a" />
+
+              {/* Accent terracotta strip */}
+              <rect x="34" y="64" width="112" height="5" fill="#c2652a" />
+
+              {/* Ready status indicator LED */}
+              <circle cx="131" cy="55" r="3" fill="#c8a75d" className="animate-atelier-sparkle" />
+              <circle cx="121" cy="55" r="2.2" fill="#22c55e" />
+
+              {/* Rotating brass rollers inside output slot */}
+              <rect x="52" y="75" width="76" height="12" rx="3" fill="#231c18" />
+              <g className="animate-atelier-roller">
+                <circle cx="66" cy="81" r="4.5" fill="#c8a75d" />
+                <line x1="62" y1="81" x2="70" y2="81" stroke="#3a302a" strokeWidth="1.4" />
+              </g>
+              <g className="animate-atelier-roller" style={{ animationDirection: 'reverse' }}>
+                <circle cx="114" cy="81" r="4.5" fill="#c8a75d" />
+                <line x1="110" y1="81" x2="118" y2="81" stroke="#3a302a" strokeWidth="1.4" />
+              </g>
+
+              {/* Emerging printed Bengali poster */}
+              <g className="animate-atelier-emerge">
+                <rect x="62" y="68" width="56" height="36" rx="2.5" fill="#faf5ee" stroke="#c2652a" strokeWidth="1.6" />
+                <rect x="67" y="73" width="46" height="20" rx="1.5" fill="#f2e6d6" />
+                <circle cx="90" cy="83" r="6" fill="#c2652a" opacity="0.75" />
+                <line x1="72" y1="98" x2="108" y2="98" stroke="#8c3c3c" strokeWidth="2" strokeLinecap="round" />
+              </g>
+
+              {/* Sparkles around workshop */}
+              <path d="M24 38 L26 32 L28 38 L34 40 L28 42 L26 48 L24 42 L18 40 Z" fill="#c8a75d" className="animate-atelier-sparkle" />
+              <path d="M154 28 L155.5 23 L157 28 L162 29.5 L157 31 L155.5 36 L154 31 L149 29.5 Z" fill="#c2652a" className="animate-atelier-sparkle" style={{ animationDelay: '600ms' }} />
+              <circle cx="152" cy="70" r="2.2" fill="#c8a75d" className="animate-atelier-sparkle" style={{ animationDelay: '350ms' }} />
+              <circle cx="26" cy="74" r="2" fill="#8c3c3c" className="animate-atelier-sparkle" style={{ animationDelay: '900ms' }} />
+            </svg>
+
+            <div className="text-center sm:text-left max-w-xs space-y-1">
+              <p className="font-label text-xs sm:text-sm font-bold text-on-surface">
+                Queued at PeekPage Atelier
+              </p>
+              <p className="font-label text-[11px] sm:text-xs text-on-surface-variant">
+                We’ll begin printing shortly.
+              </p>
+              <p className="font-body text-[11px] text-primary/90 italic">
+                Your posters are getting ready for their next journey.
+              </p>
+              <div className="pt-1.5 w-44 mx-auto sm:mx-0">
+                <div className="h-1 w-full overflow-hidden rounded-full bg-surface-container">
+                  <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-primary via-amber-500 to-primary animate-atelier-progress" />
+                </div>
+              </div>
             </div>
           </div>
         ) : null}

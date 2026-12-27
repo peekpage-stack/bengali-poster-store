@@ -14,16 +14,26 @@ from .views import (
     RegisterView,
     CustomerLogoutView,
 )
+from .address_views import (
+    CustomerAddressListCreateView,
+    CustomerAddressDetailView,
+    CustomerAddressSetDefaultView,
+)
 
 urlpatterns = [
-    # New customer sign-up[cite: 1]
+    # New customer sign-up
     path('register/', RegisterView.as_view(), name='customer_register'),
 
-    # Existing customer login (Email/Phone + Password)[cite: 1]
+    # Existing customer login (Email/Phone + Password)
     path('login/', LoginView.as_view(), name='customer_login'),
 
-    # Fetch logged-in customer's profile details[cite: 1]
+    # Fetch logged-in customer's profile details
     path('me/', MeView.as_view(), name='customer_profile'),
+
+    # Customer Saved Addresses (max 3 per customer)
+    path('addresses/', CustomerAddressListCreateView.as_view(), name='customer_addresses_list_create'),
+    path('addresses/<int:pk>/', CustomerAddressDetailView.as_view(), name='customer_address_detail'),
+    path('addresses/<int:pk>/set-default/', CustomerAddressSetDefaultView.as_view(), name='customer_address_set_default'),
 
     path(
         'password-reset/',

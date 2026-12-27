@@ -8,8 +8,10 @@ import {
   AlertCircle,
   ChevronLeft,
   ChevronRight,
+  Layers,
 } from 'lucide-react';
 import ProductCard from '../components/ProductCard';
+import CollectionBundleCard from '../components/CollectionBundleCard';
 import { ProductGridSkeleton } from '../components/ProductCardSkeleton';
 import QuickViewModal from '../components/QuickViewModal';
 import SeoHead from '../components/SeoHead';
@@ -29,9 +31,15 @@ export default function Shop() {
       ? initialCategoryParam.split(',').map((s) => s.trim()).filter(Boolean)
       : [];
   const initialPage = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
+  const initialType = (() => {
+    const raw = (searchParams.get('type') || 'all').toLowerCase();
+    return raw === 'bundles' || raw === 'posters' ? raw : 'all';
+  })();
 
   const [categories, setCategories] = useState([]);
   const [products, setProducts] = useState([]);
+  const [collections, setCollections] = useState([]);
+  const [itemTypeFilter, setItemTypeFilter] = useState(initialType);
   const [totalCount, setTotalCount] = useState(0);
   const [hasNext, setHasNext] = useState(false);
   const [hasPrevious, setHasPrevious] = useState(false);
@@ -54,10 +62,13 @@ export default function Shop() {
         ? paramCats.split(',').map((s) => s.trim()).filter(Boolean)
         : [];
     const paramPage = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
+    const paramType = (searchParams.get('type') || 'all').toLowerCase();
+    const nextType = paramType === 'bundles' || paramType === 'posters' ? paramType : 'all';
 
     setSearchInput(paramSearch);
     setSearchQuery(paramSearch);
     setSelectedCategories(nextCats);
+    setItemTypeFilter(nextType);
     setPage(paramPage);
   }, [searchParams]);
 
@@ -89,19 +100,38 @@ export default function Shop() {
       'title-az': 'title',
     };
 
-    productsApi.getAll({
-      search: searchQuery.trim() || undefined,
-      categories: selectedCategories,
-      ordering: sortMap[selectedSort] || '-created_at',
-      page,
-      pageSize: PAGE_SIZE,
-    })
-      .then((data) => {
+    const posterPromise = itemTypeFilter === 'bundles'
+      ? Promise.resolve({ results: [], count: 0, next: null, previous: null })
+      : productsApi.getAll({
+          search: searchQuery.trim() || undefined,
+          categories: selectedCategories,
+          ordering: sortMap[selectedSort] || '-created_at',
+          page,
+          pageSize: PAGE_SIZE,
+        });
+
+    const collectionPromise = (itemTypeFilter === 'posters' || (itemTypeFilter === 'all' && page > 1))
+      ? Promise.resolve([])
+      : productsApi.getCollections({
+          bundleOnly: true,
+          search: searchQuery.trim() || undefined,
+          categories: selectedCategories,
+          ordering: sortMap[selectedSort] || '-created_at',
+        }).catch(() => []);
+
+    Promise.all([posterPromise, collectionPromise])
+      .then(([data, cols]) => {
         if (!active) return;
+        const safeCols = Array.isArray(cols) ? cols : [];
         setProducts(data.results || []);
-        setTotalCount(Number(data.count) || 0);
-        setHasNext(Boolean(data.next));
-        setHasPrevious(Boolean(data.previous));
+        setCollections(safeCols);
+        setTotalCount(
+          itemTypeFilter === 'bundles'
+            ? safeCols.length
+            : (Number(data.count) || 0) + (page === 1 ? safeCols.length : 0)
+        );
+        setHasNext(itemTypeFilter === 'bundles' ? false : Boolean(data.next));
+        setHasPrevious(itemTypeFilter === 'bundles' ? false : Boolean(data.previous));
         setLoading(false);
       })
       .catch((err) => {
@@ -113,7 +143,7 @@ export default function Shop() {
     return () => {
       active = false;
     };
-  }, [searchQuery, selectedCategories, selectedSort, page]);
+  }, [searchQuery, selectedCategories, selectedSort, page, itemTypeFilter]);
 
   useEffect(() => {
     const cancel = fetchProducts();
@@ -157,8 +187,19 @@ export default function Shop() {
     setSearchQuery('');
     setSelectedCategories([]);
     setSelectedSort('newest');
+    setItemTypeFilter('all');
     setPage(1);
     setSearchParams({});
+  };
+
+  const setTypeFilter = (nextType) => {
+    setItemTypeFilter(nextType);
+    setPage(1);
+    const next = new URLSearchParams(searchParams);
+    if (nextType === 'all') next.delete('type');
+    else next.set('type', nextType);
+    next.delete('page');
+    setSearchParams(next, { replace: true });
   };
 
   const goToPage = (nextPage) => {
@@ -318,6 +359,33 @@ export default function Shop() {
             </div>
           </div>
 
+          {/* Item Type Filter (All / Individual Posters / Collection Bundles) */}
+          <div className="flex flex-wrap items-center gap-2">
+            {[
+              { key: 'all', label: 'All Items' },
+              { key: 'posters', label: 'Individual Posters' },
+              { key: 'bundles', label: 'Bundles / Collections', icon: true },
+            ].map((tab) => {
+              const active = itemTypeFilter === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setTypeFilter(tab.key)}
+                  aria-pressed={active}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 font-label text-[11px] transition-all ${
+                    active
+                      ? (tab.key === 'bundles' ? 'bg-emerald-700 text-white font-bold shadow-xs' : 'bg-on-surface text-surface font-bold shadow-xs')
+                      : 'border border-surface-container bg-surface-container-low text-on-surface-variant hover:border-primary/40 hover:text-on-surface'
+                  }`}
+                >
+                  {tab.icon && <Layers className="h-3 w-3" />}
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
           {/* Dynamic Multi-Category Chips */}
           <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
             <button
@@ -388,13 +456,22 @@ export default function Shop() {
               Retry Connection
             </button>
           </div>
-        ) : products.length > 0 ? (
+        ) : (products.length > 0 || collections.length > 0) ? (
           <>
             <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-4">
+              {collections.map((col, idx) => (
+                <div
+                  key={`bundle-${col.id}`}
+                  style={{ animationDelay: `${Math.min(idx * 35, 210)}ms` }}
+                  className="animate-cart-item-in"
+                >
+                  <CollectionBundleCard collection={col} />
+                </div>
+              ))}
               {products.map((product, idx) => (
                 <div
                   key={product.id}
-                  style={{ animationDelay: `${Math.min(idx * 35, 280)}ms` }}
+                  style={{ animationDelay: `${Math.min((collections.length + idx) * 35, 280)}ms` }}
                   className="animate-cart-item-in"
                 >
                   <ProductCard

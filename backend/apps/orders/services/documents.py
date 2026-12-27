@@ -12,7 +12,7 @@ from django.utils.html import escape as e
 
 def get_invoice_data(order):
     """
-    Constructs comprehensive invoice data for an order.
+    Constructs comprehensive non-GST invoice data strictly from saved order snapshots.
     """
     created_date = order.created_at or timezone.now()
     store_cfg = None
@@ -22,11 +22,14 @@ def get_invoice_data(order):
     except Exception:
         pass
 
-    invoice_prefix = (store_cfg.invoice_prefix if store_cfg else None) or 'INV-'
-    invoice_number = f"{invoice_prefix}{order.id}-{created_date.strftime('%Y%m%d')}"
+    invoice_number, invoice_generated_at = order.ensure_invoice_metadata()
+    order_number = order.order_number or f"PP-{created_date.year}-{order.id:06d}"
 
     items_list = []
     items_subtotal = Decimal('0.00')
+    product_subtotal = Decimal('0.00')
+    bundle_subtotal = Decimal('0.00')
+    bulk_savings_total = Decimal('0.00')
 
     for item in order.items.select_related('poster').all():
         line_total = (
@@ -35,6 +38,12 @@ def get_invoice_data(order):
             else Decimal(str(item.price)) * Decimal(str(item.quantity))
         )
         items_subtotal += line_total
+        is_bundle = bool(getattr(item, 'is_bundle', False))
+        if is_bundle:
+            bundle_subtotal += line_total
+        else:
+            product_subtotal += line_total
+        bulk_savings_total += Decimal(str(getattr(item, 'discount_amount', 0) or 0))
 
         poster_sku = getattr(item.poster, 'sku', '') if item.poster else ''
         if not poster_sku and item.poster_id:
@@ -43,10 +52,17 @@ def get_invoice_data(order):
         items_list.append({
             'item_id': item.id,
             'title': item.poster_title or (item.poster.title if item.poster else 'Art Print Poster'),
-            'bengali_title': getattr(item.poster, 'bengali_title', '') if item.poster else '',
-            'sku': poster_sku,
+            'bengali_title': getattr(item.poster, 'bengali_title', '') if (item.poster and not is_bundle) else '',
+            'sku': '' if is_bundle else poster_sku,
             'size': item.size,
+            'dimensions': getattr(item, 'dimensions', '') or '',
+            'is_framed': bool(getattr(item, 'is_framed', False)),
             'frame_type': item.frame_type,
+            'materials_snapshot': getattr(item, 'materials_snapshot', '') or '',
+            'collection_name': getattr(item, 'collection_name', '') or '',
+            'is_bundle': is_bundle,
+            'bundle_item_count': int(getattr(item, 'bundle_item_count', 0) or 0),
+            'bundle_products': list(getattr(item, 'bundle_products_snapshot', None) or []),
             'pricing_mode': getattr(item, 'pricing_mode', 'STANDARD') or 'STANDARD',
             'quantity': item.quantity,
             'regular_unit_price': float(item.regular_unit_price) if getattr(item, 'regular_unit_price', None) is not None else float(item.price),
@@ -55,6 +71,33 @@ def get_invoice_data(order):
             'bulk_savings': float(getattr(item, 'discount_amount', 0) or 0),
             'line_total': float(line_total),
         })
+
+    # Payment snapshot (read from actual PaymentTransaction records)
+    tx_ref = ''
+    amount_paid = Decimal('0.00')
+    try:
+        paid_txs = order.payments.filter(status__in=('SUCCESS', 'PARTIALLY_REFUNDED')).order_by('-paid_at', '-id')
+        for tx in paid_txs:
+            amount_paid += Decimal(str(tx.amount or 0)) - Decimal(str(tx.refunded_amount or 0))
+            if not tx_ref and tx.transaction_id:
+                tx_ref = tx.transaction_id
+        if not tx_ref:
+            latest_tx = order.payments.order_by('-created_at', '-id').first()
+            if latest_tx and latest_tx.transaction_id:
+                tx_ref = latest_tx.transaction_id
+    except Exception:
+        pass
+    if amount_paid < Decimal('0.00'):
+        amount_paid = Decimal('0.00')
+
+    # Shipping snapshot takes precedence over mutable order fields
+    snap = getattr(order, 'shipping_snapshot', None)
+    ship_recipient = snap.full_name if snap else order.full_name
+    ship_address = snap.formatted_address if snap else order.address
+    ship_city = snap.city if snap else order.city
+    ship_state = snap.state if snap else getattr(order, 'state', '')
+    ship_pincode = snap.pincode if snap else order.pincode
+    ship_phone = snap.phone if snap else order.phone
 
     tax_amount = float(order.tax_amount or 0)
     shipping_charge = float(order.shipping_charge or 0)
@@ -65,54 +108,79 @@ def get_invoice_data(order):
     customer_email = customer_user.email if customer_user else ''
     customer_name = customer_user.full_name if customer_user else order.full_name
 
+    # Exact PeekPage non-GST seller details (never fabricate GSTIN)
+    raw_email = (store_cfg.contact_email or '').strip() if store_cfg else ''
+    support_email = (
+        raw_email
+        if (raw_email and raw_email.lower() not in ('support@peekpage.in', 'noreply@example.com') and 'example.com' not in raw_email.lower())
+        else 'peekpagewebsite@gmail.com'
+    )
+    seller_address = (
+        store_cfg.store_address
+        if (store_cfg and store_cfg.store_address and 'College Street' not in store_cfg.store_address)
+        else 'Grand Trunk Road, Rishra 712248, West Bengal, India'
+    )
+
     return {
         'invoice_number': invoice_number,
         'order_id': order.id,
+        'order_number': order_number,
+        'is_gst_invoice': False,
+        'document_title': 'Invoice / Bill of Supply (Non-GST)',
         'created_at': created_date.isoformat(),
         'created_at_formatted': created_date.strftime('%d %B %Y, %I:%M %p'),
+        'generated_at': invoice_generated_at.isoformat() if invoice_generated_at else timezone.now().isoformat(),
+        'generated_at_formatted': (invoice_generated_at or timezone.now()).strftime('%d %B %Y, %I:%M %p'),
         'order_status': order.status,
         'order_status_display': order.get_status_display(),
         'payment_status': getattr(order, 'payment_status', 'PENDING'),
         'payment_status_display': getattr(order, 'get_payment_status_display', lambda: 'Pending')(),
         'payment_method': getattr(order, 'payment_method', 'COD') or 'COD',
+        'transaction_reference': tx_ref,
         'courier_name': order.courier_name or '',
         'tracking_number': order.tracking_number or '',
         'seller': {
-            'name': (store_cfg.store_name if store_cfg and store_cfg.store_name else 'PeekPage Atelier (পিকপেজ অ্যাটেলিয়ার)'),
-            'tagline': (store_cfg.store_tagline if store_cfg and store_cfg.store_tagline else 'Authentic Bengali Art & Literary Cinema Posters'),
-            'address': (store_cfg.store_address if store_cfg and store_cfg.store_address else 'College Street, Boi Para, Kolkata - 700073, West Bengal'),
-            'support_email': (store_cfg.contact_email if store_cfg and store_cfg.contact_email else 'support@peekpage.in'),
-            'phone': (store_cfg.contact_phone if store_cfg and store_cfg.contact_phone else '+91 98765 43210'),
-            'gstin': (store_cfg.gst_number if store_cfg and store_cfg.gst_enabled else ''),
+            'name': (store_cfg.store_name if store_cfg and store_cfg.store_name else 'PeekPage'),
+            'tagline': (store_cfg.store_tagline if store_cfg and store_cfg.store_tagline else 'Bengali Art & Cultural Posters'),
+            'address': seller_address,
+            'support_email': support_email,
+            'phone': (store_cfg.contact_phone if store_cfg and store_cfg.contact_phone else ''),
+            'gstin': '',
         },
         'customer': {
             'customer_id': customer_user.id if customer_user else None,
             'name': customer_name,
             'email': customer_email,
-            'phone': order.phone,
+            'phone': ship_phone,
         },
         'billing_address': {
-            'recipient': order.full_name,
-            'address': getattr(order, 'billing_address', '') or order.address,
-            'city': order.city,
-            'pincode': order.pincode,
-            'phone': order.phone,
+            'recipient': ship_recipient,
+            'address': getattr(order, 'billing_address', '') or ship_address,
+            'city': ship_city,
+            'state': ship_state,
+            'pincode': ship_pincode,
+            'phone': ship_phone,
         },
         'shipping_address': {
-            'recipient': order.full_name,
-            'address': order.address,
-            'city': order.city,
-            'pincode': order.pincode,
-            'phone': order.phone,
+            'recipient': ship_recipient,
+            'address': ship_address,
+            'city': ship_city,
+            'state': ship_state,
+            'pincode': ship_pincode,
+            'phone': ship_phone,
         },
         'items': items_list,
         'financials': {
+            'product_subtotal': float(product_subtotal),
+            'bundle_subtotal': float(bundle_subtotal),
             'subtotal': float(items_subtotal),
+            'bulk_savings': float(bulk_savings_total),
             'discount_amount': discount_amount,
             'coupon_code': order.coupon_code or '',
             'shipping_charge': shipping_charge,
             'tax_amount': tax_amount,
             'grand_total': grand_total,
+            'amount_paid': float(amount_paid),
             'currency': 'INR',
             'currency_symbol': '₹',
         },
@@ -202,13 +270,14 @@ def render_invoice_html(data):
                 <div class="brand-sub">{e(data['seller']['tagline'])}</div>
                 <div style="font-size: 12px; color: #78716c; margin-top: 8px; line-height: 1.4;">
                     {e(data['seller']['address'])}<br>
-                    Email: {e(data['seller']['support_email'])} | Phone: {e(data['seller']['phone'])}<br>
-                    GSTIN: {e(data['seller']['gstin'])}
+                    Email: {e(data['seller']['support_email'])}{f" | Phone: {e(data['seller']['phone'])}" if data['seller'].get('phone') else ''}
                 </div>
             </div>
             <div style="text-align: right;">
-                <div style="font-size: 18px; font-weight: bold; color: #1e1915;">TAX INVOICE</div>
-                <div style="font-size: 13px; font-weight: 600; margin-top: 4px; color: #57534e;">#{e(data['invoice_number'])}</div>
+                <div style="font-size: 16px; font-weight: bold; color: #1e1915;">INVOICE / BILL OF SUPPLY</div>
+                <div style="font-size: 11px; font-weight: bold; color: #8c3c3c; margin-top: 2px;">Non-GST Document</div>
+                <div style="font-size: 13px; font-weight: 700; margin-top: 4px; color: #1e1915;">Order ID: {e(data.get('order_number') or data.get('order_id'))}</div>
+                <div style="font-size: 12px; font-weight: 600; margin-top: 2px; color: #57534e;">Invoice: {e(data['invoice_number'])}</div>
                 <div style="font-size: 12px; color: #78716c; margin-top: 4px;">Date: {e(data['created_at_formatted'])}</div>
                 <div style="margin-top: 8px;">
                     <span class="badge" style="background: {payment_color}20; color: {payment_color}; border: 1px solid {payment_color}40;">
@@ -270,7 +339,7 @@ def render_invoice_html(data):
                     <span>{f"₹{float(f['shipping_charge']):.2f}" if f['shipping_charge'] > 0 else "Free"}</span>
                 </div>
                 {f'''<div style="display: flex; justify-content: space-between; border-bottom: 1px solid #e5e0d8; padding-bottom: 4px;">
-                    <span style="color: #78716c;">Tax / GST:</span>
+                    <span style="color: #78716c;">Applicable Tax:</span>
                     <span>₹{float(f["tax_amount"]):.2f}</span>
                 </div>''' if f['tax_amount'] > 0 else ''}
                 <div style="display: flex; justify-content: space-between; padding-top: 8px; font-weight: bold; font-size: 16px; color: #1e1915;">

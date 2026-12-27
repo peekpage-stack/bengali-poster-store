@@ -537,6 +537,45 @@
   100% { opacity: 0; transform: translateX(-10px); }
 }
 
+@keyframes rainbowFlash {
+  0% { opacity: 0; transform: scale(0.96); }
+  18% { opacity: 0.85; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.03); }
+}
+
+@keyframes celebrationEmojiFloat {
+  0% { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.55) rotate(-8deg); }
+  22% { opacity: 1; transform: translate3d(var(--emo-x, 0px), -26px, 0) scale(1.15) rotate(8deg); }
+  100% { opacity: 0; transform: translate3d(calc(var(--emo-x, 0px) * 1.4), -88px, 0) scale(0.75) rotate(22deg); }
+}
+
+@keyframes atelierSheetFeed {
+  0%, 10% { transform: translateY(-18px); opacity: 0; }
+  22% { opacity: 1; }
+  55%, 100% { transform: translateY(18px); opacity: 0; }
+}
+
+@keyframes atelierRollerSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes atelierPosterEmerge {
+  0%, 28% { transform: translateY(-14px); opacity: 0.15; }
+  70% { transform: translateY(14px); opacity: 1; }
+  90%, 100% { transform: translateY(18px); opacity: 0.9; }
+}
+
+@keyframes atelierSparkleTwinkle {
+  0%, 100% { opacity: 0.15; transform: scale(0.75); }
+  50% { opacity: 1; transform: scale(1.18); }
+}
+
+@keyframes atelierProgressGlide {
+  0% { transform: translateX(-60%); }
+  100% { transform: translateX(180%); }
+}
+
 .animate-bag-bounce { animation: bagBounce 0.55s cubic-bezier(0.22, 1, 0.36, 1); }
 .animate-heart-pop { animation: heartPop 0.42s cubic-bezier(0.22, 1, 0.36, 1); }
 .animate-drawer-in { animation: drawerSlideIn 0.34s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
@@ -576,6 +615,16 @@
 .animate-road-scroll-fast { animation: roadScroll 0.4s linear infinite; }
 .animate-dust-puff { animation: dustPuff 0.7s ease-out infinite; }
 .animate-motion-line { animation: motionLine 0.7s ease-out infinite; }
+.animate-rainbow-flash {
+  background: linear-gradient(120deg, rgba(245, 158, 11, 0.22), rgba(236, 72, 153, 0.18), rgba(16, 185, 129, 0.18), rgba(59, 130, 246, 0.18), rgba(194, 101, 42, 0.22));
+  animation: rainbowFlash 0.95s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.animate-celebration-emoji { animation: celebrationEmojiFloat 1.15s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.animate-atelier-sheet { animation: atelierSheetFeed 2.8s ease-in-out infinite; }
+.animate-atelier-roller { animation: atelierRollerSpin 2.1s linear infinite; transform-box: fill-box; transform-origin: center; }
+.animate-atelier-emerge { animation: atelierPosterEmerge 2.8s ease-in-out infinite; }
+.animate-atelier-sparkle { animation: atelierSparkleTwinkle 1.8s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+.animate-atelier-progress { animation: atelierProgressGlide 2.2s ease-in-out infinite; }
 
 /* Scroll-triggered reveal animations */
 .reveal-section {
@@ -630,6 +679,13 @@
   .animate-road-scroll-fast,
   .animate-dust-puff,
   .animate-motion-line,
+  .animate-rainbow-flash,
+  .animate-celebration-emoji,
+  .animate-atelier-sheet,
+  .animate-atelier-roller,
+  .animate-atelier-emerge,
+  .animate-atelier-sparkle,
+  .animate-atelier-progress,
   .gold-shimmer,
   .atelier-skeleton::after,
   .animate-in.fade-in,

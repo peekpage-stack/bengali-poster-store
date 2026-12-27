@@ -65,6 +65,20 @@ export const categoryApi = {
     return response.data;
   },
 
+  async getCategoryProducts(id, search = '') {
+    const params = search.trim() ? { search: search.trim() } : {};
+    const response = await api.get(`/admin-portal/categories/${id}/products/`, { params });
+    return response.data;
+  },
+
+  async manageCategoryProducts(id, action, productIds) {
+    const response = await api.post(`/admin-portal/categories/${id}/products/`, {
+      action,
+      product_ids: productIds,
+    });
+    return response.data;
+  },
+
   // -------------------------------------------------------------
   // Collections API
   // -------------------------------------------------------------
@@ -83,12 +97,44 @@ export const categoryApi = {
   },
 
   async createCollection(payload) {
-    const response = await api.post('/admin-portal/collections/', payload);
+    let body = payload;
+    let headers = {};
+    if (!(payload instanceof FormData) && (payload.thumbnail instanceof File || payload.banner instanceof File)) {
+      body = new FormData();
+      Object.entries(payload).forEach(([key, val]) => {
+        if (val === undefined || val === null) return;
+        if (key === 'items_pricing' || key === 'product_ids' || key === 'bundle_materials' || key === 'bundle_size_prices') {
+          body.append(key, JSON.stringify(val));
+        } else {
+          body.append(key, val);
+        }
+      });
+      headers['Content-Type'] = 'multipart/form-data';
+    } else if (payload instanceof FormData) {
+      headers['Content-Type'] = 'multipart/form-data';
+    }
+    const response = await api.post('/admin-portal/collections/', body, { headers });
     return response.data;
   },
 
   async updateCollection(id, payload) {
-    const response = await api.patch(`/admin-portal/collections/${id}/`, payload);
+    let body = payload;
+    let headers = {};
+    if (!(payload instanceof FormData) && (payload.thumbnail instanceof File || payload.banner instanceof File)) {
+      body = new FormData();
+      Object.entries(payload).forEach(([key, val]) => {
+        if (val === undefined || val === null) return;
+        if (key === 'items_pricing' || key === 'product_ids' || key === 'bundle_materials' || key === 'bundle_size_prices') {
+          body.append(key, JSON.stringify(val));
+        } else {
+          body.append(key, val);
+        }
+      });
+      headers['Content-Type'] = 'multipart/form-data';
+    } else if (payload instanceof FormData) {
+      headers['Content-Type'] = 'multipart/form-data';
+    }
+    const response = await api.patch(`/admin-portal/collections/${id}/`, body, { headers });
     return response.data;
   },
 

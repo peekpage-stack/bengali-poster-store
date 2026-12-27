@@ -18,8 +18,23 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import ContactInquiry, SiteContent, SiteSetting, SocialMediaLink, StoreSettings
-from .serializers import SiteContentSerializer, SocialMediaLinkSerializer
+from django.db.models import Q
+from django.utils import timezone
+from .models import (
+    Announcement,
+    ContactInquiry,
+    PromotionalBanner,
+    SiteContent,
+    SiteSetting,
+    SocialMediaLink,
+    StoreSettings,
+)
+from .serializers import (
+    AnnouncementSerializer,
+    PromotionalBannerSerializer,
+    SiteContentSerializer,
+    SocialMediaLinkSerializer,
+)
 from utils.rate_limiting import TokenBucketThrottle, BotProtectionService
 from utils.security_validation import sanitize_text
 
@@ -193,3 +208,96 @@ class PublicSocialMediaLinksView(generics.ListAPIView):
 
     def get_queryset(self):
         return SocialMediaLink.objects.filter(is_active=True).order_by('display_order')
+
+
+@method_decorator(never_cache, name='dispatch')
+class PublicAnnouncementsView(APIView):
+    """
+    GET /api/site-content/announcements/
+    Returns all currently active, date-windowed Announcement records AND legacy
+    SiteSetting snippets (so existing Admin Panel "Announcements & Snippets" records
+    appear dynamically on the customer storefront).
+    Optional query param: ?location=TOP_BAR|HOME_SECTION|MAINTENANCE_BANNER|ALL_PAGES
+    """
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        now = timezone.now()
+        location = request.query_params.get('location', '').strip().upper()
+        qs = (
+            Announcement.objects.filter(is_active=True)
+            .filter(Q(start_at__isnull=True) | Q(start_at__lte=now))
+            .filter(Q(end_at__isnull=True) | Q(end_at__gte=now))
+            .order_by('-priority', '-updated_at', '-id')
+        )
+        if location:
+            qs = qs.filter(Q(display_location=location) | Q(display_location='ALL_PAGES'))
+
+        structured = AnnouncementSerializer(qs, many=True, context={'request': request}).data
+
+        # Also include existing legacy SiteSetting snippets ("Announcements & Snippets")
+        # that contain non-empty display text and are not internal config keys.
+        snippets = []
+        if not location or location in ('TOP_BAR', 'ALL_PAGES', 'HOME_SECTION'):
+            skip_keys = {'contact_email', 'contact_phone', 'store_address', 'gst_number'}
+            for s in SiteSetting.objects.all().order_by('name'):
+                if s.name.lower() in skip_keys:
+                    continue
+                val = str(s.value or '').strip()
+                if not val:
+                    continue
+                low = f'{s.name} {val}'.lower()
+                is_maint = 'maintenance' in low or 'downtime' in low
+                snippets.append({
+                    'id': f'snippet-{s.id}',
+                    'source': 'snippet',
+                    'name': s.name,
+                    'title': s.name.replace('_', ' ').title(),
+                    'content': val,
+                    'description': s.description or '',
+                    'announcement_type': 'MAINTENANCE' if is_maint else 'GENERAL',
+                    'display_location': 'MAINTENANCE_BANNER' if is_maint else 'TOP_BAR',
+                    'is_active': True,
+                    'is_dismissible': not is_maint,
+                    'priority': 10 if is_maint else -1,
+                })
+
+        return Response({
+            'announcements': structured,
+            'snippets': snippets,
+            'server_time': now.isoformat(),
+        }, status=status.HTTP_200_OK)
+
+
+@method_decorator(never_cache, name='dispatch')
+class PublicPromotionalBannersView(APIView):
+    """
+    GET /api/site-content/promotional-banners/
+    Returns currently active, non-expired promotional banners & offer ribbons
+    sorted by priority. Includes authoritative server_time for accurate countdowns.
+    """
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        now = timezone.now()
+        location = request.query_params.get('location', '').strip().upper()
+        qs = (
+            PromotionalBanner.objects.filter(is_active=True)
+            .filter(Q(start_at__isnull=True) | Q(start_at__lte=now))
+            .filter(Q(end_at__isnull=True) | Q(end_at__gte=now))
+            .order_by('-priority', '-updated_at', '-id')
+        )
+        if location:
+            qs = qs.filter(display_location=location)
+
+        valid_banners = []
+        for b in qs:
+            if b.timer_enabled and b.expires_at and b.expires_at <= now and b.hide_when_expired:
+                continue
+            valid_banners.append(b)
+
+        data = PromotionalBannerSerializer(valid_banners, many=True, context={'request': request}).data
+        return Response({
+            'banners': data,
+            'server_time': now.isoformat(),
+        }, status=status.HTTP_200_OK)

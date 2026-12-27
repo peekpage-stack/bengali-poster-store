@@ -10,6 +10,7 @@ import CartDrawer from './components/CartDrawer';
 import CartToast from './components/CartToast';
 import CustomerRoute from './components/CustomerRoute';
 import SeoHead from './components/SeoHead';
+import MonitoringTracker from './components/MonitoringTracker';
 
 // Eager load primary landing & core shopping views for fast LCP
 import Home from './pages/Home';
@@ -73,6 +74,7 @@ export default function App() {
         <CartProvider>
           <Router>
             <ScrollToTop />
+            <MonitoringTracker />
             <div className="flex flex-col min-h-screen w-full max-w-full overflow-x-hidden bg-surface text-on-surface antialiased selection:bg-primary selection:text-white">
               <Navbar />
               <CartDrawer />

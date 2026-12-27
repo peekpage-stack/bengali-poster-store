@@ -17,6 +17,8 @@ import {
   Settings,
   History,
   Percent,
+  Trash2,
+  Activity,
   X,
 } from 'lucide-react';
 import { useAdminAuth } from '../context/AdminAuthContext';
@@ -34,8 +36,10 @@ const NavigationItems = [
   ['/coupons', Percent, 'Coupons', 'promotions'],
   ['/content', FileText, 'Content', 'content'],
   ['/reports', BarChart3, 'Reports', 'reports'],
+  ['/monitoring', Activity, 'Live Monitoring', 'reports'],
   ['/notifications', Bell, 'Notifications', 'notifications'],
   ['/admin', Shield, 'Admin Users', 'admin_users'],
+  ['/recycle-bin', Trash2, 'Recycle Bin', 'orders'],
   ['/backups', DatabaseBackup, 'Backup & Recovery', 'backups'],
   ['/settings', Settings, 'Settings', 'admin_users'],
   ['/logs', History, 'Activity Logs', 'activity_logs'],

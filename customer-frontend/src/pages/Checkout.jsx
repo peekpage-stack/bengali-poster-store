@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { AlertCircle, CheckCircle2, Clock, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
+import { AlertCircle, CheckCircle2, ChevronDown, ChevronUp, Clock, Layers, Lock, Minus, Plus, RefreshCw, ShieldCheck, Tag, Trash2, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import OrderTruckOverlay from '../components/OrderTruckOverlay';
-import { getApiErrorMessage, ordersApi } from '../services/api';
+import BulkDiscountProgress from '../components/BulkDiscountProgress';
+import CelebrationOverlay from '../components/CelebrationOverlay';
+import { addressesApi, getApiErrorMessage, ordersApi, productsApi } from '../services/api';
+import { getAvailableSizeOptions } from '../utils/posterPricing';
 import {
   getSessionStorage,
   readStoredValue,
@@ -58,9 +61,20 @@ function getOrderedCartSnapshot(order, cartItems) {
   const remaining = cartItems.map((item) => ({ ...item }));
   const snapshot = [];
   (order.items || []).forEach((line) => {
+    if (line.is_bundle && line.bundle_collection_id) {
+      const bundleItem = remaining.find((candidate) => (
+        Boolean(candidate.isBundle)
+        && Number(candidate.bundleCollectionId || candidate.collectionId) === Number(line.bundle_collection_id)
+        && (candidate.selectedSize?.id || 'A4') === line.size
+        && Boolean(candidate.isFramed) === Boolean(line.is_framed)
+      ));
+      if (bundleItem) snapshot.push({ ...bundleItem, quantity: line.quantity });
+      return;
+    }
     const frameId = line.frame_type === 'None' ? 'unframed' : line.frame_type;
     const item = remaining.find((candidate) => (
-      Number(candidate.id) === Number(line.poster)
+      !candidate.isBundle
+      && Number(candidate.id) === Number(line.poster)
       && (candidate.selectedSize?.id || 'A4') === line.size
       && (candidate.selectedFrame?.id || 'unframed') === frameId
     ));
@@ -78,28 +92,51 @@ export default function Checkout() {
   const navigate = useNavigate();
   const {
     items,
+    sizeGroups,
     coupon,
+    applyCoupon,
+    removeCoupon,
+    updateQuantity,
+    updateSize,
+    updateItemFrame,
+    removeFromCart,
+    celebration,
+    triggerCelebration,
     removeOrderedItems,
     removeCouponIfMatches,
     cartReady,
   } = useCart();
+  const [checkoutCouponInput, setCheckoutCouponInput] = useState('');
+  const [checkoutCouponError, setCheckoutCouponError] = useState('');
+  const [checkingCoupon, setCheckingCoupon] = useState(false);
+  const [expandedBundles, setExpandedBundles] = useState(() => new Set());
+  const [confirmRemoveItem, setConfirmRemoveItem] = useState(null);
+  const [frameUpdatingId, setFrameUpdatingId] = useState(null);
   const { user, isAuthenticated, loading: authLoading } = useAuth();
 
   const [formData, setFormData] = useState({
     fullName: '',
     phone: '',
     email: '',
+    alternatePhone: '',
+    houseFlat: '',
     address: '',
+    landmark: '',
     city: '',
+    district: '',
     state: '',
     pincode: '',
+    addressType: 'HOME',
   });
+  const [savedAddresses, setSavedAddresses] = useState([]);
+  const [addrMaxLimit, setAddrMaxLimit] = useState(3);
+  const [selectedAddressId, setSelectedAddressId] = useState(null); // null = enter new address
+  const [saveNewAddress, setSaveNewAddress] = useState(false);
   const [fieldErrors, setFieldErrors] = useState({});
   const [preview, setPreview] = useState(null);
   const [previewError, setPreviewError] = useState('');
   const [isLoadingPreview, setIsLoadingPreview] = useState(false);
   const [previewVersion, setPreviewVersion] = useState(0);
-  const [reviewedQuote, setReviewedQuote] = useState(false);
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [termsError, setTermsError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -121,15 +158,33 @@ export default function Checkout() {
     attemptKey && attemptKey !== recoveredAttemptKey && !recoveryError
   );
 
-  const checkoutItems = useMemo(() => items.map((item) => ({
+  const checkoutItems = useMemo(() => items.map((item) => {
+    if (item.isBundle && (item.bundleCollectionId || item.collectionId)) {
+      return {
+        poster_id: null,
+        bundle_collection_id: Number(item.bundleCollectionId || item.collectionId),
+        is_bundle: true,
+        size: item.selectedSize?.id || 'A4',
+        is_framed: Boolean(item.isFramed),
+        frame_type: item.isFramed ? (item.selectedFrame?.name || 'Standard Frame') : 'None',
+        mat_type: 'none',
+        quantity: Number(item.quantity) || 1,
+      };
+    }
+    return {
     poster_id: Number(item.id),
     size: item.selectedSize?.id || 'A4',
-    frame_type: item.selectedFrame?.id === 'unframed'
-      ? 'None'
-      : (item.selectedFrame?.id || 'None'),
+    is_framed: Boolean(item.isFramed),
+    frame_type: item.isFramed
+      ? (item.selectedFrame?.name || item.selectedFrame?.id || 'Standard Frame')
+      : (item.selectedFrame?.id === 'unframed' ? 'None' : (item.selectedFrame?.id || 'None')),
     mat_type: item.selectedMat?.id || 'none',
+    custom_option_id: item.customOptionId ?? null,
+    collection_id: item.collectionId ?? null,
+    collection_option_name: item.collectionOptionName || '',
     quantity: Number(item.quantity),
-  })), [items]);
+  };
+  }), [items]);
   const previewPayload = useMemo(() => ({
     items: checkoutItems,
     coupon_code: coupon || '',
@@ -150,6 +205,22 @@ export default function Checkout() {
       email: user?.email || previous.email,
     }));
   }, [user]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let active = true;
+    addressesApi.list()
+      .then((data) => {
+        if (!active) return;
+        const list = Array.isArray(data?.results) ? data.results : [];
+        setSavedAddresses(list);
+        if (data?.max_limit) setAddrMaxLimit(data.max_limit);
+        const def = list.find((a) => a.is_default) || list[0];
+        if (def) setSelectedAddressId(def.id);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [isAuthenticated]);
 
   useEffect(() => {
     if (!isAuthenticated || !cartReady || !attemptKey || attemptKey === recoveredAttemptKey) {
@@ -191,7 +262,7 @@ export default function Checkout() {
     let active = true;
     setPreview(null);
     setPreviewError('');
-    setReviewedQuote(false);
+    setTermsAccepted(false);
     setIsLoadingPreview(true);
 
     ordersApi.previewCheckout(JSON.parse(previewRequest))
@@ -217,11 +288,77 @@ export default function Checkout() {
     setSubmitError('');
   };
 
+  const handleApplyCouponInSummary = async () => {
+    const code = checkoutCouponInput.trim().toUpperCase();
+    if (!code) {
+      setCheckoutCouponError('Please enter a coupon code.');
+      return;
+    }
+    setCheckoutCouponError('');
+    setCheckingCoupon(true);
+    try {
+      const testQuote = await ordersApi.previewCheckout({
+        items: checkoutItems,
+        coupon_code: code,
+      });
+      applyCoupon(code);
+      setPreview(testQuote);
+      setCheckoutCouponInput('');
+      const savedAmt = Number(testQuote?.discount || 0);
+      triggerCelebration(
+        'coupon',
+        savedAmt > 0
+          ? `Coupon ${code} applied! You saved ${formatINR(savedAmt)}!`
+          : `Coupon ${code} applied!`
+      );
+    } catch (err) {
+      setCheckoutCouponError(getApiErrorMessage(err) || 'This coupon cannot be applied to your order.');
+    } finally {
+      setCheckingCoupon(false);
+    }
+  };
+
+  const handleToggleItemFrame = async (item, wantFramed) => {
+    if (Boolean(item.isFramed) === wantFramed || item.isBundle) return;
+    setFrameUpdatingId(item.cartItemId);
+    try {
+      const opts = await productsApi.getPurchaseOptions(item.id, item.collectionId || null);
+      const szId = item.selectedSize?.id || 'A4';
+      const szEntry = (opts?.sizes || []).find((s) => String(s.size).toUpperCase() === String(szId).toUpperCase());
+      if (wantFramed && szEntry && !szEntry.allow_framed) {
+        setSubmitError(`Framed option is unavailable for "${item.title}" in ${szId}.`);
+        return;
+      }
+      if (!wantFramed && szEntry && !szEntry.allow_unframed) {
+        setSubmitError(`Unframed option is unavailable for "${item.title}" in ${szId}.`);
+        return;
+      }
+      const nextPrice = szEntry
+        ? Number(wantFramed ? szEntry.framed_price : szEntry.unframed_price)
+        : null;
+      updateItemFrame(item.cartItemId, {
+        isFramed: wantFramed,
+        frameName: szEntry?.frame_type_name || opts?.default_frame_type || 'Standard Frame',
+        framePrice: wantFramed ? Number(szEntry?.frame_price || 0) : 0,
+        unitPriceOverride: nextPrice,
+        imageOverride: wantFramed ? (opts?.framed_image_url || item.framedImage || null) : (opts?.image_url || null),
+      });
+    } catch {
+      updateItemFrame(item.cartItemId, {
+        isFramed: wantFramed,
+        frameName: 'Standard Frame',
+      });
+    } finally {
+      setFrameUpdatingId(null);
+    }
+  };
+
   const handleSubmitOrder = async (event) => {
     event.preventDefault();
     if (isSubmitting) return;
     setSubmitError('');
-    const errors = validateShipping(formData);
+    const usingSavedAddress = Boolean(selectedAddressId);
+    const errors = usingSavedAddress ? {} : validateShipping(formData);
     setFieldErrors(errors);
     if (Object.keys(errors).length) return;
 
@@ -229,16 +366,12 @@ export default function Checkout() {
       setSubmitError('Your cart is empty. Add a poster before checking out.');
       return;
     }
-    if (user?.isUnder18 && !user?.isGuardianVerified) {
-      setSubmitError('Parent/guardian consent verification is required before placing orders for patrons under 18 years of age (DPDP Act 2023 §9). Please check your Account.');
-      return;
-    }
-    if (!preview || !reviewedQuote) {
-      setSubmitError('Review and confirm the current server-calculated total before placing your order.');
+    if (!preview) {
+      setSubmitError('A live server quote is required before placing your order.');
       return;
     }
     if (!termsAccepted) {
-      const msg = 'Please read and accept the Terms & Conditions before placing your order.';
+      const msg = 'Please review and accept the purchase confirmation before proceeding.';
       setTermsError(msg);
       setSubmitError(msg);
       termsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -247,17 +380,33 @@ export default function Checkout() {
     }
     setTermsError('');
 
-    const payload = {
-      full_name: formData.fullName.trim(),
-      phone: formData.phone.trim(),
-      address: `${formData.address.trim()}, ${formData.state.trim()}`,
-      city: formData.city.trim(),
-      pincode: formData.pincode.trim(),
-      coupon_code: coupon || '',
-      expected_total: preview.total_amount,
-      terms_accepted: true,
-      items: checkoutItems,
-    };
+    const payload = usingSavedAddress
+      ? {
+          saved_address_id: selectedAddressId,
+          coupon_code: coupon || '',
+          expected_total: preview.total_amount,
+          terms_accepted: true,
+          items: checkoutItems,
+        }
+      : {
+          save_address: Boolean(saveNewAddress && savedAddresses.length < addrMaxLimit),
+          full_name: formData.fullName.trim(),
+          phone: formData.phone.trim(),
+          alternate_phone: formData.alternatePhone.trim(),
+          house_flat: formData.houseFlat.trim(),
+          address: formData.address.trim(),
+          landmark: formData.landmark.trim(),
+          city: formData.city.trim(),
+          district: formData.district.trim(),
+          state: formData.state.trim(),
+          pincode: formData.pincode.trim(),
+          country: 'India',
+          address_type: formData.addressType || 'HOME',
+          coupon_code: coupon || '',
+          expected_total: preview.total_amount,
+          terms_accepted: true,
+          items: checkoutItems,
+        };
     const storage = getSessionStorage();
     let idempotencyKey = readStoredValue(storage, attemptStorageKey)
       || attemptKeysRef.current.get(attemptStorageKey);
@@ -285,7 +434,7 @@ export default function Checkout() {
       attemptKeysRef.current.delete(attemptStorageKey);
       setTimeout(() => {
         setTruckStage(null);
-        navigate(`/order-confirmation/${order.id}`, { replace: true });
+        navigate(`/order-confirmation/${encodeURIComponent(order.order_number || order.id)}`, { replace: true });
       }, 950);
     } catch (error) {
       setTruckStage(null);
@@ -293,7 +442,7 @@ export default function Checkout() {
       const changedPreview = error?.response?.data?.preview;
       if (changedPreview) {
         setPreview(changedPreview);
-        setReviewedQuote(false);
+        setTermsAccepted(false);
       }
       setFieldErrors((previous) => ({ ...previous, ...getFieldErrors(error) }));
       setSubmitError(error.message?.startsWith('The server response')
@@ -408,33 +557,111 @@ export default function Checkout() {
                 <span className="w-7 h-7 rounded-full bg-primary text-on-primary font-label text-xs font-bold flex items-center justify-center">2</span>
                 <div>
                   <h2 className="font-headline text-base sm:text-lg font-medium text-on-surface">Shipping Destination</h2>
-                  <p className="text-[10px] sm:text-[11px] text-on-surface-variant font-label">A six-digit PIN format does not confirm delivery availability.</p>
+                  <p className="text-[10px] sm:text-[11px] text-on-surface-variant font-label">Choose a saved address or enter a new delivery destination.</p>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
-                <div className="sm:col-span-2">
-                  <label htmlFor="address" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">Address (house, apartment, street, locality, landmark)</label>
-                  <textarea id="address" name="address" autoComplete="street-address" required maxLength={1000} rows={3} value={formData.address} onChange={handleInputChange} aria-invalid={Boolean(fieldErrors.addressLine)} className={inputClass('addressLine')} />
-                  <FieldError id="address-error">{fieldErrors.addressLine}</FieldError>
+              {savedAddresses.length > 0 && (
+                <div className="space-y-2">
+                  <span className="block text-[10px] uppercase font-label font-bold text-on-surface">
+                    Saved Addresses ({savedAddresses.length}/{addrMaxLimit})
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {savedAddresses.map((addr) => {
+                      const active = selectedAddressId === addr.id;
+                      return (
+                        <button
+                          key={addr.id}
+                          type="button"
+                          onClick={() => { setSelectedAddressId(addr.id); setFieldErrors({}); }}
+                          className={`rounded-xl border p-3 text-left text-xs transition-all ${
+                            active
+                              ? 'border-primary bg-primary/8 ring-1 ring-primary'
+                              : 'border-surface-container bg-surface hover:border-primary/40'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-semibold text-on-surface">{addr.full_name}</span>
+                            <span className="rounded bg-surface-container px-1.5 py-0.5 text-[9px] font-bold uppercase">{addr.address_type}</span>
+                          </div>
+                          <p className="text-[11px] text-on-surface-variant mt-0.5">{addr.formatted_address || addr.street_area}</p>
+                          <p className="text-[11px] text-on-surface-variant">{addr.city}, {addr.state} - {addr.pincode}</p>
+                          <p className="text-[10px] text-on-surface-variant">{addr.phone}</p>
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAddressId(null)}
+                      className={`rounded-xl border border-dashed p-3 text-left text-xs transition-all ${
+                        selectedAddressId === null
+                          ? 'border-primary bg-primary/8 ring-1 ring-primary'
+                          : 'border-outline-variant bg-surface hover:border-primary/40'
+                      }`}
+                    >
+                      <span className="font-semibold text-primary block">+ Use a Different Address</span>
+                      <span className="text-[11px] text-on-surface-variant">Does not overwrite your saved addresses</span>
+                    </button>
+                  </div>
                 </div>
-                <div>
-                  <label htmlFor="city" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">City</label>
-                  <input id="city" name="city" type="text" autoComplete="address-level2" required maxLength={100} value={formData.city} onChange={handleInputChange} aria-invalid={Boolean(fieldErrors.city)} className={inputClass('city')} />
-                  <FieldError id="city-error">{fieldErrors.city}</FieldError>
+              )}
+
+              {selectedAddressId === null && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 pt-1">
+                  <div>
+                    <label htmlFor="houseFlat" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">House / Flat (optional)</label>
+                    <input id="houseFlat" name="houseFlat" type="text" value={formData.houseFlat} onChange={handleInputChange} className={inputClass('houseFlat')} />
+                  </div>
+                  <div>
+                    <label htmlFor="landmark" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">Landmark (optional)</label>
+                    <input id="landmark" name="landmark" type="text" value={formData.landmark} onChange={handleInputChange} className={inputClass('landmark')} />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label htmlFor="address" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">Street / Area Address *</label>
+                    <textarea id="address" name="address" autoComplete="street-address" required maxLength={1000} rows={3} value={formData.address} onChange={handleInputChange} aria-invalid={Boolean(fieldErrors.addressLine)} className={inputClass('addressLine')} />
+                    <FieldError id="address-error">{fieldErrors.addressLine}</FieldError>
+                  </div>
+                  <div>
+                    <label htmlFor="city" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">City *</label>
+                    <input id="city" name="city" type="text" autoComplete="address-level2" required maxLength={100} value={formData.city} onChange={handleInputChange} aria-invalid={Boolean(fieldErrors.city)} className={inputClass('city')} />
+                    <FieldError id="city-error">{fieldErrors.city}</FieldError>
+                  </div>
+                  <div>
+                    <label htmlFor="state" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">State *</label>
+                    <input id="state" name="state" type="text" autoComplete="address-level1" required maxLength={100} value={formData.state} onChange={handleInputChange} aria-invalid={Boolean(fieldErrors.state)} className={inputClass('state')} />
+                    <FieldError id="state-error">{fieldErrors.state}</FieldError>
+                  </div>
+                  <div>
+                    <label htmlFor="pincode" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">PIN code *</label>
+                    <input id="pincode" name="pincode" type="text" inputMode="numeric" autoComplete="postal-code" required maxLength={6} pattern="[1-9][0-9]{5}" value={formData.pincode} onChange={handleInputChange} aria-invalid={Boolean(fieldErrors.pincode)} className={inputClass('pincode')} />
+                    <FieldError id="pincode-error">{fieldErrors.pincode}</FieldError>
+                  </div>
+                  <div>
+                    <label htmlFor="addressType" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">Address Type</label>
+                    <select id="addressType" name="addressType" value={formData.addressType} onChange={handleInputChange} className={inputClass('addressType')}>
+                      <option value="HOME">Home</option>
+                      <option value="WORK">Work</option>
+                      <option value="OTHER">Other</option>
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="flex items-center gap-2 text-xs text-on-surface-variant cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={savedAddresses.length >= addrMaxLimit}
+                        checked={saveNewAddress && savedAddresses.length < addrMaxLimit}
+                        onChange={(e) => setSaveNewAddress(e.target.checked)}
+                        className="accent-primary"
+                      />
+                      <span>
+                        {savedAddresses.length >= addrMaxLimit
+                          ? `Address book full (${addrMaxLimit}/${addrMaxLimit} saved). This order will still use the entered address.`
+                          : `Save this address to my address book (${savedAddresses.length}/${addrMaxLimit} used)`}
+                      </span>
+                    </label>
+                  </div>
                 </div>
-                <div>
-                  <label htmlFor="state" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">State</label>
-                  <input id="state" name="state" type="text" autoComplete="address-level1" required maxLength={100} value={formData.state} onChange={handleInputChange} aria-invalid={Boolean(fieldErrors.state)} className={inputClass('state')} />
-                  <FieldError id="state-error">{fieldErrors.state}</FieldError>
-                </div>
-                <div className="sm:col-span-2">
-                  <label htmlFor="pincode" className="block text-[10px] sm:text-[11px] uppercase font-label font-bold text-on-surface mb-1">PIN code</label>
-                  <input id="pincode" name="pincode" type="text" inputMode="numeric" autoComplete="postal-code" required maxLength={6} pattern="[1-9][0-9]{5}" value={formData.pincode} onChange={handleInputChange} aria-invalid={Boolean(fieldErrors.pincode)} className={`${inputClass('pincode')} sm:w-1/2`} />
-                  <FieldError id="pincode-error">{fieldErrors.pincode}</FieldError>
-                </div>
-              </div>
-              <p className="text-[10px] text-on-surface-variant">The state is included in the saved address because the current order model has no separate state field.</p>
+              )}
             </section>
 
             <section className="p-4 sm:p-6 rounded-2xl bg-surface-container-low border border-surface-container space-y-3">
@@ -449,58 +676,242 @@ export default function Checkout() {
                 <ShieldCheck className="w-4 h-4 text-primary shrink-0" />
                 <p>This creates an unpaid order request only. No card, UPI or banking credentials are requested or collected, and no payment is confirmed.</p>
               </div>
-              <p className="text-[10px] text-on-surface-variant">Available poster sizes (A5, A4, A3) and bulk quantity discounts are calculated dynamically from the store database. Frames and mats are not yet enabled for checkout.</p>
+              <p className="text-[10px] text-on-surface-variant">Available poster sizes, frame options, collection bundles, and bulk quantity discounts are calculated dynamically from the store database.</p>
             </section>
           </div>
 
           <aside className="lg:col-span-5 lg:sticky lg:top-[132px] space-y-4 sm:space-y-6 w-full max-w-full">
-            <section className="p-4 sm:p-6 rounded-2xl bg-surface-container-low border border-surface-container space-y-4">
+            <section className="relative p-4 sm:p-6 rounded-2xl bg-surface-container-low border border-surface-container space-y-4">
+              <CelebrationOverlay
+                triggerKey={celebration?.key}
+                type={celebration?.type || 'coupon'}
+                message={celebration?.message || ''}
+              />
               <div className="flex items-center justify-between pb-3 border-b border-surface-container">
                 <h2 className="font-headline text-lg sm:text-xl text-on-surface font-medium">Order Summary</h2>
                 <span className="text-xs font-label font-bold text-primary">{items.length} {items.length === 1 ? 'line' : 'lines'}</span>
               </div>
 
-              <div className="space-y-3 max-h-60 overflow-y-auto pr-1">
+              <BulkDiscountProgress sizeGroups={sizeGroups} compact />
+
+              <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
                 {items.map((item, idx) => {
                   const quotedLine = preview?.items?.[idx];
                   const sizeId = item.selectedSize?.id || 'A4';
+                  const isBundle = Boolean(item.isBundle);
+                  const isBundleOpen = expandedBundles.has(item.cartItemId);
+                  const sizeOptions = isBundle ? [] : getAvailableSizeOptions(item);
                   const unitPrice = quotedLine ? quotedLine.unit_price : item.unitPrice;
                   const lineTotal = quotedLine ? quotedLine.subtotal : (item.lineTotal ?? item.unitPrice * item.quantity);
                   const savings = quotedLine ? Number(quotedLine.bulk_savings || 0) : Number(item.bulkSavings || 0);
                   const tierLabel = quotedLine ? quotedLine.applied_tier_label : item.appliedTierLabel;
                   const pricingMode = quotedLine ? (quotedLine.pricing_mode || 'STANDARD') : (item.pricingMode || 'STANDARD');
                   const groupQty = quotedLine?.global_group_quantity ?? item.globalGroupQuantity;
+                  const materialsText = quotedLine?.materials_snapshot || (
+                    Array.isArray(item.materials) ? item.materials.map((m) => m.name).filter(Boolean).join(', ') : ''
+                  );
                   return (
-                    <div key={item.cartItemId} className="flex gap-3 py-2 border-b border-surface-container/60 last:border-none">
-                      <img src={item.image} alt={item.title} className="w-12 h-16 object-cover rounded-md bg-surface-container shrink-0" />
-                      <div className="flex-1 min-w-0">
-                        <h3 className="font-headline text-xs sm:text-sm font-medium text-on-surface truncate">{item.title}</h3>
-                        <p className="text-[10px] font-label text-on-surface-variant">
-                          {sizeId} · Unframed · Qty {item.quantity} · {formatINR(unitPrice)} each
-                        </p>
-                        {pricingMode === 'SPECIAL' ? (
-                          <span className="inline-block mt-0.5 rounded bg-amber-100 text-amber-900 px-1.5 py-0.2 text-[9px] font-label font-bold">
-                            Special Fixed Price
-                          </span>
-                        ) : (
-                          tierLabel && tierLabel !== 'Regular price' && (
-                            <p className="text-[10px] font-label font-semibold text-primary">
-                              Tier: {tierLabel}{groupQty ? ` (${groupQty} mixed ${sizeId})` : ''}
-                            </p>
-                          )
-                        )}
-                        {savings > 0 && (
-                          <p className="text-[10px] font-label font-bold text-emerald-700">
-                            Bulk savings: {formatINR(savings)}
+                    <div key={item.cartItemId} className="rounded-xl border border-surface-container/80 bg-surface p-2.5 space-y-2">
+                      <div className="flex gap-2.5">
+                        <img src={item.image} alt={item.title} className="w-12 h-16 object-cover rounded-md bg-surface-container shrink-0" />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-start justify-between gap-1.5">
+                            <h3 className="font-headline text-xs sm:text-sm font-medium text-on-surface truncate">{item.title}</h3>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveItem(item)}
+                              aria-label={`Remove ${item.title}`}
+                              title="Remove item"
+                              className="p-1 rounded text-on-surface-variant/60 hover:text-error hover:bg-error/10 transition-colors shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <p className="text-[10px] font-label text-on-surface-variant">
+                            {sizeId} · {item.isFramed ? `With Frame (${item.selectedFrame?.name || 'Standard Frame'})` : 'Without Frame'} · {formatINR(unitPrice)} each
                           </p>
-                        )}
+                          {materialsText && (
+                            <p className="text-[9px] font-label text-on-surface-variant truncate">
+                              Materials: {materialsText}
+                            </p>
+                          )}
+                          {isBundle && (
+                            <div className="mt-0.5 space-y-0.5">
+                              <span className="inline-flex items-center gap-1 rounded bg-emerald-100 text-emerald-900 px-1.5 py-0.2 text-[9px] font-label font-bold">
+                                <Layers className="w-2.5 h-2.5" /> Bundle · {item.bundleProducts?.length || item.bundleItemCount || 0} Posters
+                              </span>
+                              {Array.isArray(item.bundleProducts) && item.bundleProducts.length > 0 && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedBundles((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(item.cartItemId)) next.delete(item.cartItemId);
+                                      else next.add(item.cartItemId);
+                                      return next;
+                                    })}
+                                    className="ml-1 inline-flex items-center gap-0.5 text-[9px] font-bold text-primary hover:underline"
+                                  >
+                                    {isBundleOpen ? <ChevronUp className="w-2.5 h-2.5" /> : <ChevronDown className="w-2.5 h-2.5" />}
+                                    {isBundleOpen ? 'Hide' : 'View'}
+                                  </button>
+                                  {isBundleOpen && (
+                                    <ul className="mt-1 rounded bg-surface-container-low px-2 py-1 text-[9px] text-on-surface-variant space-y-0.5">
+                                      {item.bundleProducts.map((bp, bi) => (
+                                        <li key={`${bp.poster_id || bi}`} className="truncate">• {bp.title}</li>
+                                      ))}
+                                    </ul>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          )}
+                          {!isBundle && item.collectionName && (
+                            <span className="inline-block mt-0.5 mr-1 rounded bg-purple-100 text-purple-900 px-1.5 py-0.2 text-[9px] font-label font-bold">
+                              Collection: {item.collectionName}
+                            </span>
+                          )}
+                          {item.customOptionName && (
+                            <span className="inline-block mt-0.5 mr-1 rounded bg-blue-100 text-blue-900 px-1.5 py-0.2 text-[9px] font-label font-bold">
+                              {item.customOptionName}
+                            </span>
+                          )}
+                          {!isBundle && (pricingMode === 'SPECIAL' ? (
+                            <span className="inline-block mt-0.5 rounded bg-amber-100 text-amber-900 px-1.5 py-0.2 text-[9px] font-label font-bold">
+                              Special Fixed Price
+                            </span>
+                          ) : (
+                            tierLabel && tierLabel !== 'Regular price' && (
+                              <p className="text-[10px] font-label font-semibold text-primary">
+                                Tier: {tierLabel}{groupQty ? ` (${groupQty} mixed ${sizeId})` : ''}
+                              </p>
+                            )
+                          ))}
+                          {savings > 0 && (
+                            <p className="text-[10px] font-label font-bold text-emerald-700">
+                              {isBundle ? 'Bundle savings' : 'Bulk savings'}: {formatINR(savings)}
+                            </p>
+                          )}
+                        </div>
+                        <div className="text-right shrink-0 text-xs font-label font-semibold text-on-surface">
+                          {formatINR(lineTotal)}
+                        </div>
                       </div>
-                      <div className="text-right shrink-0 text-xs font-label font-semibold text-on-surface">
-                        {formatINR(lineTotal)}
+
+                      {/* Inline Editable Controls */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-surface-container/60 pt-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {/* Quantity stepper */}
+                          <div className="inline-flex items-center rounded-lg border border-surface-container bg-surface-container-low p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (item.quantity <= 1) setConfirmRemoveItem(item);
+                                else updateQuantity(item.cartItemId, item.quantity - 1);
+                              }}
+                              aria-label="Decrease quantity"
+                              className="flex h-5 w-5 items-center justify-center rounded text-on-surface hover:bg-surface"
+                            >
+                              <Minus className="w-3 h-3" />
+                            </button>
+                            <span className="w-6 text-center font-label text-[11px] font-bold text-on-surface">
+                              {item.quantity}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => updateQuantity(item.cartItemId, item.quantity + 1)}
+                              aria-label="Increase quantity"
+                              className="flex h-5 w-5 items-center justify-center rounded text-on-surface hover:bg-surface"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+
+                          {/* Size selector */}
+                          {!isBundle && sizeOptions.length > 1 && (
+                            <select
+                              aria-label={`Change size for ${item.title}`}
+                              value={sizeId}
+                              onChange={(e) => updateSize(item.cartItemId, e.target.value)}
+                              className="rounded-md border border-surface-container bg-surface-container-low px-1.5 py-0.5 font-label text-[10px] font-semibold text-on-surface"
+                            >
+                              {sizeOptions.map((opt) => (
+                                <option key={opt.id} value={opt.id}>{opt.name || opt.id}</option>
+                              ))}
+                            </select>
+                          )}
+
+                          {/* Frame toggle */}
+                          {!isBundle && (
+                            <select
+                              aria-label={`Change frame for ${item.title}`}
+                              value={item.isFramed ? 'framed' : 'unframed'}
+                              disabled={frameUpdatingId === item.cartItemId}
+                              onChange={(e) => handleToggleItemFrame(item, e.target.value === 'framed')}
+                              className="rounded-md border border-surface-container bg-surface-container-low px-1.5 py-0.5 font-label text-[10px] font-semibold text-on-surface disabled:opacity-50"
+                            >
+                              <option value="unframed">Unframed</option>
+                              <option value="framed">With Frame</option>
+                            </select>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );
                 })}
+              </div>
+
+              {/* Coupon code input inside Checkout billing (Server-validated) */}
+              <div className="pt-2 border-t border-surface-container">
+                {coupon ? (
+                  <div className="flex items-center justify-between rounded-xl border border-primary/25 bg-primary/10 px-3 py-2 text-[11px] font-label">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-primary min-w-0">
+                      <Tag className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        {coupon}{preview?.coupon_name && preview.coupon_name !== coupon ? ` — ${preview.coupon_name}` : ''}
+                        {Number(preview?.discount) > 0 ? ` (-${formatINR(preview.discount)})` : ''}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => { removeCoupon(); setCheckoutCouponError(''); }}
+                      className="text-on-surface-variant underline hover:text-error shrink-0 ml-2"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={checkoutCouponInput}
+                        onChange={(e) => { setCheckoutCouponInput(e.target.value); setCheckoutCouponError(''); }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleApplyCouponInSummary();
+                          }
+                        }}
+                        placeholder="Enter coupon code"
+                        className="flex-1 rounded-lg border border-surface-container bg-surface px-2.5 py-1.5 text-[11px] font-label focus:border-primary focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={checkingCoupon}
+                        onClick={handleApplyCouponInSummary}
+                        className="rounded-lg border border-surface-container bg-surface px-3 py-1.5 text-[11px] font-label font-bold text-on-surface hover:border-primary hover:text-primary disabled:opacity-50"
+                      >
+                        {checkingCoupon ? 'Checking…' : 'Apply'}
+                      </button>
+                    </div>
+                    {checkoutCouponError && (
+                      <p className="text-[10px] text-error flex items-center gap-1" role="alert">
+                        <AlertCircle className="w-3 h-3 shrink-0" /> {checkoutCouponError}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="pt-3 border-t border-surface-container min-h-24">
@@ -523,33 +934,45 @@ export default function Checkout() {
                   </div>
                 )}
                 {!isLoadingPreview && preview && (
-                  <>
-                    <div className="space-y-1.5 text-xs font-label text-on-surface-variant">
-                      <div className="flex justify-between"><span>Subtotal</span><span>{formatINR(preview.subtotal)}</span></div>
-                      {Number(preview.bulk_savings) > 0 && (
-                        <div className="flex justify-between text-emerald-700 font-semibold">
-                          <span>Bulk pricing savings included</span>
-                          <span>{formatINR(preview.bulk_savings)}</span>
-                        </div>
-                      )}
-                      {Number(preview.discount) > 0 && <div className="flex justify-between"><span>Coupon ({preview.coupon_code})</span><span>-{formatINR(preview.discount)}</span></div>}
-                      <div className="flex justify-between"><span>Shipping</span><span>{formatINR(preview.shipping_charge)}</span></div>
-                      <div className="pt-2 border-t border-surface-container flex justify-between items-baseline text-on-surface">
-                        <span className="font-headline text-base font-semibold">Total due later</span>
-                        <span className="font-headline text-xl sm:text-2xl font-bold text-primary">{formatINR(preview.total_amount)}</span>
+                  <div className="space-y-1.5 text-xs font-label text-on-surface-variant">
+                    {Number(preview.bundle_subtotal) > 0 ? (
+                      <>
+                        {Number(preview.product_subtotal) > 0 && (
+                          <div className="flex justify-between"><span>Product subtotal</span><span>{formatINR(preview.product_subtotal)}</span></div>
+                        )}
+                        <div className="flex justify-between"><span>Collection bundle subtotal</span><span>{formatINR(preview.bundle_subtotal)}</span></div>
+                      </>
+                    ) : (
+                      <div className="flex justify-between"><span>Product subtotal</span><span>{formatINR(preview.subtotal)}</span></div>
+                    )}
+                    {Number(preview.bulk_savings) > 0 && (
+                      <div className="flex justify-between text-emerald-700 font-semibold">
+                        <span>Bulk discount (included)</span>
+                        <span>-{formatINR(preview.bulk_savings)}</span>
                       </div>
+                    )}
+                    {Number(preview.discount) > 0 && (
+                      <div className="flex justify-between text-emerald-700 font-semibold">
+                        <span>Coupon discount ({preview.coupon_code})</span>
+                        <span>-{formatINR(preview.discount)}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between"><span>Shipping charge</span><span>{formatINR(preview.shipping_charge)}</span></div>
+                    {Number(preview.tax_amount) > 0 && (
+                      <div className="flex justify-between"><span>Applicable tax</span><span>{formatINR(preview.tax_amount)}</span></div>
+                    )}
+                    <div className="pt-2 border-t border-surface-container flex justify-between items-baseline text-on-surface">
+                      <span className="font-headline text-base font-semibold">Final payable amount</span>
+                      <span className="font-headline text-xl sm:text-2xl font-bold text-primary">{formatINR(preview.total_amount)}</span>
                     </div>
-                    <label className="mt-3 flex items-start gap-2 text-[11px] text-on-surface-variant cursor-pointer">
-                      <input type="checkbox" checked={reviewedQuote} onChange={(event) => setReviewedQuote(event.target.checked)} className="mt-0.5 accent-primary" />
-                      <span>I have reviewed the current server-calculated prices, discount and shipping charge.</span>
-                    </label>
-                  </>
+                  </div>
                 )}
                 {!isLoadingPreview && !preview && !previewError && (
                   <p className="text-xs text-on-surface-variant">A live server quote is required before an order can be placed.</p>
                 )}
               </div>
 
+              {/* Mandatory Purchase Consent Checkbox (EXACT required wording) */}
               <div
                 ref={termsSectionRef}
                 className={`rounded-xl border p-3.5 transition-all ${
@@ -576,26 +999,25 @@ export default function Checkout() {
                       }
                     }}
                     aria-invalid={Boolean(termsError)}
-                    aria-describedby="checkout-terms-helper checkout-terms-error"
+                    aria-describedby="checkout-terms-error"
                     className="mt-0.5 h-4 w-4 accent-primary shrink-0 rounded cursor-pointer"
                   />
                   <span className="leading-relaxed">
-                    I have read and agree to the PeekPage{' '}
-                    <a
-                      href="/terms-and-conditions"
+                    I have reviewed the current server-calculated prices, discount and shipping charge.
+                    <br />
+                    Please review our{' '}
+                    <Link
+                      to="/terms-and-conditions"
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={(event) => event.stopPropagation()}
                       className="font-semibold text-primary underline hover:text-primary-hover"
                     >
                       Terms &amp; Conditions
-                    </a>
-                    .
+                    </Link>{' '}
+                    before confirming your purchase.
                   </span>
                 </label>
-                <p id="checkout-terms-helper" className="mt-1.5 pl-6 text-[11px] text-on-surface-variant">
-                  Please review our Terms &amp; Conditions before confirming your purchase.
-                </p>
                 {termsError && (
                   <p id="checkout-terms-error" className="mt-1.5 pl-6 text-[11px] font-semibold text-error flex items-center gap-1.5" role="alert">
                     <AlertCircle className="w-3.5 h-3.5 shrink-0" />
@@ -612,7 +1034,7 @@ export default function Checkout() {
 
               <button
                 type="submit"
-                disabled={isSubmitting || isLoadingPreview || !preview || !reviewedQuote}
+                disabled={isSubmitting || isLoadingPreview || !preview}
                 aria-disabled={!termsAccepted}
                 className={`btn-atelier-cta w-full py-3.5 sm:py-4 rounded-xl font-label text-xs sm:text-sm font-bold tracking-wider flex items-center justify-center gap-2 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 ${!termsAccepted ? 'opacity-90' : ''}`}
               >
@@ -630,6 +1052,44 @@ export default function Checkout() {
           </aside>
         </form>
       </div>
+
+      {/* In-theme Item Removal Confirmation Dialog */}
+      {confirmRemoveItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs" role="dialog" aria-modal="true" aria-label="Confirm item removal">
+          <div className="w-full max-w-sm rounded-2xl border border-surface-container bg-surface p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="font-headline text-xl text-on-surface">Remove item?</h3>
+              <button type="button" onClick={() => setConfirmRemoveItem(null)} aria-label="Close" className="text-on-surface-variant hover:text-on-surface">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed">
+              Are you sure you want to remove <strong className="text-on-surface">{confirmRemoveItem.title}</strong>
+              {confirmRemoveItem.isBundle ? ' (entire collection bundle)' : ''} from your order summary? Totals, discounts, and coupons will recalculate immediately.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmRemoveItem(null)}
+                className="rounded-xl border border-surface-container px-4 py-2 font-label text-xs font-semibold text-on-surface hover:bg-surface-container"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  removeFromCart(confirmRemoveItem.cartItemId);
+                  setConfirmRemoveItem(null);
+                  setCheckoutCouponError('');
+                }}
+                className="rounded-xl bg-error px-4 py-2 font-label text-xs font-bold text-white hover:opacity-90"
+              >
+                Remove
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

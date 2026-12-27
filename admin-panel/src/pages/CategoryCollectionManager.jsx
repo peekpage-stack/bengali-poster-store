@@ -56,6 +56,13 @@ export default function CategoryCollectionManager() {
   const [productsModalOpen, setProductsModalOpen] = useState(false);
   const [selectedCollectionForProducts, setSelectedCollectionForProducts] = useState(null);
 
+  // Category Products Assignment Modal
+  const [catProductsTarget, setCatProductsTarget] = useState(null);
+  const [catProductsData, setCatProductsData] = useState(null);
+  const [catProductsSearch, setCatProductsSearch] = useState('');
+  const [catProductsSelected, setCatProductsSelected] = useState([]);
+  const [catProductsLoading, setCatProductsLoading] = useState(false);
+
   // Generic Confirm Dialog & Notifications
   const [confirmDialog, setConfirmDialog] = useState(null);
   const [deleteCategoryTarget, setDeleteCategoryTarget] = useState(null);
@@ -166,7 +173,7 @@ export default function CategoryCollectionManager() {
   const handleDeleteCollection = (col) => {
     setConfirmDialog({
       title: 'Confirm Deletion',
-      message: `Are you sure you want to delete collection "${col.name_en}" (${col.name_bn})? This will not delete the posters themselves. You will have 30 seconds to undo this operation after confirmation.`,
+      message: `Are you sure you want to delete collection "${col.name_en}" (${col.name_bn})? This will not delete the posters themselves. It will be moved to the Recycle Bin where you can restore it anytime.`,
       confirmLabel: 'Yes, Delete',
       onConfirm: async () => {
         setConfirmDialog(null);
@@ -202,10 +209,44 @@ export default function CategoryCollectionManager() {
     }
   };
 
-  const handleSaveCollectionProducts = async (collectionId, productIds) => {
-    await categoryApi.updateCollection(collectionId, { product_ids: productIds });
-    setNotice({ type: 'success', text: 'Collection products updated successfully.' });
+  const handleSaveCollectionProducts = async (collectionId, productIds, itemsPricing) => {
+    const payload = Array.isArray(itemsPricing)
+      ? { items_pricing: itemsPricing }
+      : { product_ids: productIds };
+    await categoryApi.updateCollection(collectionId, payload);
+    setNotice({ type: 'success', text: 'Collection products & pricing updated successfully.' });
     loadData();
+  };
+
+  const openCategoryProductsModal = async (cat, searchTerm = '') => {
+    setCatProductsTarget(cat);
+    setCatProductsLoading(true);
+    try {
+      const data = await categoryApi.getCategoryProducts(cat.id, searchTerm);
+      setCatProductsData(data);
+    } catch (err) {
+      setNotice({ type: 'error', text: getApiErrorMessage(err, 'Failed to load category products.') });
+    } finally {
+      setCatProductsLoading(false);
+    }
+  };
+
+  const handleBulkCategoryProducts = async (action, idsOverride) => {
+    if (!catProductsTarget) return;
+    const ids = idsOverride || catProductsSelected;
+    if (!ids.length) return;
+    setCatProductsLoading(true);
+    try {
+      const res = await categoryApi.manageCategoryProducts(catProductsTarget.id, action, ids);
+      setNotice({ type: 'success', text: res.message || 'Category products updated.' });
+      setCatProductsSelected([]);
+      await openCategoryProductsModal(catProductsTarget, catProductsSearch);
+      loadData();
+    } catch (err) {
+      setNotice({ type: 'error', text: getApiErrorMessage(err, 'Failed to update category products.') });
+    } finally {
+      setCatProductsLoading(false);
+    }
   };
 
   return (
@@ -506,6 +547,15 @@ export default function CategoryCollectionManager() {
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
+                            onClick={() => openCategoryProductsModal(cat, '')}
+                            title="Manage Products in Category"
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-lg border border-line bg-paper text-ink hover:bg-linen transition-colors"
+                          >
+                            <Package className="h-3 w-3 text-terracotta" />
+                            Products
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => {
                               setEditingCategory(cat);
                               setCategoryModalOpen(true);
@@ -572,13 +622,35 @@ export default function CategoryCollectionManager() {
                       <tr key={col.id} className="hover:bg-linen/30 transition-colors">
                         {/* Name */}
                         <td className="py-3 px-4">
-                          <div className="font-semibold text-ink text-sm">{col.name_en}</div>
-                          <div className="text-xs font-bangla text-terracotta">{col.name_bn}</div>
-                          {col.description && (
-                            <p className="text-[11px] text-muted truncate max-w-xs mt-0.5">
-                              {col.description}
-                            </p>
-                          )}
+                          <div className="flex items-center gap-2.5">
+                            {col.thumbnail_url ? (
+                              <img
+                                src={col.thumbnail_url}
+                                alt={col.name_en}
+                                className="h-10 w-10 rounded-lg object-cover border border-line shrink-0"
+                              />
+                            ) : (
+                              <div className="h-10 w-10 rounded-lg bg-linen border border-line flex items-center justify-center text-muted shrink-0">
+                                <Layers className="h-4 w-4 opacity-50" />
+                              </div>
+                            )}
+                            <div>
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-semibold text-ink text-sm">{col.name_en}</span>
+                                {col.discount_percent && Number(col.discount_percent) > 0 && (
+                                  <span className="rounded bg-emerald-100 text-emerald-800 px-1.5 py-0.2 text-[10px] font-bold">
+                                    {Number(col.discount_percent)}% OFF
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-xs font-bangla text-terracotta">{col.name_bn}</div>
+                              {col.description && (
+                                <p className="text-[11px] text-muted truncate max-w-xs mt-0.5">
+                                  {col.description}
+                                </p>
+                              )}
+                            </div>
+                          </div>
                         </td>
 
                         {/* Rule Type */}
@@ -616,15 +688,32 @@ export default function CategoryCollectionManager() {
 
                         {/* Status */}
                         <td className="py-3 px-4 text-center">
-                          <span
-                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                              col.is_active
-                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                : 'bg-stone-100 text-stone-600 border border-stone-200'
-                            }`}
-                          >
-                            {col.is_active ? 'Active' : 'Inactive'}
-                          </span>
+                          <div className="inline-flex flex-wrap items-center justify-center gap-1">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                                col.is_active
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : 'bg-stone-100 text-stone-600 border border-stone-200'
+                              }`}
+                            >
+                              {col.is_active ? 'Active' : 'Inactive'}
+                            </span>
+                            {col.is_featured && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                                Featured
+                              </span>
+                            )}
+                            {col.show_on_home && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 text-sky-800 border border-sky-200">
+                                Home
+                              </span>
+                            )}
+                            {col.is_bundle && col.bundle_price && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-terracotta/10 text-terracotta border border-terracotta/25">
+                                Bundle ₹{Number(col.bundle_price).toFixed(0)}
+                              </span>
+                            )}
+                          </div>
                         </td>
 
                         {/* Actions */}
@@ -745,9 +834,7 @@ export default function CategoryCollectionManager() {
                 </div>
                 <div>
                   <h3 className="text-lg font-bold font-serif text-ink">
-                    <h3 className="text-lg font-bold font-serif text-ink">
-        Confirm Deletion — &ldquo;{deleteCategoryTarget.name_en}&rdquo;
-      </h3>
+                    Confirm Deletion — &ldquo;{deleteCategoryTarget.name_en}&rdquo;
                   </h3>
                   <p className="text-xs text-muted">
                     {count > 0
@@ -824,6 +911,115 @@ export default function CategoryCollectionManager() {
           </div>
         );
       })()}
+
+      {/* Category Products Management Modal */}
+      {catProductsTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-ink/60 p-4 backdrop-blur-sm">
+          <div className="relative w-full max-w-3xl rounded-2xl border border-line bg-linen shadow-2xl flex flex-col max-h-[88vh]">
+            <div className="flex items-center justify-between border-b border-line px-6 py-4">
+              <div>
+                <h2 className="text-xl font-bold font-serif text-ink">
+                  Manage Products — {catProductsTarget.name_en}
+                </h2>
+                <p className="text-xs text-muted">
+                  {catProductsData?.assigned_count ?? catProductsTarget.product_count ?? 0} assigned product(s). Bulk assign or remove posters safely.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => { setCatProductsTarget(null); setCatProductsData(null); setCatProductsSelected([]); setCatProductsSearch(''); }}
+                className="rounded-lg p-1 text-muted hover:bg-paper hover:text-ink"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4 overflow-hidden flex-1 min-h-0">
+              <div className="flex flex-col border border-line rounded-xl bg-paper overflow-hidden">
+                <div className="px-3 py-2.5 border-b border-line bg-linen/50 text-xs font-bold uppercase text-muted">
+                  Assigned ({catProductsData?.assigned_count ?? 0})
+                </div>
+                <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+                  {catProductsLoading ? (
+                    <p className="py-8 text-center text-xs text-muted">Loading…</p>
+                  ) : (catProductsData?.assigned_products || []).length === 0 ? (
+                    <p className="py-8 text-center text-xs text-muted">No products assigned yet.</p>
+                  ) : (
+                    (catProductsData?.assigned_products || []).map((p) => (
+                      <div key={p.id} className="flex items-center gap-2 rounded-lg border border-line/60 bg-white p-2 text-xs">
+                        {p.image_url && <img src={p.image_url} alt={p.title} className="h-8 w-8 rounded object-cover" />}
+                        <div className="flex-1 min-w-0">
+                          <p className="font-semibold text-ink truncate">{p.title}</p>
+                          <p className="text-[10px] text-muted">{p.is_active ? 'Active' : 'Hidden'}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleBulkCategoryProducts('remove', [p.id])}
+                          className="rounded px-2 py-1 text-[10px] font-semibold text-red-600 hover:bg-red-50"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-col border border-line rounded-xl bg-paper overflow-hidden">
+                <div className="px-3 py-2 border-b border-line bg-linen/50 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase text-muted">All Posters</span>
+                    {catProductsSelected.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleBulkCategoryProducts('assign')}
+                        className="rounded bg-terracotta px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-terracotta-dark"
+                      >
+                        Assign Selected ({catProductsSelected.length})
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={catProductsSearch}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCatProductsSearch(val);
+                      openCategoryProductsModal(catProductsTarget, val);
+                    }}
+                    placeholder="Search posters…"
+                    className="w-full rounded-lg border border-line bg-white px-2.5 py-1 text-xs"
+                  />
+                </div>
+                <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+                  {(catProductsData?.available_products || []).map((p) => {
+                    const isAssigned = (catProductsData?.assigned_ids || []).includes(p.id);
+                    const checked = catProductsSelected.includes(p.id);
+                    return (
+                      <label key={p.id} className="flex items-center gap-2 rounded-lg border border-line/60 bg-white p-2 text-xs cursor-pointer">
+                        <input
+                          type="checkbox"
+                          className="accent-terracotta"
+                          disabled={isAssigned}
+                          checked={isAssigned || checked}
+                          onChange={(e) => {
+                            setCatProductsSelected((cur) => (
+                              e.target.checked ? [...cur, p.id] : cur.filter((id) => id !== p.id)
+                            ));
+                          }}
+                        />
+                        <div className="flex-1 min-w-0">
+                          <p className="font-semibold text-ink truncate">{p.title}</p>
+                          <p className="text-[10px] text-muted">{isAssigned ? 'Already assigned' : p.category}</p>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Generic Confirmation Dialog */}
       {confirmDialog && (

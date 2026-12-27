@@ -159,6 +159,8 @@ INSTALLED_APPS = [
     'apps.undo',
     'apps.site_content',
     'apps.backups',
+    'apps.recycle_bin',
+    'apps.monitoring',
 ]
 
 MIDDLEWARE = [
@@ -172,6 +174,7 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
     'utils.rate_limiting.middleware.TokenBucketHeaderMiddleware',
+    'apps.monitoring.middleware.MonitoringMetricsMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'

@@ -40,13 +40,15 @@ export default function FrameVisualizer({
   selectedSize,
   setSelectedSize,
   availableSizes = PRODUCT_SIZES,
+  isFramed = false,
 }) {
   const [activeRoom, setActiveRoom] = useState(ROOM_PREVIEWS[0]);
   const [zoomModalOpen, setZoomModalOpen] = useState(false);
   const [zoomOrigin, setZoomOrigin] = useState('50% 50%');
   const [isMagnified, setIsMagnified] = useState(false);
   const [failedImageSrc, setFailedImageSrc] = useState(null);
-  const imageFailed = Boolean(product?.image && failedImageSrc === product.image);
+  const displayImage = isFramed && product?.framedImage ? product.framedImage : product?.image;
+  const imageFailed = Boolean(displayImage && failedImageSrc === displayImage);
 
   useEffect(() => {
     if (!zoomModalOpen) return undefined;
@@ -70,10 +72,10 @@ export default function FrameVisualizer({
   };
 
   const renderPosterImage = (className, alt, isPrimary = true, style = undefined) => (
-    product.image && !imageFailed ? (
+    displayImage && !imageFailed ? (
       <img
-        src={product.image}
-        alt={product.imageAlt || `${alt} – Bengali poster print by PeekPage`}
+        src={displayImage}
+        alt={product.imageAlt || `${alt}${isFramed ? ' (Framed)' : ''} – Bengali poster print by PeekPage`}
         width={600}
         height={800}
         loading={isPrimary ? 'eager' : 'lazy'}
@@ -81,7 +83,7 @@ export default function FrameVisualizer({
         decoding="async"
         className={className}
         style={style}
-        onError={() => setFailedImageSrc(product.image)}
+        onError={() => setFailedImageSrc(displayImage)}
       />
     ) : (
       <div className={`${className} flex items-center justify-center bg-surface-container px-4 text-center text-xs text-on-surface-variant`}>
@@ -174,7 +176,7 @@ export default function FrameVisualizer({
 
               {/* Size pill moved to top-left so it never collides with top-right room controls */}
               <span className="absolute left-2 top-2 rounded-full bg-primary/92 px-2 py-0.5 font-label text-[9px] font-bold uppercase tracking-wider text-white shadow-sm backdrop-blur-xs">
-                {selectedSize.id} · Unframed
+                {selectedSize.id} · {isFramed ? 'With Frame' : 'Unframed'}
               </span>
 
               {/* Zoom Trigger */}
@@ -237,7 +239,7 @@ export default function FrameVisualizer({
             Preview Poster Size
           </span>
           <span className="font-label text-[11px] text-on-surface-variant">
-            {activeRoom.name} · Unframed print
+            {activeRoom.name} · {isFramed ? 'With Frame' : 'Unframed print'}
           </span>
         </div>
         <div className="grid grid-cols-3 gap-2 sm:gap-3" role="radiogroup" aria-label="Preview poster size">

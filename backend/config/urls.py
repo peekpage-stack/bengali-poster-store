@@ -85,6 +85,15 @@ urlpatterns = [
     # Admin Portal - Backup & Disaster Recovery
     path('api/admin-portal/backups/', include('apps.backups.urls')),
 
+    # Admin Portal - Centralized Recycle Bin
+    path('api/admin-portal/recycle-bin/', include('apps.recycle_bin.urls')),
+
+    # Admin Portal - Live Website Monitoring & Analytics
+    path('api/admin-portal/monitoring/', include('apps.monitoring.urls')),
+
+    # Public lightweight anonymous monitoring beacon
+    path('api/monitoring/', include('apps.monitoring.public_urls')),
+
     # Public Site Content (no auth required)
     path('api/site-content/', include('apps.site_content.urls')),
 

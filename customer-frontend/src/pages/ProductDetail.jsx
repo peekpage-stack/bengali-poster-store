@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useSearchParams } from 'react-router-dom';
 import {
   Heart,
   ShoppingBag,
@@ -22,6 +22,7 @@ import ProductCard from '../components/ProductCard';
 import QuickViewModal from '../components/QuickViewModal';
 import RevealOnScroll from '../components/RevealOnScroll';
 import SeoHead from '../components/SeoHead';
+import { PromotionalBannerStrip } from '../components/DynamicPromotionsAndNotices';
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
 import {
@@ -39,16 +40,21 @@ import {
 
 export default function ProductDetail() {
   const { id } = useParams();
+  const [searchParams] = useSearchParams();
+  const collectionContextSlug = searchParams.get('collection') || '';
   const { addToCart, globalPricingTable, getStandardCartQtyForSize, priceRevision } = useCart();
   const { toggleWishlist, isInWishlist } = useWishlist();
 
   const [product, setProduct] = useState(null);
+  const [purchaseOptions, setPurchaseOptions] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [relatedProducts, setRelatedProducts] = useState([]);
 
   // Customization state
   const [selectedSizeId, setSelectedSizeId] = useState('A4');
+  const [isFramed, setIsFramed] = useState(false);
+  const [selectedCustomOption, setSelectedCustomOption] = useState(null);
   const [selectedFrame] = useState(FRAME_FINISHES[0]); // Unframed
   const [selectedMat] = useState(MAT_OPTIONS[0]); // Full bleed
   const [quantity, setQuantity] = useState(1);
@@ -69,21 +75,32 @@ export default function ProductDetail() {
       setError(null);
       setServerQuote(null);
     }
-    productsApi
-      .getById(id)
-      .then((data) => {
+    Promise.all([
+      productsApi.getById(id),
+      productsApi.getPurchaseOptions(id, collectionContextSlug || null).catch(() => null),
+    ])
+      .then(([data, pOpts]) => {
         if (!active) return;
         if (!data) {
           setError('Artwork not found in the atelier archives.');
           setProduct(null);
         } else {
           setProduct(data);
+          setPurchaseOptions(pOpts);
           if (priceRevision === 0) {
+            const optSizes = Array.isArray(pOpts?.sizes) && pOpts.sizes.length > 0 ? pOpts.sizes : null;
             const options = getAvailableSizeOptions(data);
-            const defaultOpt = options.find((opt) => opt.id === 'A4') || options[0];
+            const defaultOpt = (optSizes && (optSizes.find((o) => o.size === 'A4') || optSizes[0]))
+              || (options.find((opt) => opt.id === 'A4') || options[0]);
             if (defaultOpt) {
-              setSelectedSizeId(defaultOpt.id);
-              setQuantity(getMinOrderQuantity(data, defaultOpt.id));
+              const sid = defaultOpt.size || defaultOpt.id;
+              setSelectedSizeId(sid);
+              setQuantity(getMinOrderQuantity(data, sid));
+              if (defaultOpt.allow_unframed === false && defaultOpt.allow_framed === true) {
+                setIsFramed(true);
+              } else {
+                setIsFramed(false);
+              }
             }
           }
         }
@@ -97,7 +114,7 @@ export default function ProductDetail() {
         setLoading(false);
       });
     return () => { active = false; };
-  }, [id, priceRevision]);
+  }, [id, collectionContextSlug, priceRevision]);
 
   const isSpecialPricing = product?.pricingMode === 'SPECIAL';
   const existingCartSizeQty = product && !isSpecialPricing
@@ -201,16 +218,55 @@ export default function ProductDetail() {
       || Number(serverQuote.global_group_quantity ?? quantity) === Number(quantity + existingCartSizeQty)
     )
   );
-  const unitPrice = activeQuoteMatches ? Number(serverQuote.unit_price) : localPricing.unitPrice;
-  const regularUnitPrice = activeQuoteMatches ? Number(serverQuote.regular_unit_price) : localPricing.regularUnitPrice;
-  const totalPrice = activeQuoteMatches ? Number(serverQuote.total_price) : localPricing.totalPrice;
-  const savings = activeQuoteMatches ? Number(serverQuote.savings) : localPricing.savings;
-  const bulkDiscountApplied = activeQuoteMatches ? Boolean(serverQuote.bulk_discount_applied) : localPricing.bulkDiscountApplied;
-  const appliedTierLabel = activeQuoteMatches ? serverQuote.applied_tier_label : localPricing.appliedTierLabel;
-  const nextTier = activeQuoteMatches ? serverQuote.next_tier : localPricing.nextTier;
+  const backendSizeEntry = Array.isArray(purchaseOptions?.sizes)
+    ? purchaseOptions.sizes.find((s) => s.size === selectedSize.id)
+    : null;
+  const allowUnframedOption = backendSizeEntry ? backendSizeEntry.allow_unframed : (product.allowUnframed !== false);
+  const allowFramedOption = backendSizeEntry ? backendSizeEntry.allow_framed : (product.allowFramed !== false);
+  const activeCollectionCtx = purchaseOptions?.collection || null;
+  const customOptList = [
+    ...(Array.isArray(purchaseOptions?.custom_options) ? purchaseOptions.custom_options : []),
+    ...(Array.isArray(purchaseOptions?.collection_options) ? purchaseOptions.collection_options : []),
+  ];
+
+  const hasBackendOverride = Boolean(
+    selectedCustomOption
+    || isFramed
+    || (backendSizeEntry && backendSizeEntry.pricing_source === 'COLLECTION')
+  );
+
+  const unitPrice = selectedCustomOption
+    ? Number(selectedCustomOption.price)
+    : hasBackendOverride && backendSizeEntry
+      ? Number(isFramed ? backendSizeEntry.framed_price : backendSizeEntry.unframed_price)
+      : activeQuoteMatches
+        ? Number(serverQuote.unit_price)
+        : localPricing.unitPrice;
+  const regularUnitPrice = hasBackendOverride
+    ? unitPrice
+    : (activeQuoteMatches ? Number(serverQuote.regular_unit_price) : localPricing.regularUnitPrice);
+  const totalPrice = Number((unitPrice * quantity).toFixed(2));
+  const savings = hasBackendOverride ? 0 : (activeQuoteMatches ? Number(serverQuote.savings) : localPricing.savings);
+  const bulkDiscountApplied = hasBackendOverride ? false : (activeQuoteMatches ? Boolean(serverQuote.bulk_discount_applied) : localPricing.bulkDiscountApplied);
+  const appliedTierLabel = selectedCustomOption
+    ? selectedCustomOption.name
+    : activeCollectionCtx && backendSizeEntry?.pricing_source === 'COLLECTION'
+      ? `Collection: ${activeCollectionCtx.name}`
+      : isFramed
+        ? `With ${backendSizeEntry?.frame_type_name || 'Standard Frame'}`
+        : (activeQuoteMatches ? serverQuote.applied_tier_label : localPricing.appliedTierLabel);
+  const nextTier = hasBackendOverride ? null : (activeQuoteMatches ? serverQuote.next_tier : localPricing.nextTier);
 
   const handleSelectSize = (sizeObj) => {
     setSelectedSizeId(sizeObj.id);
+    setSelectedCustomOption(null);
+    const nextBackendSize = Array.isArray(purchaseOptions?.sizes)
+      ? purchaseOptions.sizes.find((s) => s.size === sizeObj.id)
+      : null;
+    if (nextBackendSize) {
+      if (isFramed && !nextBackendSize.allow_framed && nextBackendSize.allow_unframed) setIsFramed(false);
+      if (!isFramed && !nextBackendSize.allow_unframed && nextBackendSize.allow_framed) setIsFramed(true);
+    }
     const nextMin = getMinOrderQuantity(product, sizeObj.id);
     setQuantity((prev) => Math.max(nextMin, prev));
     setPricePulseKey((k) => k + 1);
@@ -226,11 +282,28 @@ export default function ProductDetail() {
     if (!isSelectedSizeValid || addState === 'loading') return;
     setRippleKey((k) => k + 1);
     setAddState('loading');
+    const effFramed = selectedCustomOption ? Boolean(selectedCustomOption.is_framed) : isFramed;
+    const frameName = backendSizeEntry?.frame_type_name || purchaseOptions?.default_frame_type || 'Standard Frame';
     setTimeout(() => {
       const result = addToCart(product, {
-        size: selectedSize,
-        frame: selectedFrame,
+        size: {
+          ...selectedSize,
+          dimensions: backendSizeEntry?.dimensions || selectedSize.dimensions || '',
+        },
+        frame: effFramed
+          ? { id: frameName, name: frameName, price: Number(backendSizeEntry?.frame_price || 0) }
+          : selectedFrame,
         mat: selectedMat,
+        isFramed: effFramed,
+        framePrice: effFramed ? Number(backendSizeEntry?.frame_price || 0) : 0,
+        customOptionId: selectedCustomOption && selectedCustomOption.source === 'CUSTOM_OPTION' ? selectedCustomOption.id : null,
+        customOptionName: selectedCustomOption ? selectedCustomOption.name : '',
+        collectionId: activeCollectionCtx ? activeCollectionCtx.id : null,
+        collectionName: activeCollectionCtx ? activeCollectionCtx.name : '',
+        collectionOptionName: selectedCustomOption && selectedCustomOption.source === 'COLLECTION' ? selectedCustomOption.name : '',
+        pricingSource: selectedCustomOption?.source || backendSizeEntry?.pricing_source || '',
+        unitPriceOverride: hasBackendOverride ? unitPrice : null,
+        appliedTierLabel,
         quantity,
         openDrawer: false,
         showToast: true,
@@ -298,6 +371,9 @@ export default function ProductDetail() {
       />
       <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 w-full">
         
+        {/* Product Page Promotional Ribbon */}
+        <PromotionalBannerStrip location="PRODUCT_RIBBON" className="my-3" />
+
         {/* Curatorial Breadcrumbs */}
         <nav className="flex items-center gap-2 text-xs font-label text-on-surface-variant uppercase tracking-wider my-4 sm:my-6 truncate">
           <Link to="/" className="hover:text-primary transition-colors flex-shrink-0">Home</Link>
@@ -317,6 +393,7 @@ export default function ProductDetail() {
               selectedSize={selectedSize}
               setSelectedSize={handleSelectSize}
               availableSizes={availableSizes}
+              isFramed={selectedCustomOption ? Boolean(selectedCustomOption.is_framed) : isFramed}
               selectedFrame={selectedFrame}
               selectedMat={selectedMat}
             />
@@ -327,10 +404,25 @@ export default function ProductDetail() {
             
             {/* Header / Badges */}
             <div className="space-y-2.5 pb-5 sm:pb-6 border-b border-surface-container">
-              <div className="flex items-center justify-between gap-2">
-                <span className="px-2.5 sm:px-3 py-1 rounded-full bg-secondary-container text-on-surface text-[10px] sm:text-xs font-label uppercase font-bold tracking-widest truncate">
-                  {product.collection}
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="px-2.5 sm:px-3 py-1 rounded-full bg-secondary-container text-on-surface text-[10px] sm:text-xs font-label uppercase font-bold tracking-widest truncate">
+                    {product.collection}
+                  </span>
+                  {activeCollectionCtx && (
+                    <span className="px-2.5 py-1 rounded-full bg-purple-100 text-purple-900 text-[10px] font-label uppercase font-bold tracking-wider">
+                      Collection: {activeCollectionCtx.name}
+                    </span>
+                  )}
+                  {(product.badges || []).map((badge) => (
+                    <span
+                      key={badge}
+                      className="px-2.5 py-1 rounded-full bg-primary/12 text-primary text-[10px] font-label uppercase font-bold tracking-wider"
+                    >
+                      {badge}
+                    </span>
+                  ))}
+                </div>
                 <span className="text-[10px] sm:text-[11px] font-label uppercase tracking-widest text-primary font-semibold flex-shrink-0">
                   {product.edition || 'Curatorial Proof'}
                 </span>
@@ -515,9 +607,9 @@ export default function ProductDetail() {
               )}
             </div>
 
-            {/* Synopsis Brief */}
+            {/* Synopsis Brief (prioritizes collection-specific description inside collection context) */}
             <p className="text-xs sm:text-sm font-body text-on-surface-variant leading-relaxed">
-              {product.synopsis}
+              {(activeCollectionCtx && purchaseOptions?.collection_description) || product.synopsis}
             </p>
             {minOrderQty > 1 && (
               <p className="text-[11px] font-label text-primary font-semibold">
@@ -610,6 +702,86 @@ export default function ProductDetail() {
                 ) : (
                   <div className="rounded-xl border border-error/20 bg-error/10 p-3 text-xs font-label text-error" role="alert">
                     No poster sizes are currently available for this artwork.
+                  </div>
+                )}
+                {/* Inline Step 2: Frame Option (Without Frame / With Frame) */}
+                {(allowUnframedOption || allowFramedOption) && (
+                  <div className="space-y-2 pt-2">
+                    <span className="block text-[11px] uppercase font-label font-bold tracking-wider text-on-surface">
+                      Step 2: Choose Framing Option
+                    </span>
+                    <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Choose framing option">
+                      {allowUnframedOption && (
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={!selectedCustomOption && !isFramed}
+                          onClick={() => { setSelectedCustomOption(null); setIsFramed(false); setPricePulseKey((k) => k + 1); }}
+                          className={`rounded-xl border px-3 py-2.5 text-left transition-all ${
+                            !selectedCustomOption && !isFramed
+                              ? 'border-primary bg-primary text-on-primary shadow-sm'
+                              : 'border-surface-container bg-surface-container-low text-on-surface hover:border-primary/50'
+                          }`}
+                        >
+                          <span className="block text-xs font-bold">Without Frame</span>
+                          <span className={`block text-[11px] mt-0.5 ${!selectedCustomOption && !isFramed ? 'text-on-primary/85' : 'text-on-surface-variant'}`}>
+                            {backendSizeEntry ? formatINRPrice(backendSizeEntry.unframed_price) : formatINRPrice(localPricing.unitPrice)}
+                          </span>
+                        </button>
+                      )}
+                      {allowFramedOption && (
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={!selectedCustomOption && isFramed}
+                          onClick={() => { setSelectedCustomOption(null); setIsFramed(true); setPricePulseKey((k) => k + 1); }}
+                          className={`rounded-xl border px-3 py-2.5 text-left transition-all ${
+                            !selectedCustomOption && isFramed
+                              ? 'border-primary bg-primary text-on-primary shadow-sm'
+                              : 'border-surface-container bg-surface-container-low text-on-surface hover:border-primary/50'
+                          }`}
+                        >
+                          <span className="block text-xs font-bold">With Frame</span>
+                          <span className={`block text-[11px] mt-0.5 ${!selectedCustomOption && isFramed ? 'text-on-primary/85' : 'text-on-surface-variant'}`}>
+                            {backendSizeEntry ? formatINRPrice(backendSizeEntry.framed_price) : 'Configured'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Custom / Collection Special Pricing Options */}
+                {customOptList.length > 0 && (
+                  <div className="space-y-2 pt-2">
+                    <span className="block text-[11px] uppercase font-label font-bold tracking-wider text-on-surface">
+                      Special Purchasing Options
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {customOptList.map((opt) => {
+                        const active = selectedCustomOption?.id === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedCustomOption(active ? null : opt);
+                              setPricePulseKey((k) => k + 1);
+                            }}
+                            className={`rounded-xl border px-3 py-2 text-left text-xs transition-all ${
+                              active
+                                ? 'border-primary bg-primary text-on-primary'
+                                : 'border-surface-container bg-surface-container-low text-on-surface hover:border-primary/50'
+                            }`}
+                          >
+                            <span className="block font-bold">{opt.name}</span>
+                            <span className={`block text-[11px] ${active ? 'text-on-primary/85' : 'text-on-surface-variant'}`}>
+                              {opt.size} · {opt.is_framed ? 'Framed' : 'Unframed'} · {formatINRPrice(opt.price)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </div>
@@ -808,8 +980,24 @@ export default function ProductDetail() {
                 )}
                 {activeTab === 'specs' && (
                   <ul className="space-y-1.5">
-                    <li>• Available Sizes: Configured per poster (A5, A4, A3)</li>
-                    <li>• Pricing: Transparent INR pricing with automatic mixed-design bulk discounts for standard posters</li>
+                    {(() => {
+                      const colMats = activeCollectionCtx && Array.isArray(purchaseOptions?.collection_materials) && purchaseOptions.collection_materials.length > 0
+                        ? purchaseOptions.collection_materials
+                        : null;
+                      const matsToShow = colMats || (Array.isArray(product.materials) ? product.materials : []);
+                      return matsToShow.length > 0 ? (
+                        <li>
+                          • <strong>{colMats ? 'Collection Materials:' : 'Materials:'}</strong>{' '}
+                          {matsToShow.map((m) => m.name).join(', ')}
+                        </li>
+                      ) : null;
+                    })()}
+                    {product.materialNotes && (
+                      <li>• <strong>Material Notes:</strong> {product.materialNotes}</li>
+                    )}
+                    <li>• Available Sizes: Configured per poster ({availableSizes.map((s) => s.name).join(', ')})</li>
+                    <li>• Framing: {allowFramedOption && allowUnframedOption ? 'Available With Frame or Without Frame' : allowFramedOption ? 'Framed Only' : 'Unframed Print'}</li>
+                    <li>• Pricing: Transparent INR pricing{!isSpecialPricing ? ' with automatic mixed-design bulk discounts for standard unframed posters' : ''}</li>
                     <li>• Colour Note: Slight colour differences may occur between screens and printed output</li>
                     <li>• Tax Status: GST is not currently registered or charged separately</li>
                   </ul>

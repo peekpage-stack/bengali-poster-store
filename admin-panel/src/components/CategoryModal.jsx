@@ -103,6 +103,8 @@ export default function CategoryModal({ category, onSave, onClose }) {
 
       if (thumbnailFile) {
         payload.thumbnail = thumbnailFile;
+      } else if (thumbnailRemoved && category?.thumbnail_url) {
+        payload.remove_thumbnail = true;
       }
 
       await onSave(payload, category?.id);

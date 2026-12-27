@@ -6,7 +6,15 @@ Handles validation and serialization for website content management.
 
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from rest_framework import serializers
-from .models import ContactInquiry, SiteContent, SiteSetting, SocialMediaLink, StoreSettings
+from .models import (
+    Announcement,
+    ContactInquiry,
+    PromotionalBanner,
+    SiteContent,
+    SiteSetting,
+    SocialMediaLink,
+    StoreSettings,
+)
 
 
 class SiteContentSerializer(serializers.ModelSerializer):
@@ -229,4 +237,131 @@ class StoreSettingsSerializer(serializers.ModelSerializer):
         gst_number = str(attrs.get('gst_number', getattr(self.instance, 'gst_number', '')) or '').strip()
         if gst_enabled and not gst_number:
             raise serializers.ValidationError({'gst_number': 'GST number is required when GST is enabled.'})
+        return attrs
+
+
+def _validate_safe_link_url(value):
+    cleaned = str(value or '').strip()
+    if not cleaned:
+        return ''
+    if cleaned.startswith('/') or cleaned.startswith('https://') or cleaned.startswith('http://'):
+        return cleaned
+    raise serializers.ValidationError('Link URL must start with https://, http://, or /.')
+
+
+class AnnouncementSerializer(serializers.ModelSerializer):
+    image_url = serializers.SerializerMethodField()
+    remove_image = serializers.BooleanField(write_only=True, required=False, default=False)
+    type_display = serializers.CharField(source='get_announcement_type_display', read_only=True)
+    location_display = serializers.CharField(source='get_display_location_display', read_only=True)
+
+    class Meta:
+        model = Announcement
+        fields = [
+            'id',
+            'title',
+            'content',
+            'icon',
+            'image',
+            'image_url',
+            'remove_image',
+            'announcement_type',
+            'type_display',
+            'display_location',
+            'location_display',
+            'is_active',
+            'start_at',
+            'end_at',
+            'scheduled_window_text',
+            'priority',
+            'link_url',
+            'link_text',
+            'is_dismissible',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = ['id', 'image_url', 'type_display', 'location_display', 'created_at', 'updated_at']
+
+    def get_image_url(self, obj):
+        if not obj.image:
+            return None
+        try:
+            url = obj.image.url
+        except ValueError:
+            return None
+        request = self.context.get('request')
+        return request.build_absolute_uri(url) if request is not None else url
+
+    def validate_link_url(self, value):
+        return _validate_safe_link_url(value)
+
+    def validate(self, attrs):
+        start_at = attrs.get('start_at', getattr(self.instance, 'start_at', None))
+        end_at = attrs.get('end_at', getattr(self.instance, 'end_at', None))
+        if start_at and end_at and end_at <= start_at:
+            raise serializers.ValidationError({'end_at': 'End date/time must be after start date/time.'})
+        return attrs
+
+    def create(self, validated_data):
+        validated_data.pop('remove_image', None)
+        return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        remove_img = validated_data.pop('remove_image', False)
+        if remove_img and 'image' not in validated_data:
+            instance.image = None
+        return super().update(instance, validated_data)
+
+
+class PromotionalBannerSerializer(serializers.ModelSerializer):
+    location_display = serializers.CharField(source='get_display_location_display', read_only=True)
+    style_display = serializers.CharField(source='get_bg_style_display', read_only=True)
+    is_expired = serializers.SerializerMethodField()
+
+    class Meta:
+        model = PromotionalBanner
+        fields = [
+            'id',
+            'title',
+            'promo_text',
+            'link_url',
+            'link_text',
+            'display_location',
+            'location_display',
+            'bg_style',
+            'style_display',
+            'is_active',
+            'priority',
+            'start_at',
+            'end_at',
+            'timer_enabled',
+            'expires_at',
+            'hide_when_expired',
+            'is_expired',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = ['id', 'location_display', 'style_display', 'is_expired', 'created_at', 'updated_at']
+
+    def get_is_expired(self, obj):
+        from django.utils import timezone
+        now = timezone.now()
+        if obj.end_at and obj.end_at <= now:
+            return True
+        if obj.timer_enabled and obj.expires_at and obj.expires_at <= now:
+            return True
+        return False
+
+    def validate_link_url(self, value):
+        return _validate_safe_link_url(value)
+
+    def validate(self, attrs):
+        start_at = attrs.get('start_at', getattr(self.instance, 'start_at', None))
+        end_at = attrs.get('end_at', getattr(self.instance, 'end_at', None))
+        timer_enabled = attrs.get('timer_enabled', getattr(self.instance, 'timer_enabled', False))
+        expires_at = attrs.get('expires_at', getattr(self.instance, 'expires_at', None))
+        if start_at and end_at and end_at <= start_at:
+            raise serializers.ValidationError({'end_at': 'End date/time must be after start date/time.'})
+        if timer_enabled and not expires_at:
+            raise serializers.ValidationError({'expires_at': 'Expiration date/time is required when countdown timer is enabled.'})
         return attrs

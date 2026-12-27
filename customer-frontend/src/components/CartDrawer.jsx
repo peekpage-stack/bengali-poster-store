@@ -3,6 +3,8 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import { formatINRPrice, getAvailableSizeOptions } from '../utils/posterPricing';
+import BulkDiscountProgress from './BulkDiscountProgress';
+import CelebrationOverlay from './CelebrationOverlay';
 import {
   X,
   Trash2,
@@ -15,7 +17,9 @@ import {
   AlertCircle,
   Lock,
   RefreshCw,
-  Sparkles,
+  ChevronDown,
+  ChevronUp,
+  Layers,
   ExternalLink,
 } from 'lucide-react';
 
@@ -75,11 +79,22 @@ export default function CartDrawer() {
     pricingUpdatedNotice,
     dismissPricingNotice,
     refreshPricing,
+    celebration,
   } = useCart();
 
   const [inputCoupon, setInputCoupon] = useState('');
   const [sizeError, setSizeError] = useState('');
   const [removingIds, setRemovingIds] = useState(() => new Set());
+  const [expandedBundles, setExpandedBundles] = useState(() => new Set());
+
+  const toggleBundleExpand = (cartItemId) => {
+    setExpandedBundles((prev) => {
+      const next = new Set(prev);
+      if (next.has(cartItemId)) next.delete(cartItemId);
+      else next.add(cartItemId);
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!isCartOpen) return undefined;
@@ -136,7 +151,12 @@ export default function CartDrawer() {
 
       {/* Sliding Drawer Container */}
       <div className="fixed inset-y-0 right-0 max-w-full flex pl-0 sm:pl-10">
-        <div className="w-screen max-w-full sm:max-w-md lg:max-w-lg bg-surface/98 backdrop-blur-2xl shadow-2xl border-l border-surface-container flex flex-col justify-between animate-drawer-in">
+        <div className="relative w-screen max-w-full sm:max-w-md lg:max-w-lg bg-surface/98 backdrop-blur-2xl shadow-2xl border-l border-surface-container flex flex-col justify-between animate-drawer-in">
+          <CelebrationOverlay
+            triggerKey={celebration?.key}
+            type={celebration?.type || 'add'}
+            message={celebration?.message || ''}
+          />
           {/* Header */}
           <div className="p-4 sm:p-6 border-b border-surface-container bg-gradient-to-r from-surface-container-low via-surface to-surface-container-low">
             <div className="flex items-center justify-between gap-2">
@@ -213,58 +233,45 @@ export default function CartDrawer() {
                   </div>
                 )}
 
-                {/* Per-size mixed-design bulk banners */}
-                {Object.values(sizeGroups || {}).length > 0 && (
-                  <div className="space-y-1.5">
-                    {Object.values(sizeGroups).map((group) => (
-                      <div
-                        key={group.size}
-                        className="rounded-xl border border-primary/20 bg-gradient-to-r from-primary/8 via-surface-container-low to-primary/5 px-3 py-2.5 text-[11px] font-label text-on-surface"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold">
-                            Mixed {group.size}: {group.totalQuantity} poster{group.totalQuantity === 1 ? '' : 's'}
-                          </span>
-                          <span className="font-bold text-primary animate-price-pop" key={`${group.size}-${group.unitPrice}`}>
-                            {formatINRPrice(group.unitPrice)}/ea ({group.appliedTierLabel})
-                          </span>
-                        </div>
-                        {group.nextTier && (
-                          <p className="mt-0.5 text-[10px] text-on-surface-variant flex items-center gap-1">
-                            <Sparkles className="w-3 h-3 text-primary shrink-0" />
-                            <span>
-                              Add <strong>{group.nextTier.quantity_needed}</strong> more standard {group.size} poster{group.nextTier.quantity_needed === 1 ? '' : 's'} (any design) for <strong>{formatINRPrice(group.nextTier.tier_price)}/ea</strong>!
-                            </span>
-                          </p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
+                {/* Per-size mixed-design bulk discount progress bars (all eligible sizes) */}
+                <BulkDiscountProgress sizeGroups={sizeGroups} compact />
 
                 {items.map((item, idx) => {
                   const isRemoving = removingIds.has(item.cartItemId);
+                  const isBundle = Boolean(item.isBundle);
+                  const isBundleOpen = expandedBundles.has(item.cartItemId);
+                  const bundleThumbList = isBundle && Array.isArray(item.previewImages) ? item.previewImages.slice(0, 4) : [];
                   return (
                     <div
                       key={item.cartItemId}
                       style={{ animationDelay: `${Math.min(idx * 40, 240)}ms` }}
-                      className={`flex gap-3 sm:gap-4 p-3 sm:p-4 rounded-xl bg-surface-container-lowest border border-surface-container shadow-sm hover:shadow transition-all ${
+                      className={`flex gap-3 sm:gap-4 p-3 sm:p-4 rounded-xl bg-surface-container-lowest border shadow-sm hover:shadow transition-all ${
+                        isBundle ? 'border-emerald-300/80' : 'border-surface-container'
+                      } ${
                         isRemoving ? 'animate-cart-item-out' : 'animate-cart-item-in'
                       }`}
                     >
-                      {/* Thumbnail */}
+                      {/* Thumbnail / Bundle Collage */}
                       <Link
-                        to={`/product/${item.id}`}
+                        to={isBundle ? `/collections/${item.collectionSlug || item.bundleCollectionId}` : `/product/${item.id}`}
                         onClick={closeCart}
                         className="w-16 h-22 sm:w-20 sm:h-26 rounded-lg bg-surface-container flex-shrink-0 overflow-hidden relative shadow-inner block"
                       >
-                        <img
-                          src={item.image}
-                          alt={item.title}
-                          className="w-full h-full object-cover hover:scale-105 transition-transform duration-500"
-                        />
-                        <span className="absolute bottom-1 left-1 bg-black/75 text-white text-[8px] font-label px-1.5 py-0.5 rounded uppercase font-bold">
-                          {item.selectedSize?.id || 'A4'}
+                        {isBundle && bundleThumbList.length >= 2 ? (
+                          <div className="grid h-full w-full grid-cols-2 gap-0.5 p-0.5">
+                            {bundleThumbList.map((src, ti) => (
+                              <img key={`${src}-${ti}`} src={src} alt={`${item.title} ${ti + 1}`} className="h-full w-full object-cover rounded-[2px]" />
+                            ))}
+                          </div>
+                        ) : (
+                          <img
+                            src={item.image}
+                            alt={item.title}
+                            className="w-full h-full object-cover hover:scale-105 transition-transform duration-500"
+                          />
+                        )}
+                        <span className={`absolute bottom-1 left-1 text-white text-[8px] font-label px-1.5 py-0.5 rounded uppercase font-bold ${isBundle ? 'bg-emerald-700/90' : 'bg-black/75'}`}>
+                          {isBundle ? 'Bundle' : (item.selectedSize?.id || 'A4')}
                         </span>
                       </Link>
 
@@ -273,7 +280,7 @@ export default function CartDrawer() {
                         <div>
                           <div className="flex items-start justify-between gap-1.5">
                             <Link
-                              to={`/product/${item.id}`}
+                              to={isBundle ? `/collections/${item.collectionSlug || item.bundleCollectionId}` : `/product/${item.id}`}
                               onClick={closeCart}
                               className="font-headline text-sm sm:text-base font-medium text-on-surface hover:text-primary transition-colors truncate leading-tight"
                             >
@@ -292,7 +299,37 @@ export default function CartDrawer() {
 
                           {/* Specs & Size Selector */}
                           <div className="mt-1 space-y-1 text-[10px] sm:text-[11px] font-label text-on-surface-variant">
-                            {(() => {
+                            {isBundle ? (
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="inline-flex items-center gap-1 rounded bg-emerald-100 text-emerald-800 px-1.5 py-0.5 text-[9px] font-bold">
+                                    <Layers className="w-2.5 h-2.5" /> {item.bundleProducts?.length || item.bundleItemCount || 0} Posters Included
+                                  </span>
+                                  <span>{item.selectedSize?.id || 'A4'} · {item.isFramed ? 'With Frame' : 'Without Frame'}</span>
+                                </div>
+                                {Array.isArray(item.bundleProducts) && item.bundleProducts.length > 0 && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleBundleExpand(item.cartItemId)}
+                                      className="inline-flex items-center gap-1 text-[10px] font-bold text-primary hover:underline"
+                                    >
+                                      {isBundleOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                                      {isBundleOpen ? 'Hide included posters' : 'Show included posters'}
+                                    </button>
+                                    {isBundleOpen && (
+                                      <ul className="rounded-lg border border-surface-container bg-surface-container-low px-2.5 py-1.5 text-[10px] text-on-surface space-y-0.5">
+                                        {item.bundleProducts.map((bp, bi) => (
+                                          <li key={`${bp.poster_id || bi}`} className="truncate">
+                                            • {bp.title}
+                                          </li>
+                                        ))}
+                                      </ul>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            ) : (() => {
                               const sizeOptions = getAvailableSizeOptions(item);
                               const currentSizeId = item.selectedSize?.id || 'A4';
                               if (sizeOptions.length > 1) {
@@ -334,6 +371,19 @@ export default function CartDrawer() {
                                 </p>
                               );
                             })()}
+                            <p className="truncate flex items-center flex-wrap gap-1.5">
+                              <span>{item.isFramed ? `With Frame (${item.selectedFrame?.name || 'Standard Frame'})` : 'Without Frame'}</span>
+                              {item.collectionName && (
+                                <span className="rounded bg-purple-100 text-purple-900 px-1.5 py-0.2 text-[9px] font-bold">
+                                  Collection: {item.collectionName}
+                                </span>
+                              )}
+                              {item.customOptionName && (
+                                <span className="rounded bg-blue-100 text-blue-900 px-1.5 py-0.2 text-[9px] font-bold">
+                                  {item.customOptionName}
+                                </span>
+                              )}
+                            </p>
                             <p className="truncate font-medium flex items-center flex-wrap gap-1.5">
                               <span className="text-amber-700 font-semibold">{formatINRPrice(item.unitPrice)}/poster</span>
                               {item.pricingMode === 'SPECIAL' ? (

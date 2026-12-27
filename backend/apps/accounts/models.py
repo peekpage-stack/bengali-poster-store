@@ -431,3 +431,86 @@ class CustomerGuardian(models.Model):
         return f"{self.guardian_name} ({self.relationship}) -> User #{self.user_id}"
 
 
+MAX_SAVED_ADDRESSES_PER_CUSTOMER = 3
+
+
+class CustomerAddress(models.Model):
+    """
+    Customer address book stored in PostgreSQL (`accounts_customeraddress`).
+    Hard backend limit: maximum 3 saved addresses per customer.
+    Orders never rely on a live foreign key to this table; they store immutable snapshots.
+    """
+    ADDRESS_TYPE_CHOICES = [
+        ('HOME', 'Home'),
+        ('WORK', 'Work'),
+        ('OTHER', 'Other'),
+    ]
+
+    user = models.ForeignKey(
+        'accounts.User',
+        on_delete=models.CASCADE,
+        related_name='addresses',
+    )
+    full_name = models.CharField(max_length=200)
+    phone = models.CharField(max_length=20)
+    alternate_phone = models.CharField(max_length=20, blank=True, default='')
+    house_flat = models.CharField(max_length=200, blank=True, default='')
+    street_area = models.TextField()
+    landmark = models.CharField(max_length=200, blank=True, default='')
+    city = models.CharField(max_length=100)
+    district = models.CharField(max_length=100, blank=True, default='')
+    state = models.CharField(max_length=100)
+    pincode = models.CharField(max_length=10)
+    country = models.CharField(max_length=60, default='India')
+    address_type = models.CharField(
+        max_length=20,
+        choices=ADDRESS_TYPE_CHOICES,
+        default='HOME',
+    )
+    is_default = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'accounts_customeraddress'
+        verbose_name = 'Customer Address'
+        verbose_name_plural = 'Customer Addresses'
+        ordering = ['-is_default', '-updated_at', '-id']
+        indexes = [
+            models.Index(fields=['user', 'is_default'], name='cust_addr_user_default_idx'),
+        ]
+
+    def format_full_address(self):
+        parts = [self.house_flat, self.street_area]
+        if self.landmark:
+            parts.append(f'Near {self.landmark}')
+        if self.district and self.district.lower() != self.city.lower():
+            parts.append(self.district)
+        if self.state:
+            parts.append(self.state)
+        return ', '.join(p.strip() for p in parts if p and p.strip())
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        if self._state.adding and self.user_id:
+            existing_count = CustomerAddress.objects.filter(user_id=self.user_id).count()
+            if existing_count >= MAX_SAVED_ADDRESSES_PER_CUSTOMER:
+                raise ValidationError(
+                    f'You can save a maximum of {MAX_SAVED_ADDRESSES_PER_CUSTOMER} addresses. '
+                    'Please edit or delete an existing address first.'
+                )
+
+    def save(self, *args, **kwargs):
+        from django.core.exceptions import ValidationError
+        if self._state.adding and self.user_id:
+            existing_count = CustomerAddress.objects.filter(user_id=self.user_id).count()
+            if existing_count >= MAX_SAVED_ADDRESSES_PER_CUSTOMER:
+                raise ValidationError(
+                    f'You can save a maximum of {MAX_SAVED_ADDRESSES_PER_CUSTOMER} addresses.'
+                )
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.full_name} ({self.address_type}) - {self.city} {self.pincode}"
+
+

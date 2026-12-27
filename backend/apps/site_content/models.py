@@ -187,3 +187,104 @@ class ContactInquiry(models.Model):
 
     def __str__(self):
         return f"Inquiry #{self.id} - {self.full_name} ({self.subject})"
+
+
+class Announcement(models.Model):
+    """
+    Dynamic customer-facing announcements & maintenance notices managed in Admin Panel.
+    Coexists with legacy SiteSetting snippets (both exposed on public announcements API).
+    """
+    TYPE_CHOICES = [
+        ('GENERAL', 'General Announcement'),
+        ('IMPORTANT', 'Important Notice'),
+        ('MAINTENANCE', 'Maintenance Notice'),
+        ('PROMOTIONAL', 'Promotional Announcement'),
+        ('SHIPPING', 'Shipping or Delivery Notice'),
+        ('CUSTOM', 'Custom Announcement'),
+    ]
+    LOCATION_CHOICES = [
+        ('TOP_BAR', 'Top Notification Bar'),
+        ('HOME_SECTION', 'Homepage Announcement Section'),
+        ('MAINTENANCE_BANNER', 'Prominent Maintenance Banner'),
+        ('ALL_PAGES', 'All Customer Pages'),
+    ]
+
+    title = models.CharField(max_length=200)
+    content = models.TextField()
+    icon = models.CharField(max_length=40, blank=True, default='')
+    image = models.ImageField(upload_to='announcements/', null=True, blank=True)
+    announcement_type = models.CharField(max_length=24, choices=TYPE_CHOICES, default='GENERAL')
+    display_location = models.CharField(max_length=32, choices=LOCATION_CHOICES, default='TOP_BAR')
+    is_active = models.BooleanField(default=True, db_index=True)
+    start_at = models.DateTimeField(null=True, blank=True)
+    end_at = models.DateTimeField(null=True, blank=True)
+    scheduled_window_text = models.CharField(
+        max_length=200,
+        blank=True,
+        default='',
+        help_text="Optional human-readable maintenance/schedule date & time text."
+    )
+    priority = models.IntegerField(default=0, help_text="Higher numbers display first.")
+    link_url = models.CharField(max_length=500, blank=True, default='')
+    link_text = models.CharField(max_length=80, blank=True, default='')
+    is_dismissible = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'site_announcements'
+        ordering = ['-priority', '-updated_at', '-id']
+        indexes = [
+            models.Index(fields=['is_active', 'display_location', '-priority'], name='ann_active_loc_idx'),
+        ]
+
+    def __str__(self):
+        return f"[{self.announcement_type}] {self.title}"
+
+
+class PromotionalBanner(models.Model):
+    """
+    Dynamic offer panels & promotional ribbons with optional real-timestamp countdown timer.
+    """
+    LOCATION_CHOICES = [
+        ('TOP_BAR', 'Top Announcement Bar'),
+        ('HOME_BANNER', 'Homepage Promotional Banner'),
+        ('PRODUCT_RIBBON', 'Product Page Promotional Ribbon'),
+        ('COLLECTION_BANNER', 'Collection Page Promotional Banner'),
+    ]
+    STYLE_CHOICES = [
+        ('PRIMARY', 'Terracotta (Brand Primary)'),
+        ('CRIMSON', 'Heritage Crimson'),
+        ('GOLD', 'Atelier Gold'),
+        ('CHARCOAL', 'Warm Charcoal'),
+    ]
+
+    title = models.CharField(max_length=150, blank=True, default='')
+    promo_text = models.CharField(max_length=300)
+    link_url = models.CharField(max_length=500, blank=True, default='')
+    link_text = models.CharField(max_length=80, blank=True, default='')
+    display_location = models.CharField(max_length=32, choices=LOCATION_CHOICES, default='TOP_BAR')
+    bg_style = models.CharField(max_length=20, choices=STYLE_CHOICES, default='PRIMARY')
+    is_active = models.BooleanField(default=True, db_index=True)
+    priority = models.IntegerField(default=0, help_text="Higher numbers display first.")
+    start_at = models.DateTimeField(null=True, blank=True)
+    end_at = models.DateTimeField(null=True, blank=True)
+    timer_enabled = models.BooleanField(default=False)
+    expires_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Authoritative expiration timestamp for the countdown timer."
+    )
+    hide_when_expired = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'site_promotional_banners'
+        ordering = ['-priority', '-updated_at', '-id']
+        indexes = [
+            models.Index(fields=['is_active', 'display_location', '-priority'], name='promo_active_loc_idx'),
+        ]
+
+    def __str__(self):
+        return f"[{self.display_location}] {self.promo_text[:60]}"

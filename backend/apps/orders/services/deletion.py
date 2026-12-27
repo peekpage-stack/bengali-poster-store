@@ -90,32 +90,10 @@ def serialize_pending_deletion(order, now=None):
 
 def finalize_expired_order_deletions(now=None):
     """
-    Atomically finalize any scheduled order deletions whose 15-minute
-    cancellation window has elapsed.
+    Deletion timers have been replaced by the centralized Recycle Bin.
+    This helper is kept as a safe no-op so no timer-based deletion runs.
     """
-    now = now or timezone.now()
-    with transaction.atomic():
-        expired_orders = list(
-            Order.objects.select_for_update().filter(
-                is_deleted=False,
-                deletion_scheduled_for__isnull=False,
-                deletion_scheduled_for__lte=now,
-            )
-        )
-        for order in expired_orders:
-            order.is_deleted = True
-            order.deleted_at = order.deletion_scheduled_for or now
-            order.save(update_fields=['is_deleted', 'deleted_at', 'updated_at'])
-            _log_order_deletion_event(
-                'ORDER_DELETION_FINALIZED',
-                order,
-                extra={
-                    'deletion_requested_by': order.deletion_requested_by,
-                    'deletion_scheduled_for': order.deletion_scheduled_for.isoformat()
-                    if order.deletion_scheduled_for else None,
-                },
-            )
-        return len(expired_orders)
+    return 0
 
 
 @transaction.atomic

@@ -1624,7 +1624,7 @@ export default function BackupRecoveryManager() {
       {deleteTarget && (
         <DeleteConfirmationModal
           title="Confirm Deletion"
-          message={`Are you sure you want to delete this log (${deleteTarget.backup_id})? You will have 30 seconds to undo this operation after confirmation. Actual backup files, Restic snapshots, and local/USB copies will not be deleted.`}
+          message={`Are you sure you want to delete this log (${deleteTarget.backup_id})? Actual backup files, Restic snapshots, and local/USB copies will not be deleted.`}
           cancelText="Cancel"
           confirmText="Yes, Delete"
           loading={busyAction === 'delete'}

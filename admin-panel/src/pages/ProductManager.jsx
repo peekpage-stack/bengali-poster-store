@@ -193,7 +193,7 @@ export default function ProductManager() {
       action,
       title: action === 'archive' ? 'Confirm Deletion' : `${label} ${selectedCount} Product${selectedCount === 1 ? '' : 's'}`,
       message: action === 'archive'
-        ? `Are you sure you want to delete/archive ${selectedCount} selected product${selectedCount === 1 ? '' : 's'}? Historical order items will remain safe, and you will have 30 seconds to undo this operation after confirmation.`
+        ? `Are you sure you want to delete/archive ${selectedCount} selected product${selectedCount === 1 ? '' : 's'}? Historical order items will remain safe, and they will be moved to the Recycle Bin where you can restore them anytime.`
         : `Apply "${label}" to ${selectedCount} selected product${selectedCount === 1 ? '' : 's'}? Existing images, prices, and stock levels will not be altered.`,
       confirmText: action === 'archive' ? 'Yes, Delete' : label,
       variant: action === 'archive' ? 'danger' : 'primary',
@@ -1165,7 +1165,7 @@ export default function ProductManager() {
         <DeleteConfirmationModal
           title="Confirm Deletion"
           itemLabel={deleteTarget.title}
-          message={`Are you sure you want to delete "${deleteTarget.title}"? Historical order items will remain safe. You will have 30 seconds to undo this operation after confirmation.`}
+          message={`Are you sure you want to delete "${deleteTarget.title}"? Historical order items will remain safe. It will be moved to the Recycle Bin where you can restore it anytime.`}
           confirmText="Yes, Delete"
           cancelText="Cancel"
           loading={actionLoadingId === deleteTarget.id}

@@ -81,8 +81,8 @@ class PublicPosterListView(generics.ListAPIView):
     def get_queryset(self):
         queryset = (
             Poster.objects.filter(is_active=True, is_archived=False)
-            .select_related('category_fk')
-            .prefetch_related('collection_items', 'size_pricings__tiers', 'categories')
+            .select_related('category_fk', 'pricing_profile')
+            .prefetch_related('collection_items', 'size_pricings__tiers', 'categories', 'materials', 'custom_pricing_options')
         )
 
         ids_param = self.request.query_params.get('ids', '').strip()
@@ -179,8 +179,8 @@ class PublicPosterDetailView(generics.RetrieveAPIView):
     serializer_class = PosterSerializer
     queryset = (
         Poster.objects.filter(is_active=True, is_archived=False)
-        .select_related('category_fk')
-        .prefetch_related('collection_items', 'size_pricings__tiers', 'categories')
+        .select_related('category_fk', 'pricing_profile')
+        .prefetch_related('collection_items', 'size_pricings__tiers', 'categories', 'materials', 'custom_pricing_options')
     )
     throttle_classes = [TokenBucketThrottle]
     token_bucket_scope = 'product_detail'
@@ -328,8 +328,8 @@ class AdminPosterListCreateView(generics.ListCreateAPIView):
 
     def get_queryset(self):
         qs = (
-            Poster.objects.select_related('category_fk')
-            .prefetch_related('collection_items', 'size_pricings__tiers', 'categories')
+            Poster.objects.select_related('category_fk', 'pricing_profile')
+            .prefetch_related('collection_items', 'size_pricings__tiers', 'categories', 'materials', 'custom_pricing_options')
             .order_by('-created_at')
         )
 
@@ -369,7 +369,7 @@ class AdminPosterListCreateView(generics.ListCreateAPIView):
                 Q(tags__icontains=search)
             ).distinct()
 
-        for flag in ('featured', 'new_arrival', 'best_seller'):
+        for flag in ('featured', 'new_arrival', 'best_seller', 'trending', 'limited_edition', 'on_sale'):
             val = self.request.query_params.get(flag, '').strip().lower()
             if val == 'true':
                 qs = qs.filter(**{f'is_{flag}': True})
@@ -413,8 +413,8 @@ class AdminPosterDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     def get_queryset(self):
         return (
-            Poster.objects.select_related('category_fk')
-            .prefetch_related('collection_items', 'size_pricings__tiers', 'categories')
+            Poster.objects.select_related('category_fk', 'pricing_profile')
+            .prefetch_related('collection_items', 'size_pricings__tiers', 'categories', 'materials', 'custom_pricing_options')
         )
 
     def perform_update(self, serializer):
@@ -439,53 +439,48 @@ class AdminPosterDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     @transaction.atomic
     def destroy(self, request, *args, **kwargs):
-        """Archive (soft-delete) the product with a 30-second server-authoritative undo."""
+        """Archive (soft-delete) the product and move it to the centralized Recycle Bin."""
+        from apps.recycle_bin.services import record_recycle_entry
+
         instance = self.get_object()
-        from apps.undo.models import UNDO_WINDOW_SECONDS, UndoAction
         if instance.is_archived:
             return Response(
-                {'error': 'This product is already archived/deleted.'},
+                {'error': 'This product is already in the Recycle Bin.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
         was_active = instance.is_active
-        was_archived = instance.is_archived
-        undo_action_id = str(uuid.uuid4())
-        msg = f'Product "{instance.title}" deleted successfully.'
-        UndoAction.objects.create(
-            action_id=undo_action_id,
-            action_type='PRODUCT_DELETE',
-            admin_username=request.admin_user['username'],
-            admin_id=str(request.admin_user.get('_id', '')),
-            affected_record_id=str(instance.id),
-            affected_record_type='Poster',
-            description=msg,
-            previous_state={
-                'title': instance.title,
-                'is_active': was_active,
-                'is_archived': was_archived,
-            },
-            restoration_data={'expected_is_active': False, 'expected_is_archived': True},
-            expiry_at=timezone.now() + timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
-        )
-
-        # Soft-delete (archive) so order items, images, and 30s undo remain intact.
+        admin_username = request.admin_user['username']
         instance.is_archived = True
         instance.is_active = False
         instance.save(update_fields=['is_archived', 'is_active', 'updated_at'])
 
-        _write_audit(request.admin_user['username'], 'PRODUCT_DELETED', {
+        entry = record_recycle_entry(
+            item_type='PRODUCT',
+            original_id=instance.id,
+            item_name=instance.title,
+            original_section='Products',
+            deleted_by=admin_username,
+            metadata={
+                'title': instance.title,
+                'category': instance.category or '',
+                'price': str(instance.base_price),
+                'was_active': was_active,
+            },
+        )
+
+        msg = f'Product "{instance.title}" moved to the Recycle Bin.'
+        _write_audit(admin_username, 'PRODUCT_MOVED_TO_RECYCLE_BIN', {
             'poster_id': instance.id,
             'poster_title': instance.title,
             'record_type': 'Poster',
             'record_id': str(instance.id),
-            'status': 'pending_undo',
         })
 
         return Response({
             'detail': msg,
             'message': msg,
-            'undo': {'action_id': undo_action_id, 'expires_in_seconds': UNDO_WINDOW_SECONDS},
+            'recycle_bin_entry_id': entry.id,
         }, status=status.HTTP_200_OK)
 
 
@@ -992,18 +987,33 @@ class AdminPosterBulkActionView(APIView):
                     elif action == 'archive':
                         if poster.is_archived:
                             failed_count += 1
-                            results.append({'id': pid, 'label': label, 'status': 'failed', 'message': 'Product is already archived.'})
+                            results.append({'id': pid, 'label': label, 'status': 'failed', 'message': 'Product is already in the Recycle Bin.'})
                             continue
+                        from apps.recycle_bin.services import record_recycle_entry
+                        was_active = poster.is_active
                         bulk_archived_snapshots.append({
                             'id': poster.id,
-                            'is_active': poster.is_active,
+                            'is_active': was_active,
                             'is_archived': poster.is_archived,
                         })
                         poster.is_archived = True
                         poster.is_active = False
                         poster.save(update_fields=['is_archived', 'is_active', 'updated_at'])
+                        record_recycle_entry(
+                            item_type='PRODUCT',
+                            original_id=poster.id,
+                            item_name=label,
+                            original_section='Products',
+                            deleted_by=request.admin_user['username'],
+                            metadata={
+                                'title': poster.title,
+                                'category': poster.category or '',
+                                'price': str(poster.base_price),
+                                'was_active': was_active,
+                            },
+                        )
                         succeeded_count += 1
-                        results.append({'id': pid, 'label': label, 'status': 'success', 'message': 'Archived (30s undo available).'})
+                        results.append({'id': pid, 'label': label, 'status': 'success', 'message': 'Moved to Recycle Bin.'})
 
                     elif action in {'change_category', 'assign_category', 'replace_category'}:
                         if poster.is_archived:
@@ -1090,26 +1100,7 @@ class AdminPosterBulkActionView(APIView):
             'results': results,
         }
         if action == 'archive' and bulk_archived_snapshots:
-            from apps.undo.models import UNDO_WINDOW_SECONDS, UndoAction
-            bulk_undo_id = str(uuid.uuid4())
-            bulk_msg = f'{len(bulk_archived_snapshots)} product(s) deleted/archived successfully.'
-            UndoAction.objects.create(
-                action_id=bulk_undo_id,
-                action_type='BULK_PRODUCT_ARCHIVE',
-                admin_username=request.admin_user['username'],
-                admin_id=str(request.admin_user.get('_id', '')),
-                affected_record_id=','.join(str(x['id']) for x in bulk_archived_snapshots)[:100],
-                affected_record_type='PosterBulk',
-                description=bulk_msg,
-                previous_state={'items': bulk_archived_snapshots},
-                restoration_data={'count': len(bulk_archived_snapshots)},
-                expiry_at=timezone.now() + timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
-            )
-            response_body['message'] = bulk_msg
-            response_body['undo'] = {
-                'action_id': bulk_undo_id,
-                'expires_in_seconds': UNDO_WINDOW_SECONDS,
-            }
+            response_body['message'] = f'{len(bulk_archived_snapshots)} product(s) moved to the Recycle Bin.'
 
         return Response(response_body, status=status.HTTP_200_OK)
 
@@ -1233,23 +1224,18 @@ class CategoryDetailView(generics.RetrieveUpdateDestroyAPIView):
             pass
 
     def perform_destroy(self, instance):
-        from apps.undo.models import UndoAction
+        from apps.recycle_bin.services import record_recycle_entry
         from apps.admin_auth.mongo import get_admin_logs_collection
         from django.utils import timezone
 
-        self.undo_action_id = str(uuid.uuid4())
         poster_ids = list(instance.posters.values_list('id', flat=True))
-        m2m_poster_ids = list(instance.posters.values_list('id', flat=True))
-        from apps.undo.models import UNDO_WINDOW_SECONDS
-        UndoAction.objects.create(
-            action_id=self.undo_action_id,
-            action_type='CATEGORY_DELETE',
-            admin_username=self.request.admin_user['username'],
-            admin_id=str(self.request.admin_user.get('_id', '')),
-            affected_record_id=str(instance.id),
-            affected_record_type='Category',
-            description=f'Category "{instance.name_en}" deleted successfully.',
-            previous_state={
+        entry = record_recycle_entry(
+            item_type='CATEGORY',
+            original_id=instance.id,
+            item_name=instance.name_en,
+            original_section='Categories',
+            deleted_by=self.request.admin_user['username'],
+            metadata={
                 'name_en': instance.name_en,
                 'name_bn': instance.name_bn,
                 'slug': instance.slug,
@@ -1258,15 +1244,14 @@ class CategoryDetailView(generics.RetrieveUpdateDestroyAPIView):
                 'is_active': instance.is_active,
                 'thumbnail': instance.thumbnail.name if instance.thumbnail else None,
                 'poster_ids': poster_ids,
-                'm2m_poster_ids': m2m_poster_ids,
+                'm2m_poster_ids': poster_ids,
             },
-            restoration_data={'is_active': instance.is_active},
-            expiry_at=timezone.now() + timezone.timedelta(seconds=UNDO_WINDOW_SECONDS),
         )
+        self.recycle_bin_entry_id = entry.id
         try:
             get_admin_logs_collection().insert_one({
                 'admin': self.request.admin_user['username'],
-                'action': 'CATEGORY_DELETED',
+                'action': 'CATEGORY_MOVED_TO_RECYCLE_BIN',
                 'category_id': instance.id,
                 'category_name': instance.name_en,
                 'timestamp': timezone.now(),
@@ -1338,8 +1323,7 @@ class CategoryDetailView(generics.RetrieveUpdateDestroyAPIView):
             'message': detail,
             'affected_products': affected_count,
             'reassigned_to': target_cat.name_en if target_cat else None,
-            'undo_action_id': self.undo_action_id,
-            'expires_in_seconds': 30,
+            'recycle_bin_entry_id': getattr(self, 'recycle_bin_entry_id', None),
         }, status=status.HTTP_200_OK)
 
 
@@ -1427,21 +1411,18 @@ class CollectionDetailView(generics.RetrieveUpdateDestroyAPIView):
             pass
 
     def perform_destroy(self, instance):
-        from apps.undo.models import UndoAction
+        from apps.recycle_bin.services import record_recycle_entry
         from apps.admin_auth.mongo import get_admin_logs_collection
         from django.utils import timezone
 
-        self.undo_action_id = str(uuid.uuid4())
         items = list(instance.items.values('poster_id', 'display_order'))
-        UndoAction.objects.create(
-            action_id=self.undo_action_id,
-            action_type='COLLECTION_DELETE',
-            admin_username=self.request.admin_user['username'],
-            admin_id=str(self.request.admin_user.get('_id', '')),
-            affected_record_id=str(instance.id),
-            affected_record_type='Collection',
-            description=f'Collection "{instance.name_en}" deleted successfully.',
-            previous_state={
+        entry = record_recycle_entry(
+            item_type='COLLECTION',
+            original_id=instance.id,
+            item_name=instance.name_en,
+            original_section='Collections',
+            deleted_by=self.request.admin_user['username'],
+            metadata={
                 'name_en': instance.name_en,
                 'name_bn': instance.name_bn,
                 'slug': instance.slug,
@@ -1449,17 +1430,25 @@ class CollectionDetailView(generics.RetrieveUpdateDestroyAPIView):
                 'rule_value': instance.rule_value,
                 'display_order': instance.display_order,
                 'is_active': instance.is_active,
+                'is_featured': instance.is_featured,
+                'show_on_home': instance.show_on_home,
+                'is_bundle': instance.is_bundle,
+                'bundle_price': str(instance.bundle_price) if instance.bundle_price is not None else None,
+                'bundle_size_prices': instance.bundle_size_prices or {},
+                'allow_framed': instance.allow_framed,
+                'allow_unframed': instance.allow_unframed,
                 'description': instance.description,
+                'bundle_description': instance.bundle_description,
+                'bundle_material_ids': list(instance.bundle_materials.values_list('id', flat=True)),
                 'product_ids': [item['poster_id'] for item in items],
                 'items': items,
             },
-            restoration_data={'is_active': instance.is_active},
-            expiry_at=timezone.now() + timezone.timedelta(seconds=30),
         )
+        self.recycle_bin_entry_id = entry.id
         try:
             get_admin_logs_collection().insert_one({
                 'admin': self.request.admin_user['username'],
-                'action': 'COLLECTION_DELETED',
+                'action': 'COLLECTION_MOVED_TO_RECYCLE_BIN',
                 'collection_id': instance.id,
                 'collection_name': instance.name_en,
                 'timestamp': timezone.now(),
@@ -1471,11 +1460,11 @@ class CollectionDetailView(generics.RetrieveUpdateDestroyAPIView):
     @transaction.atomic
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
+        name = instance.name_en
         self.perform_destroy(instance)
         return Response({
-            'message': f'Collection "{instance.name_en}" deleted.',
-            'undo_action_id': self.undo_action_id,
-            'expires_in_seconds': 30,
+            'message': f'Collection "{name}" moved to the Recycle Bin.',
+            'recycle_bin_entry_id': getattr(self, 'recycle_bin_entry_id', None),
         }, status=status.HTTP_200_OK)
 
 
@@ -1508,13 +1497,13 @@ class CollectionSyncRuleView(APIView):
             if not matched_posters:
                 matched_posters = list(base_qs.order_by('-created_at')[:15])
         elif rule_type == 'TRENDING':
-            matched_posters = list(base_qs.filter(Q(is_featured=True) | Q(tags__icontains='trending')).order_by('-created_at')[:50])
+            matched_posters = list(base_qs.filter(Q(is_trending=True) | Q(is_featured=True) | Q(tags__icontains='trending')).order_by('-created_at')[:50])
             if not matched_posters:
                 matched_posters = list(base_qs.filter(is_featured=True)[:15])
         elif rule_type == 'FESTIVAL_SPECIAL':
             matched_posters = list(base_qs.filter(tags__icontains='festival').order_by('-created_at')[:50])
         elif rule_type == 'LIMITED_EDITION':
-            matched_posters = list(base_qs.filter(tags__icontains='limited').order_by('-created_at')[:50])
+            matched_posters = list(base_qs.filter(Q(is_limited_edition=True) | Q(tags__icontains='limited')).order_by('-created_at')[:50])
         elif rule_type == 'TAG_MATCH' and rule_val:
             matched_posters = list(base_qs.filter(tags__icontains=rule_val).order_by('-created_at')[:50])
         else:

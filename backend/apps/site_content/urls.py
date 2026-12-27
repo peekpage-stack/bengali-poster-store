@@ -13,6 +13,8 @@ from .public_views import (
     PublicSettingsView,
     PublicSocialMediaLinksView,
     PublicContactFormView,
+    PublicAnnouncementsView,
+    PublicPromotionalBannersView,
 )
 
 # Admin API endpoints
@@ -23,6 +25,8 @@ urlpatterns = [
     # Public content endpoints
     path('', PublicSiteContentView.as_view(), name='public_site_content'),
     path('settings/', PublicSettingsView.as_view(), name='public_settings'),
+    path('announcements/', PublicAnnouncementsView.as_view(), name='public_announcements'),
+    path('promotional-banners/', PublicPromotionalBannersView.as_view(), name='public_promotional_banners'),
     path('social-links/', PublicSocialMediaLinksView.as_view(), name='public_social_links'),
     path('contact/', PublicContactFormView.as_view(), name='public_contact_form'),
     path('<str:key>/', PublicSiteContentDetailView.as_view(), name='public_site_content_detail'),

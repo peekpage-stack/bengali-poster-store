@@ -48,22 +48,7 @@ api.interceptors.request.use(async (config) => {
 });
 
 api.interceptors.response.use(
-  (response) => {
-    const data = response.data;
-    const actionId = data?.undo?.action_id
-      || data?.undo_action_id
-      || data?.undo?.id;
-    if (actionId) {
-      window.dispatchEvent(new CustomEvent('admin:undo-created', {
-        detail: {
-          actionId,
-          message: data.message || data.detail || 'Action completed.',
-          expiresInSeconds: data.undo?.expires_in_seconds || data.expires_in_seconds || 30,
-        },
-      }));
-    }
-    return response;
-  },
+  (response) => response,
   (error) => {
     const requestUrl = error.config?.url || '';
     const status = error.response?.status;

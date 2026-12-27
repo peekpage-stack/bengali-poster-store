@@ -23,7 +23,17 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 
-from .models import Order, OrderItem, OrderStatusHistory, OrderTermsAcceptance, get_current_terms_policy_snapshot
+from .models import (
+    EXACT_PURCHASE_CONSENT_TEXT,
+    Order,
+    OrderItem,
+    OrderStatusHistory,
+    OrderTermsAcceptance,
+    OrderShippingAddressSnapshot,
+    get_current_terms_policy_snapshot,
+)
+from apps.accounts.models import CustomerAddress, MAX_SAVED_ADDRESSES_PER_CUSTOMER
+from apps.accounts.address_views import find_matching_address
 from apps.inventory.models import StockMovement
 from .serializers import (
     AdminOrderDeliveryUpdateSerializer,
@@ -177,22 +187,76 @@ class CustomerOrderCreateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # Resolve shipping address from saved_address_id (owner-scoped) or submitted fields
+        source_address_id = None
+        addr_full_name = data['full_name']
+        addr_phone = data['phone']
+        addr_alt_phone = data.get('alternate_phone', '')
+        addr_house_flat = data.get('house_flat', '')
+        addr_street_area = data['address']
+        addr_landmark = data.get('landmark', '')
+        addr_city = data['city']
+        addr_district = data.get('district', '')
+        addr_state = data.get('state', '')
+        addr_pincode = data['pincode']
+        addr_country = data.get('country', 'India') or 'India'
+        addr_type = data.get('address_type', '')
+
+        if data.get('saved_address_id'):
+            saved_addr = CustomerAddress.objects.filter(
+                pk=data['saved_address_id'],
+                user=request.user,
+            ).first()
+            if not saved_addr:
+                return Response(
+                    {'error': 'Selected saved address was not found.', 'code': 'address_not_found'},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            source_address_id = saved_addr.id
+            addr_full_name = saved_addr.full_name
+            addr_phone = saved_addr.phone
+            addr_alt_phone = saved_addr.alternate_phone
+            addr_house_flat = saved_addr.house_flat
+            addr_street_area = saved_addr.street_area
+            addr_landmark = saved_addr.landmark
+            addr_city = saved_addr.city
+            addr_district = saved_addr.district
+            addr_state = saved_addr.state
+            addr_pincode = saved_addr.pincode
+            addr_country = saved_addr.country or 'India'
+            addr_type = saved_addr.address_type
+
+        formatted_parts = [addr_house_flat, addr_street_area]
+        if addr_landmark:
+            formatted_parts.append(f'Near {addr_landmark}')
+        if addr_district and addr_district.lower() != addr_city.lower():
+            formatted_parts.append(addr_district)
+        if addr_state:
+            formatted_parts.append(addr_state)
+        formatted_addr_str = ', '.join(p.strip() for p in formatted_parts if p and p.strip()) or addr_street_area
+
         fingerprint_data = {
             'submitted_payload': request.data,
-            'full_name': data['full_name'],
-            'phone': data['phone'],
-            'address': data['address'],
-            'city': data['city'],
-            'pincode': data['pincode'],
+            'full_name': addr_full_name,
+            'phone': addr_phone,
+            'address': formatted_addr_str,
+            'city': addr_city,
+            'pincode': addr_pincode,
             'coupon_code': data['coupon_code'].strip().upper(),
             'expected_total': f"{data['expected_total']:.2f}",
             'terms_accepted': True,
             'items': [
                 {
-                    'poster_id': item['poster_id'],
+                    'poster_id': item.get('poster_id'),
+                    'bundle_collection_id': item.get('bundle_collection_id'),
+                    'is_bundle': bool(item.get('is_bundle', False)),
                     'size': item['size'],
+                    'is_framed': bool(item.get('is_framed', False)),
                     'frame_type': item['frame_type'],
                     'mat_type': item['mat_type'],
+                    'custom_option_id': item.get('custom_option_id'),
+                    'collection_id': item.get('collection_id'),
+                    'collection_option_name': item.get('collection_option_name', ''),
                     'quantity': item['quantity'],
                 }
                 for item in data['items']
@@ -229,10 +293,22 @@ class CustomerOrderCreateView(APIView):
 
         try:
             with transaction.atomic():
-                poster_ids = sorted({item['poster_id'] for item in data['items']})
+                from apps.products.models import Collection as BundleCollection
+                poster_ids_set = {int(item['poster_id']) for item in data['items'] if item.get('poster_id')}
+                bundle_col_ids = {
+                    int(item.get('bundle_collection_id') or item.get('collection_id'))
+                    for item in data['items']
+                    if item.get('bundle_collection_id') or (item.get('is_bundle') and item.get('collection_id'))
+                }
+                if bundle_col_ids:
+                    for col in BundleCollection.objects.filter(pk__in=bundle_col_ids).prefetch_related('items'):
+                        for ci in col.items.all():
+                            poster_ids_set.add(ci.poster_id)
+                poster_ids = sorted(poster_ids_set)
                 locked_posters = list(
-                    Poster.objects.select_for_update()
-                    .prefetch_related('size_pricings__tiers')
+                    Poster.objects.select_for_update(of=('self',))
+                    .select_related('pricing_profile')
+                    .prefetch_related('size_pricings__tiers', 'materials', 'custom_pricing_options')
                     .filter(pk__in=poster_ids)
                     .order_by('pk')
                 )
@@ -260,11 +336,19 @@ class CustomerOrderCreateView(APIView):
 
                 order = Order.objects.create(
                     user=request.user,
-                    full_name=data['full_name'],
-                    phone=data['phone'],
-                    address=data['address'],
-                    city=data['city'],
-                    pincode=data['pincode'],
+                    full_name=addr_full_name,
+                    phone=addr_phone,
+                    alternate_phone=addr_alt_phone,
+                    house_flat=addr_house_flat,
+                    address=formatted_addr_str,
+                    landmark=addr_landmark,
+                    city=addr_city,
+                    district=addr_district,
+                    state=addr_state,
+                    pincode=addr_pincode,
+                    country=addr_country,
+                    address_type=addr_type,
+                    source_address_id=source_address_id,
                     total_amount=quote['total_amount'],
                     shipping_charge=quote['shipping_charge'],
                     discount_amount=quote['discount'],
@@ -274,6 +358,56 @@ class CustomerOrderCreateView(APIView):
                     status='PENDING',
                     inventory_deducted=True,
                 )
+
+                # Store independent immutable shipping address snapshot (never a live FK)
+                OrderShippingAddressSnapshot.objects.create(
+                    order=order,
+                    source_address_id=source_address_id,
+                    full_name=addr_full_name,
+                    phone=addr_phone,
+                    alternate_phone=addr_alt_phone,
+                    house_flat=addr_house_flat,
+                    street_area=addr_street_area,
+                    landmark=addr_landmark,
+                    city=addr_city,
+                    district=addr_district,
+                    state=addr_state,
+                    pincode=addr_pincode,
+                    country=addr_country,
+                    address_type=addr_type,
+                    formatted_address=formatted_addr_str,
+                )
+
+                # Optionally save a NEW address to customer address book (never duplicates, max 3 enforced)
+                if data.get('save_address') and not source_address_id:
+                    candidate = {
+                        'full_name': addr_full_name,
+                        'phone': addr_phone,
+                        'house_flat': addr_house_flat,
+                        'street_area': addr_street_area,
+                        'city': addr_city,
+                        'state': addr_state,
+                        'pincode': addr_pincode,
+                    }
+                    if not find_matching_address(request.user, candidate):
+                        addr_count = CustomerAddress.objects.filter(user=request.user).count()
+                        if addr_count < MAX_SAVED_ADDRESSES_PER_CUSTOMER:
+                            CustomerAddress.objects.create(
+                                user=request.user,
+                                full_name=addr_full_name,
+                                phone=addr_phone,
+                                alternate_phone=addr_alt_phone,
+                                house_flat=addr_house_flat,
+                                street_area=addr_street_area,
+                                landmark=addr_landmark,
+                                city=addr_city,
+                                district=addr_district,
+                                state=addr_state or addr_city,
+                                pincode=addr_pincode,
+                                country=addr_country,
+                                address_type=addr_type or 'HOME',
+                                is_default=(addr_count == 0),
+                            )
 
                 if quote.get('coupon_obj'):
                     try:
@@ -296,13 +430,15 @@ class CustomerOrderCreateView(APIView):
                     changed_by=str(request.user.pk),
                 )
 
-                # Store immutable, versioned Terms & Conditions acceptance record
-                # using strictly server-generated timestamp & policy revision snapshot.
+                # Store immutable, versioned Terms & Conditions + Purchase Consent record
+                # using strictly server-generated timestamp, exact wording snapshot & policy revision.
                 policy_snapshot = get_current_terms_policy_snapshot()
                 OrderTermsAcceptance.objects.create(
                     order=order,
                     customer=request.user,
                     accepted=True,
+                    purchase_consent_accepted=True,
+                    consent_text=EXACT_PURCHASE_CONSENT_TEXT,
                     policy_version=policy_snapshot['policy_version'],
                     policy_effective_date=policy_snapshot['policy_effective_date'],
                     policy_revision_hash=policy_snapshot['policy_revision_hash'],
@@ -314,9 +450,25 @@ class CustomerOrderCreateView(APIView):
                     OrderItem.objects.create(
                         order=order,
                         poster=poster,
-                        poster_title=poster.title,
+                        poster_title=item.get('poster_title') or poster.title,
                         size=item['size'],
+                        dimensions=item.get('dimensions', ''),
+                        is_framed=bool(item.get('is_framed', False)),
                         frame_type=item['frame_type'],
+                        frame_price=item.get('frame_price', 0),
+                        custom_option_name=item.get('custom_option_name', ''),
+                        pricing_source=item.get('pricing_source', ''),
+                        pricing_profile_id=item.get('pricing_profile_id'),
+                        pricing_profile_name=item.get('pricing_profile_name', ''),
+                        collection_id=item.get('collection_id'),
+                        collection_name=item.get('collection_name', ''),
+                        materials_snapshot=item.get('materials_snapshot', ''),
+                        selected_image_url=item.get('selected_image_url', ''),
+                        collection_description_snapshot=item.get('collection_description_snapshot', ''),
+                        is_bundle=bool(item.get('is_bundle', False)),
+                        bundle_collection_id=item.get('bundle_collection_id'),
+                        bundle_item_count=int(item.get('bundle_item_count', 0) or 0),
+                        bundle_products_snapshot=item.get('bundle_products_snapshot') or [],
                         pricing_mode=item.get('pricing_mode', 'STANDARD'),
                         regular_unit_price=item.get('regular_unit_price', item['unit_price']),
                         price=item['unit_price'],
@@ -352,7 +504,7 @@ class CustomerOrderCreateView(APIView):
                     from apps.notifications.services import create_admin_notification
                     create_admin_notification(
                         NotificationType.NEW_ORDER,
-                        f"New Order #{order.pk} placed",
+                        f"New Order {order.order_number or f'#{order.pk}'} placed",
                         f"{order.full_name} placed an order for ₹{order.total_amount} ({len(quote['items'])} line items).",
                         actor=str(request.user.pk),
                         related_order=order,
@@ -426,9 +578,9 @@ class CustomerOrderListView(generics.ListAPIView):
 @method_decorator(never_cache, name='dispatch')
 class CustomerOrderDetailView(generics.RetrieveAPIView):
     """
-    GET /api/orders/my-orders/<pk>/
+    GET /api/orders/my-orders/<pk_or_order_number>/
     Returns detailed order information strictly scoped to the requesting authenticated customer.
-    If another customer's pk is accessed, returns 404 (IDOR prevention).
+    If another customer's order is accessed, returns 404 (IDOR prevention).
     """
     permission_classes = [IsAuthenticated]
     serializer_class = CustomerOrderSerializer
@@ -442,30 +594,74 @@ class CustomerOrderDetailView(generics.RetrieveAPIView):
             .prefetch_related('items__poster', 'status_history')
         )
 
+    def get_object(self):
+        from django.http import Http404
+        raw = str(self.kwargs.get('pk') or '').strip()
+        qs = self.get_queryset()
+        obj = qs.filter(pk=int(raw)).first() if raw.isdigit() else qs.filter(order_number__iexact=raw).first()
+        if not obj:
+            raise Http404('Order not found.')
+        return obj
+
+    def patch(self, request, *args, **kwargs):
+        return Response(
+            {
+                'error': 'Customers cannot modify the delivery address or details of a placed order.',
+                'code': 'order_immutable_for_customer',
+            },
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    def put(self, request, *args, **kwargs):
+        return self.patch(request, *args, **kwargs)
+
 
 @method_decorator(never_cache, name='dispatch')
 class CustomerOrderInvoiceView(APIView):
     """
-    GET /api/orders/my-orders/<pk>/invoice/
+    GET /api/orders/my-orders/<pk_or_order_number>/invoice/?format=pdf|html|json
     Allows customer to download/view their own order invoice.
     Strictly verifies ownership: returns 404 if the order does not belong to request.user.
     """
     permission_classes = [IsAuthenticated]
 
+    def perform_content_negotiation(self, request, force=False):
+        fmt = request.query_params.get('format', '').strip().lower()
+        if fmt in ('pdf', 'html'):
+            from rest_framework.renderers import BaseRenderer
+            class PassthroughRenderer(BaseRenderer):
+                media_type = 'application/pdf' if fmt == 'pdf' else 'text/html'
+                format = fmt
+                def render(self, data, accepted_media_type=None, renderer_context=None):
+                    return data
+            return PassthroughRenderer(), fmt
+        return super().perform_content_negotiation(request, force=force)
+
     def get(self, request, pk):
         from .services.documents import get_invoice_data, render_invoice_html
+        from .services.pdf_invoice import generate_invoice_pdf_bytes
         from django.http import HttpResponse
 
-        order = Order.objects.filter(pk=pk, user=request.user, is_deleted=False).first()
+        raw = str(pk or '').strip()
+        qs = Order.objects.filter(user=request.user, is_deleted=False)
+        order = qs.filter(pk=int(raw)).first() if raw.isdigit() else qs.filter(order_number__iexact=raw).first()
         if not order:
             return Response({'error': 'Order not found.'}, status=status.HTTP_404_NOT_FOUND)
 
         invoice_data = get_invoice_data(order)
         format_param = request.query_params.get('format', 'json').strip().lower()
 
+        if format_param == 'pdf':
+            pdf_bytes = generate_invoice_pdf_bytes(invoice_data)
+            safe_ref = (order.order_number or f'ORDER-{order.pk}').replace('/', '-').replace(' ', '_')
+            resp = HttpResponse(pdf_bytes, content_type='application/pdf')
+            resp['Content-Disposition'] = f'attachment; filename="PeekPage_Invoice_{safe_ref}.pdf"'
+            resp['X-Content-Type-Options'] = 'nosniff'
+            return resp
+
         if format_param == 'html':
             html_content = render_invoice_html(invoice_data)
-            return HttpResponse(html_content, content_type='text/html')
+            return HttpResponse(html_content, content_type='text/html; charset=utf-8')
 
         return Response(invoice_data, status=status.HTTP_200_OK)
 
@@ -473,7 +669,7 @@ class CustomerOrderInvoiceView(APIView):
 @method_decorator(never_cache, name='dispatch')
 class CustomerOrderCancelView(APIView):
     """
-    POST /api/orders/my-orders/<pk>/cancel/
+    POST /api/orders/my-orders/<pk_or_order_number>/cancel/
     Allows customer to cancel their own order within permitted states (PENDING/PROCESSING).
     Strictly verifies ownership: returns 404 if the order does not belong to request.user.
     """
@@ -490,11 +686,13 @@ class CustomerOrderCancelView(APIView):
             return Response({'reason': ['Cancellation reason must be text.']}, status=status.HTTP_400_BAD_REQUEST)
         reason = sanitize_text(raw_reason, max_length=1000) or 'Cancelled by customer'
 
+        raw = str(pk or '').strip()
         with transaction.atomic():
+            base_qs = Order.objects.select_for_update().filter(user=request.user, is_deleted=False)
             order = (
-                Order.objects.select_for_update()
-                .filter(pk=pk, user=request.user, is_deleted=False)
-                .first()
+                base_qs.filter(pk=int(raw)).first()
+                if raw.isdigit()
+                else base_qs.filter(order_number__iexact=raw).first()
             )
             if not order:
                 return Response({'error': 'Order not found.'}, status=status.HTTP_404_NOT_FOUND)
@@ -512,21 +710,30 @@ class CustomerOrderCancelView(APIView):
 
             if order.inventory_deducted and not order.inventory_restored:
                 items = list(order.items.select_related('poster').order_by('poster_id'))
-                poster_ids = sorted({item.poster_id for item in items if item.poster_id})
+                restore_qty_map = {}
+                for item in items:
+                    if item.is_bundle and isinstance(item.bundle_products_snapshot, list) and item.bundle_products_snapshot:
+                        for entry in item.bundle_products_snapshot:
+                            bp_id = entry.get('poster_id')
+                            if bp_id:
+                                restore_qty_map[int(bp_id)] = restore_qty_map.get(int(bp_id), 0) + item.quantity
+                    elif item.poster_id:
+                        restore_qty_map[item.poster_id] = restore_qty_map.get(item.poster_id, 0) + item.quantity
+                poster_ids = sorted(restore_qty_map.keys())
                 posters_by_id = {
                     p.pk: p
                     for p in Poster.objects.select_for_update().filter(pk__in=poster_ids).order_by('pk')
                 }
-                for item in items:
-                    poster = posters_by_id.get(item.poster_id)
+                for pid, qty_to_restore in restore_qty_map.items():
+                    poster = posters_by_id.get(pid)
                     if not poster:
                         continue
-                    poster.stock += item.quantity
+                    poster.stock += qty_to_restore
                     poster.save(update_fields=['stock', 'updated_at'])
                     StockMovement.objects.create(
                         poster=poster,
                         movement_type='RETURN',
-                        quantity_change=item.quantity,
+                        quantity_change=qty_to_restore,
                         running_balance=poster.stock,
                         reason=f'Customer cancelled order #{order.pk}',
                         admin='CUSTOMER',

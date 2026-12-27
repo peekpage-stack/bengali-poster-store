@@ -499,9 +499,9 @@ def validate_size_pricings_payload(
             raise PricingValidationError(f'Pricing entry #{idx + 1} must be an object.')
 
         raw_size = str(entry.get('size', '')).strip().upper()
-        if raw_size not in SUPPORTED_POSTER_SIZE_SET:
+        if not raw_size or len(raw_size) > 20:
             raise PricingValidationError(
-                f"Invalid poster size '{raw_size or '(blank)'}'. Allowed sizes: A5, A4, A3."
+                f"Invalid poster size '{raw_size or '(blank)'}'. Must be 1–20 characters."
             )
         if raw_size in seen_sizes:
             raise PricingValidationError(f"Duplicate pricing configuration for size '{raw_size}'.")
@@ -512,6 +512,30 @@ def validate_size_pricings_payload(
             bulk_enabled = _parse_strict_bool(entry.get('bulk_discount_enabled', True), default=True)
         except ValueError as exc:
             raise PricingValidationError(f'{raw_size}: {exc}')
+
+        # Optional per-size frame price & framed/unframed override fields
+        frame_price_val = None
+        if entry.get('frame_price') not in (None, ''):
+            try:
+                frame_price_val = money(entry.get('frame_price'))
+            except (InvalidOperation, ValueError, TypeError):
+                raise PricingValidationError(f'{raw_size}: Enter a valid frame price.')
+            if frame_price_val < Decimal('0.00'):
+                raise PricingValidationError(f'{raw_size}: Frame price cannot be negative.')
+
+        size_allow_framed = None
+        if entry.get('allow_framed') not in (None, ''):
+            try:
+                size_allow_framed = _parse_strict_bool(entry.get('allow_framed'), default=True)
+            except ValueError as exc:
+                raise PricingValidationError(f'{raw_size}: allow_framed {exc}')
+
+        size_allow_unframed = None
+        if entry.get('allow_unframed') not in (None, ''):
+            try:
+                size_allow_unframed = _parse_strict_bool(entry.get('allow_unframed'), default=True)
+            except ValueError as exc:
+                raise PricingValidationError(f'{raw_size}: allow_unframed {exc}')
 
         try:
             base_price = money(entry.get('base_price'))
@@ -533,7 +557,12 @@ def validate_size_pricings_payload(
 
         normalized.append({
             'size': raw_size,
+            'name': str(entry.get('name') or '').strip()[:60],
+            'dimensions': str(entry.get('dimensions') or '').strip()[:100],
             'base_price': base_price,
+            'frame_price': frame_price_val,
+            'allow_framed': size_allow_framed,
+            'allow_unframed': size_allow_unframed,
             'is_enabled': is_enabled,
             'bulk_discount_enabled': bulk_enabled,
             'tiers': parsed_tiers,
@@ -644,7 +673,12 @@ def sync_poster_pricing(
             poster=poster,
             size=entry['size'],
             defaults={
+                'name': entry.get('name', ''),
+                'dimensions': entry.get('dimensions', ''),
                 'base_price': entry['base_price'],
+                'frame_price': entry.get('frame_price'),
+                'allow_framed': entry.get('allow_framed'),
+                'allow_unframed': entry.get('allow_unframed'),
                 'is_enabled': entry['is_enabled'],
                 'bulk_discount_enabled': entry['bulk_discount_enabled'],
             },
@@ -758,12 +792,15 @@ def serialize_size_pricings(
             result.append({
                 'id': sp.id,
                 'size': sp.size,
-                'name': meta['name'],
-                'dimensions': meta['dimensions'],
+                'name': sp.name or meta['name'],
+                'dimensions': sp.dimensions or meta['dimensions'],
                 'is_popular': meta['is_popular'],
                 'pricing_mode': PRICING_MODE_STANDARD,
                 'base_price': f'{effective_base:.2f}',
                 'stored_base_price': f'{money(sp.base_price):.2f}',
+                'frame_price': f'{money(sp.frame_price):.2f}' if sp.frame_price is not None else None,
+                'allow_framed': sp.allow_framed,
+                'allow_unframed': sp.allow_unframed,
                 'is_enabled': sp.is_enabled,
                 'bulk_discount_enabled': sp.bulk_discount_enabled,
                 'effective_bulk_discount': effective_bulk,
@@ -776,11 +813,14 @@ def serialize_size_pricings(
             result.append({
                 'id': sp.id,
                 'size': sp.size,
-                'name': meta['name'],
-                'dimensions': meta['dimensions'],
+                'name': sp.name or meta['name'],
+                'dimensions': sp.dimensions or meta['dimensions'],
                 'is_popular': meta['is_popular'],
                 'pricing_mode': PRICING_MODE_SPECIAL,
                 'base_price': f'{money(sp.base_price):.2f}',
+                'frame_price': f'{money(sp.frame_price):.2f}' if sp.frame_price is not None else None,
+                'allow_framed': sp.allow_framed,
+                'allow_unframed': sp.allow_unframed,
                 'is_enabled': sp.is_enabled,
                 'bulk_discount_enabled': False,
                 'effective_bulk_discount': False,

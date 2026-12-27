@@ -70,4 +70,40 @@ export const contentApi = {
     const response = await api.patch(`/admin-portal/site-content/inquiries/${id}/`, { status });
     return response.data;
   },
+
+  // Structured Announcements & Maintenance Notices
+  async getAnnouncements() {
+    const response = await api.get('/admin-portal/site-content/announcements/');
+    return unwrapList(response.data);
+  },
+  async createAnnouncement(payload) {
+    const response = await api.post('/admin-portal/site-content/announcements/', payload);
+    return response.data;
+  },
+  async updateAnnouncement(id, payload) {
+    const response = await api.patch(`/admin-portal/site-content/announcements/${id}/`, payload);
+    return response.data;
+  },
+  async deleteAnnouncement(id) {
+    const response = await api.delete(`/admin-portal/site-content/announcements/${id}/`);
+    return response.data;
+  },
+
+  // Promotional Banners & Offer Ribbons
+  async getPromoBanners() {
+    const response = await api.get('/admin-portal/site-content/promotional-banners/');
+    return unwrapList(response.data);
+  },
+  async createPromoBanner(payload) {
+    const response = await api.post('/admin-portal/site-content/promotional-banners/', payload);
+    return response.data;
+  },
+  async updatePromoBanner(id, payload) {
+    const response = await api.patch(`/admin-portal/site-content/promotional-banners/${id}/`, payload);
+    return response.data;
+  },
+  async deletePromoBanner(id) {
+    const response = await api.delete(`/admin-portal/site-content/promotional-banners/${id}/`);
+    return response.data;
+  },
 };

@@ -41,6 +41,8 @@ from .admin_views import (
     AdminPortalOrderCancelDeletionView,
     AdminPortalOrderPendingDeletionsView,
     AdminPortalOrderBulkStatusView,
+    AdminPortalOrderShippingAddressView,
+    AdminPortalOrderAddressHistoryView,
 )
 
 urlpatterns = [
@@ -60,6 +62,8 @@ urlpatterns = [
     path('<int:pk>/update/', AdminPortalOrderUpdateView.as_view(), name='admin_portal_order_update'),
     path('<int:pk>/status/', AdminPortalOrderStatusView.as_view(), name='admin_portal_order_status'),
     path('<int:pk>/courier/', AdminPortalOrderCourierView.as_view(), name='admin_portal_order_courier'),
+    path('<int:pk>/shipping-address/', AdminPortalOrderShippingAddressView.as_view(), name='admin_portal_order_shipping_address'),
+    path('<int:pk>/address-history/', AdminPortalOrderAddressHistoryView.as_view(), name='admin_portal_order_address_history'),
     path('<int:pk>/notify-customer/', AdminPortalOrderNotifyCustomerView.as_view(), name='admin_portal_order_notify_customer'),
     path('<int:pk>/cancel/', AdminPortalOrderCancelView.as_view(), name='admin_portal_order_cancel'),
     path('<int:pk>/delete/', AdminPortalOrderDeleteView.as_view(), name='admin_portal_order_delete'),

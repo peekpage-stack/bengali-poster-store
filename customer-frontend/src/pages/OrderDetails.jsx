@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { AlertCircle, ArrowLeft, RefreshCw, ShoppingBag } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Download, RefreshCw, ShoppingBag } from 'lucide-react';
 import CustomerRoute from '../components/CustomerRoute';
 import OrderStatusTimeline from '../components/OrderStatusTimeline';
 import DeliveryBoyAnimation from '../components/DeliveryBoyAnimation';
 import CourierTrackingCard from '../components/CourierTrackingCard';
+import OrderIdCopy from '../components/OrderIdCopy';
 import { useAuth } from '../context/AuthContext';
 import { ordersApi } from '../services/api';
 import { formatOrderAmount, formatOrderDate, getOrderStatusInfo } from '../utils/orderStatus';
@@ -22,8 +23,9 @@ function OrderDetailsContent() {
   const { user } = useAuth();
   const customerId = String(user?.id ?? '');
   const orderId = String(id ?? '');
-  const validOrderId = /^[1-9]\d*$/.test(orderId);
+  const validOrderId = /^(?:[1-9]\d*|PP-\d{4}-\d+)$/i.test(orderId);
   const [reloadVersion, setReloadVersion] = useState(0);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [request, setRequest] = useState({
     customerId: '',
     orderId: '',
@@ -147,13 +149,31 @@ function OrderDetailsContent() {
           <div className="mt-6 flex flex-col gap-4 border-b border-surface-container pb-6 sm:flex-row sm:items-end sm:justify-between">
             <div className="min-w-0">
               <p className="font-label text-xs font-bold uppercase tracking-widest text-primary">Order details</p>
-              <h1 className="mt-1 break-words font-headline text-3xl text-on-surface sm:text-4xl">Order #{order.id}</h1>
+              <div className="mt-1">
+                <OrderIdCopy orderId={order.order_number || `PP-${order.id}`} label="Order ID" size="lg" />
+              </div>
               <p className="mt-2 text-sm text-on-surface-variant">Placed {formatOrderDate(order.created_at)}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <span className={`rounded-full px-3 py-1.5 text-xs font-semibold ${status.className}`}>
                 {status.label}
               </span>
+              <button
+                type="button"
+                disabled={downloadingPdf}
+                onClick={async () => {
+                  setDownloadingPdf(true);
+                  try {
+                    await ordersApi.downloadInvoicePdf(order.order_number || order.id, order.order_number || `ORDER-${order.id}`);
+                  } finally {
+                    setDownloadingPdf(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/8 px-3 py-2 text-xs font-semibold text-primary hover:bg-primary/15 disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {downloadingPdf ? 'Preparing PDF…' : 'Download Invoice PDF'}
+              </button>
               <button
                 type="button"
                 onClick={refresh}
@@ -211,9 +231,24 @@ function OrderDetailsContent() {
                             </p>
                           )}
                           <p className="mt-2 text-xs text-on-surface-variant">
-                            {item.size} · {item.frame_type} · Quantity {item.quantity}
+                            {item.size}{item.dimensions ? ` (${item.dimensions})` : ''} · {item.is_framed ? `With Frame (${item.frame_type})` : 'Without Frame'} · Quantity {item.quantity}
                           </p>
                           <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            {item.collection_name && (
+                              <span className="rounded bg-purple-100 text-purple-900 px-1.5 py-0.2 text-[10px] font-semibold">
+                                Collection: {item.collection_name}
+                              </span>
+                            )}
+                            {item.custom_option_name && (
+                              <span className="rounded bg-blue-100 text-blue-900 px-1.5 py-0.2 text-[10px] font-semibold">
+                                Option: {item.custom_option_name}
+                              </span>
+                            )}
+                            {item.is_framed && Number(item.frame_price) > 0 && (
+                              <span className="rounded bg-surface-container text-on-surface px-1.5 py-0.2 text-[10px] font-semibold">
+                                Frame ₹{item.frame_price}
+                              </span>
+                            )}
                             {item.pricing_mode === 'SPECIAL' ? (
                               <span className="rounded bg-amber-100 text-amber-900 px-1.5 py-0.2 text-[10px] font-semibold">
                                 Special Price
@@ -229,6 +264,25 @@ function OrderDetailsContent() {
                               </span>
                             )}
                           </div>
+                          {item.materials_snapshot && (
+                            <p className="mt-1 text-[11px] text-on-surface-variant">
+                              Materials: {item.materials_snapshot}
+                            </p>
+                          )}
+                          {item.is_bundle && Array.isArray(item.bundle_products_snapshot) && item.bundle_products_snapshot.length > 0 && (
+                            <div className="mt-1.5 rounded-lg border border-emerald-200 bg-emerald-50/60 px-2.5 py-1.5 text-[11px]">
+                              <p className="font-semibold text-emerald-900">
+                                Collection Bundle Includes ({item.bundle_products_snapshot.length} posters):
+                              </p>
+                              <ul className="mt-0.5 list-disc list-inside text-on-surface-variant">
+                                {item.bundle_products_snapshot.map((bp, bi) => (
+                                  <li key={`${bp.poster_id || bi}`}>
+                                    {bp.title}{bp.bengali_title ? ` (${bp.bengali_title})` : ''}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
                           <div className="mt-2 flex flex-wrap justify-between gap-2 text-xs">
                             <span className="text-on-surface-variant">
                               {item.regular_unit_price && Number(item.regular_unit_price) > Number(item.price) && (
@@ -256,10 +310,13 @@ function OrderDetailsContent() {
                 <h2 className="font-headline text-xl text-on-surface">Shipping information</h2>
                 <div className="mt-3 space-y-1 break-words text-sm text-on-surface-variant">
                   <p className="font-semibold text-on-surface">{order.full_name}</p>
-                  <p>{order.phone}</p>
+                  <p>{order.phone}{order.alternate_phone ? ` / ${order.alternate_phone}` : ''}</p>
                   <p>{order.address}</p>
-                  <p>{order.city} · {order.pincode}</p>
+                  <p>{order.city}{order.state ? `, ${order.state}` : ''} · {order.pincode}{order.country ? ` · ${order.country}` : ''}</p>
                 </div>
+                <p className="mt-2 text-[11px] text-on-surface-variant italic">
+                  This delivery address is locked for this order. Contact support if you need help updating it before dispatch.
+                </p>
               </section>
             </div>
 

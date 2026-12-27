@@ -8,9 +8,59 @@ and individual line items linked to the poster catalog[cite: 1].
 from decimal import Decimal
 import hashlib
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import IntegrityError, models, transaction
 from django.conf import settings
+from django.utils import timezone
 from apps.products.models import Poster
+
+EXACT_PURCHASE_CONSENT_TEXT = (
+    "I have reviewed the current server-calculated prices, discount and shipping charge.\n"
+    "Please review our Terms & Conditions before confirming your purchase."
+)
+
+
+class OrderSequence(models.Model):
+    """
+    Concurrency-safe yearly sequence table for public Order IDs (e.g. PP-2026-000001).
+    Uses row-level locking (select_for_update) inside checkout transactions.
+    """
+    year = models.PositiveIntegerField(primary_key=True)
+    last_value = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        db_table = 'orders_ordersequence'
+        verbose_name = 'Order Sequence'
+        verbose_name_plural = 'Order Sequences'
+
+    def __str__(self):
+        return f"PP-{self.year}-{self.last_value:06d}"
+
+
+def allocate_next_order_number(year=None):
+    """Allocates a strictly unique, human-readable Order ID safely under concurrency."""
+    target_year = int(year or timezone.now().year)
+    with transaction.atomic():
+        seq, created = OrderSequence.objects.select_for_update().get_or_create(
+            year=target_year,
+            defaults={'last_value': 0},
+        )
+        if created:
+            # Ensure sequence starts above any pre-existing orders for this year
+            prefix = f"PP-{target_year}-"
+            existing = (
+                Order.objects.filter(order_number__startswith=prefix)
+                .values_list('order_number', flat=True)
+            )
+            max_existing = 0
+            for code in existing:
+                tail = str(code)[len(prefix):]
+                if tail.isdigit():
+                    max_existing = max(max_existing, int(tail))
+            if max_existing > seq.last_value:
+                seq.last_value = max_existing
+        seq.last_value += 1
+        seq.save(update_fields=['last_value'])
+        return f"PP-{target_year}-{seq.last_value:06d}"
 
 
 class Order(models.Model):
@@ -50,6 +100,29 @@ class Order(models.Model):
         help_text="Customer account associated with this purchase[cite: 1]."
     )
 
+    # Public human-readable Order ID (immutable once assigned, e.g. PP-2026-000001)
+    order_number = models.CharField(
+        max_length=32,
+        unique=True,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="Unique human-readable public order identifier (e.g. PP-2026-000001)."
+    )
+    invoice_number = models.CharField(
+        max_length=40,
+        unique=True,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="Immutable invoice number allocated on first generation."
+    )
+    invoice_generated_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Timestamp when the invoice number was first generated."
+    )
+
     # Shipping and delivery contact information[cite: 1]
     full_name = models.CharField(
         max_length=200,
@@ -69,6 +142,18 @@ class Order(models.Model):
     pincode = models.CharField(
         max_length=10,
         help_text="Postal PIN code[cite: 1]."
+    )
+    alternate_phone = models.CharField(max_length=20, blank=True, default='')
+    house_flat = models.CharField(max_length=200, blank=True, default='')
+    landmark = models.CharField(max_length=200, blank=True, default='')
+    district = models.CharField(max_length=100, blank=True, default='')
+    state = models.CharField(max_length=100, blank=True, default='')
+    country = models.CharField(max_length=60, default='India')
+    address_type = models.CharField(max_length=20, blank=True, default='')
+    source_address_id = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Informational ID of saved address selected at checkout (not a live FK)."
     )
 
     # Financial and lifecycle status tracking[cite: 1]
@@ -201,8 +286,43 @@ class Order(models.Model):
             models.Index(fields=['is_deleted', 'deletion_scheduled_for'], name='order_del_sched_idx'),
         ]
 
+    def save(self, *args, **kwargs):
+        if not self._state.adding and self.pk:
+            # Keep order_number and invoice_number strictly immutable once set
+            prev = (
+                Order.objects.filter(pk=self.pk)
+                .values('order_number', 'invoice_number')
+                .first()
+            )
+            if prev:
+                if prev['order_number'] and self.order_number != prev['order_number']:
+                    self.order_number = prev['order_number']
+                if prev['invoice_number'] and self.invoice_number != prev['invoice_number']:
+                    self.invoice_number = prev['invoice_number']
+        if not self.order_number:
+            self.order_number = allocate_next_order_number()
+        super().save(*args, **kwargs)
+
+    def ensure_invoice_metadata(self):
+        """Allocates and persists an immutable invoice_number & timestamp once."""
+        if self.invoice_number and self.invoice_generated_at:
+            return self.invoice_number, self.invoice_generated_at
+        with transaction.atomic():
+            locked = Order.objects.select_for_update().get(pk=self.pk)
+            if not locked.invoice_number:
+                ref = locked.order_number or allocate_next_order_number()
+                candidate = f"INV-{ref}"
+                if Order.objects.filter(invoice_number=candidate).exclude(pk=locked.pk).exists():
+                    candidate = f"INV-{ref}-{locked.pk}"
+                locked.invoice_number = candidate
+                locked.invoice_generated_at = timezone.now()
+                locked.save(update_fields=['invoice_number', 'invoice_generated_at', 'updated_at'])
+            self.invoice_number = locked.invoice_number
+            self.invoice_generated_at = locked.invoice_generated_at
+            return self.invoice_number, self.invoice_generated_at
+
     def __str__(self):
-        return f"Order #{self.id} - {self.full_name} ({self.status})"
+        return f"Order {self.order_number or f'#{self.id}'} - {self.full_name} ({self.status})"
 
 
 class OrderStatusHistory(models.Model):
@@ -261,14 +381,82 @@ class OrderItem(models.Model):
 
     # Customization choices[cite: 1]
     size = models.CharField(
-        max_length=10,
+        max_length=20,
         default='A4',
-        help_text="Print size (e.g., A4, A3, A2)[cite: 1]."
+        help_text="Print size (e.g., A5, A4, A3)."
+    )
+    dimensions = models.CharField(
+        max_length=100,
+        blank=True,
+        default='',
+        help_text="Poster dimensions snapshot at checkout."
+    )
+    is_framed = models.BooleanField(
+        default=False,
+        help_text="True if purchased with a frame."
     )
     frame_type = models.CharField(
-        max_length=50,
+        max_length=60,
         default='None',
-        help_text="Framing selection (e.g., None, Black Wood, Teak, Acrylic Glass)[cite: 1]."
+        help_text="Framing selection (e.g., None, Standard Frame)."
+    )
+    frame_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        help_text="Frame price component snapshot at checkout."
+    )
+    custom_option_name = models.CharField(
+        max_length=100,
+        blank=True,
+        default='',
+        help_text="Custom pricing option name snapshot if selected."
+    )
+    pricing_source = models.CharField(
+        max_length=64,
+        blank=True,
+        default='',
+        help_text="Resolved pricing source (COLLECTION, CUSTOM_OPTION, PRODUCT_OVERRIDE, GLOBAL_PROFILE)."
+    )
+    pricing_profile_id = models.PositiveIntegerField(null=True, blank=True)
+    pricing_profile_name = models.CharField(max_length=120, blank=True, default='')
+    collection_id = models.PositiveIntegerField(null=True, blank=True)
+    collection_name = models.CharField(max_length=120, blank=True, default='')
+    materials_snapshot = models.CharField(
+        max_length=500,
+        blank=True,
+        default='',
+        help_text="Comma-separated material names snapshot at checkout."
+    )
+    selected_image_url = models.CharField(
+        max_length=500,
+        blank=True,
+        default='',
+        help_text="Snapshot URL of the image corresponding to the customer's framed/unframed selection."
+    )
+    collection_description_snapshot = models.TextField(
+        blank=True,
+        default='',
+        help_text="Snapshot of collection-specific product description if purchased within a collection."
+    )
+    # Independent collection bundle snapshot (single logical cart/order item)
+    is_bundle = models.BooleanField(
+        default=False,
+        help_text="True when this line item represents an independent purchasable collection bundle."
+    )
+    bundle_collection_id = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Collection ID when purchased as an independent bundle."
+    )
+    bundle_item_count = models.PositiveIntegerField(
+        default=0,
+        help_text="Count of included posters inside this bundle snapshot."
+    )
+    bundle_products_snapshot = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Immutable snapshot of posters included in this bundle [{poster_id, title, bengali_title, image_url}]."
     )
 
     # Unit price captured at the moment of checkout[cite: 1]
@@ -453,6 +641,15 @@ class OrderTermsAcceptance(models.Model):
         help_text="Authenticated customer who accepted the Terms & Conditions.",
     )
     accepted = models.BooleanField(default=True)
+    purchase_consent_accepted = models.BooleanField(
+        default=True,
+        help_text="Explicit purchase confirmation checkbox accepted at checkout.",
+    )
+    consent_text = models.TextField(
+        blank=True,
+        default='',
+        help_text="Immutable exact snapshot of the purchase consent wording accepted by the customer.",
+    )
     policy_version = models.CharField(
         max_length=64,
         help_text="Server-generated identifier for the Terms & Conditions revision accepted.",
@@ -487,3 +684,91 @@ class OrderTermsAcceptance(models.Model):
 
     def __str__(self):
         return f"Order #{self.order_id} Terms Accepted ({self.policy_version})"
+
+
+class OrderShippingAddressSnapshot(models.Model):
+    """
+    Independent shipping address snapshot captured when an order is placed.
+    Never linked via FK to CustomerAddress so editing or deleting saved addresses
+    never alters historical orders. Only authorized admins can update via audit-logged endpoint.
+    """
+    order = models.OneToOneField(
+        Order,
+        on_delete=models.CASCADE,
+        related_name='shipping_snapshot',
+    )
+    source_address_id = models.PositiveIntegerField(null=True, blank=True)
+    full_name = models.CharField(max_length=200)
+    phone = models.CharField(max_length=20)
+    alternate_phone = models.CharField(max_length=20, blank=True, default='')
+    house_flat = models.CharField(max_length=200, blank=True, default='')
+    street_area = models.TextField()
+    landmark = models.CharField(max_length=200, blank=True, default='')
+    city = models.CharField(max_length=100)
+    district = models.CharField(max_length=100, blank=True, default='')
+    state = models.CharField(max_length=100, blank=True, default='')
+    pincode = models.CharField(max_length=10)
+    country = models.CharField(max_length=60, default='India')
+    address_type = models.CharField(max_length=20, blank=True, default='')
+    formatted_address = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'orders_ordershippingaddresssnapshot'
+        verbose_name = 'Order Shipping Address Snapshot'
+        verbose_name_plural = 'Order Shipping Address Snapshots'
+
+    def to_dict(self):
+        return {
+            'full_name': self.full_name,
+            'phone': self.phone,
+            'alternate_phone': self.alternate_phone,
+            'house_flat': self.house_flat,
+            'street_area': self.street_area,
+            'landmark': self.landmark,
+            'city': self.city,
+            'district': self.district,
+            'state': self.state,
+            'pincode': self.pincode,
+            'country': self.country,
+            'address_type': self.address_type,
+            'formatted_address': self.formatted_address,
+        }
+
+    def save(self, *args, **kwargs):
+        allow_admin_update = kwargs.pop('allow_admin_update', False)
+        if not self._state.adding and not allow_admin_update:
+            raise ValidationError(
+                'Order shipping address snapshots are immutable for customers and may only be updated by authorized administrators.'
+            )
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"Order #{self.order_id} Shipping Snapshot ({self.city} {self.pincode})"
+
+
+class OrderAddressChangeHistory(models.Model):
+    """
+    Immutable audit trail recording every admin modification to an order's shipping address.
+    """
+    order = models.ForeignKey(
+        Order,
+        on_delete=models.CASCADE,
+        related_name='address_change_history',
+    )
+    changed_by = models.CharField(max_length=255)
+    reason = models.CharField(max_length=500, blank=True, default='')
+    previous_address = models.JSONField(default=dict)
+    new_address = models.JSONField(default=dict)
+    changed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'orders_orderaddresschangehistory'
+        ordering = ['-changed_at', '-id']
+        indexes = [
+            models.Index(fields=['order', 'changed_at'], name='order_addr_hist_idx'),
+        ]
+
+    def __str__(self):
+        return f"Order #{self.order_id} address changed by {self.changed_by} at {self.changed_at}"

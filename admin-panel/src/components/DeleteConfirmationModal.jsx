@@ -4,13 +4,8 @@ import { AlertTriangle, Trash2, X } from 'lucide-react';
  * Reusable Delete Confirmation Modal for PeekPage Admin Panel.
  * Preserves the existing paper/ink/terracotta theme.
  *
- * Standard reversible deletions show:
- *   Title: "Confirm Deletion"
- *   Message: "Are you sure you want to delete this item? You will have 30 seconds to undo this operation after confirmation."
- *   Buttons: "Cancel" | "Yes, Delete"
- *
- * For irreversible operations (e.g. completed refunds, permanent artifact cleanup),
- * pass `reversible={false}` and a clear warning message.
+ * Standard deletions move items into the centralized Recycle Bin where
+ * administrators can restore or permanently delete them anytime.
  */
 export default function DeleteConfirmationModal({
   isOpen = true,
@@ -19,7 +14,6 @@ export default function DeleteConfirmationModal({
   message = '',
   bulkCount = 0,
   reversible = true,
-  graceLabel = '30 seconds',
   confirmText = 'Yes, Delete',
   cancelText = 'Cancel',
   loading = false,
@@ -32,18 +26,18 @@ export default function DeleteConfirmationModal({
   const defaultMessage = bulkCount > 1
     ? `Are you sure you want to delete ${bulkCount} selected items? ${
       reversible
-        ? `You will have ${graceLabel} to undo this operation after confirmation.`
-        : 'This action cannot be undone.'
+        ? 'They will be moved to the Recycle Bin where you can restore them anytime.'
+        : 'This action is permanent and cannot be undone.'
     }`
     : itemLabel
       ? `Are you sure you want to delete "${itemLabel}"? ${
         reversible
-          ? `You will have ${graceLabel} to undo this operation after confirmation.`
-          : 'This action cannot be undone.'
+          ? 'It will be moved to the Recycle Bin where you can restore it anytime.'
+          : 'This action is permanent and cannot be undone.'
       }`
       : reversible
-        ? `Are you sure you want to delete this item? You will have ${graceLabel} to undo this operation after confirmation.`
-        : 'Are you sure you want to proceed? This action cannot be undone.';
+        ? 'Are you sure you want to delete this item? It will be moved to the Recycle Bin where you can restore it anytime.'
+        : 'Are you sure you want to proceed? This action is permanent and cannot be undone.';
 
   return (
     <div
@@ -81,7 +75,7 @@ export default function DeleteConfirmationModal({
 
         {!reversible && (
           <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-medium text-danger">
-            Warning: This operation cannot be automatically undone once confirmed.
+            Warning: This action is permanent and cannot be undone.
           </div>
         )}
 

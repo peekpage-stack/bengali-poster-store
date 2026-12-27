@@ -16,8 +16,9 @@ import {
   Check,
   LayoutGrid,
 } from 'lucide-react';
-import { productsApi } from '../services/api';
+import { productsApi, siteContentApi } from '../services/api';
 import { formatINRPrice } from '../utils/posterPricing';
+import { CountdownClock } from './DynamicPromotionsAndNotices';
 
 export default function Navbar() {
   const location = useLocation();
@@ -34,6 +35,13 @@ export default function Navbar() {
   const [catMenuOpen, setCatMenuOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [topAnnouncements, setTopAnnouncements] = useState([]);
+  const [topSnippets, setTopSnippets] = useState([]);
+  const [topPromoBanners, setTopPromoBanners] = useState([]);
+  const [promoServerTime, setPromoServerTime] = useState(null);
+  const [expiredPromoIds, setExpiredPromoIds] = useState(() => new Set());
+  const [dismissedAnnIds, setDismissedAnnIds] = useState(() => new Set());
+  const [tickerIdx, setTickerIdx] = useState(0);
 
   const loadNavCategories = () => {
     productsApi.getCategories()
@@ -47,7 +55,41 @@ export default function Navbar() {
       .then((data) => setCatalogItems(data.results || []))
       .catch(() => setCatalogItems([]));
     loadNavCategories();
+    siteContentApi.getAnnouncements()
+      .then((res) => {
+        setTopAnnouncements(Array.isArray(res?.announcements) ? res.announcements : []);
+        setTopSnippets(Array.isArray(res?.snippets) ? res.snippets : []);
+      })
+      .catch(() => {});
+    siteContentApi.getPromotionalBanners('TOP_BAR')
+      .then((res) => {
+        setTopPromoBanners(Array.isArray(res?.banners) ? res.banners : []);
+        setPromoServerTime(res?.server_time || null);
+      })
+      .catch(() => {});
   }, [priceRevision]);
+
+  const activeTopPromos = topPromoBanners.filter((b) => !(b.hide_when_expired && expiredPromoIds.has(b.id)));
+  const activeTopBarAnnouncements = topAnnouncements.filter(
+    (a) => (a.display_location === 'TOP_BAR' || a.display_location === 'ALL_PAGES') && !dismissedAnnIds.has(a.id)
+  );
+  const activeMaintenance = topAnnouncements.filter(
+    (a) => a.announcement_type === 'MAINTENANCE'
+      && (a.display_location === 'MAINTENANCE_BANNER' || a.display_location === 'ALL_PAGES')
+      && !dismissedAnnIds.has(a.id)
+  );
+  const combinedTicker = [
+    ...activeTopPromos.map((b) => ({ kind: 'promo', id: `p-${b.id}`, raw: b })),
+    ...activeTopBarAnnouncements.filter((a) => a.announcement_type !== 'MAINTENANCE').map((a) => ({ kind: 'ann', id: `a-${a.id}`, raw: a })),
+    ...topSnippets.filter((s) => s.announcement_type !== 'MAINTENANCE' && !dismissedAnnIds.has(s.id)).map((s) => ({ kind: 'snip', id: s.id, raw: s })),
+  ];
+  const currentTicker = combinedTicker.length > 0 ? combinedTicker[tickerIdx % combinedTicker.length] : null;
+
+  useEffect(() => {
+    if (combinedTicker.length <= 1) return undefined;
+    const timer = setInterval(() => setTickerIdx((i) => i + 1), 6000);
+    return () => clearInterval(timer);
+  }, [combinedTicker.length]);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 18);
@@ -130,28 +172,93 @@ export default function Navbar() {
           scrolled ? 'shadow-nav-scrolled' : 'shadow-nav'
         }`}
       >
-        {/* Top Announcement Bar */}
-        <div className="bg-primary px-3 py-1.5 text-center font-label text-[10px] font-medium uppercase tracking-wider text-on-primary sm:px-4 sm:py-2 sm:text-[11px] sm:tracking-widest overflow-hidden">
+        {/* Top Dynamic Announcement / Promotional Ribbon Bar */}
+        <div
+          className={`px-3 py-1.5 text-center font-label text-[10px] font-medium uppercase tracking-wider sm:px-4 sm:py-2 sm:text-[11px] sm:tracking-widest overflow-hidden ${
+            currentTicker?.kind === 'promo' && currentTicker.raw.bg_style === 'CRIMSON'
+              ? 'bg-[#8c3c3c] text-white'
+              : currentTicker?.kind === 'promo' && currentTicker.raw.bg_style === 'GOLD'
+                ? 'bg-[#c8a75d] text-[#2a221d]'
+                : currentTicker?.kind === 'promo' && currentTicker.raw.bg_style === 'CHARCOAL'
+                  ? 'bg-[#3a302a] text-[#faf5ee]'
+                  : 'bg-primary text-on-primary'
+          }`}
+        >
           <div className="mx-auto flex max-w-7xl items-center justify-center gap-2 sm:gap-3 truncate">
-            <span className="hidden md:inline">Flat ₹69 Shipping Across India</span>
-            <span className="hidden md:inline opacity-60">•</span>
-            <span>Curated Bengali Posters</span>
-            <span className="opacity-60">•</span>
-            <button
-              type="button"
-              onClick={handleCopyPromo}
-              aria-label="Copy promo code BENGAL10"
-              className="inline-flex items-center gap-1 rounded font-bold underline tracking-wider transition-opacity hover:opacity-85 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
-            >
-              {copiedCode ? (
+            {currentTicker ? (
+              currentTicker.kind === 'promo' ? (
                 <>
-                  <Check className="h-3 w-3" />
-                  <span>COPIED BENGAL10</span>
+                  <span className="truncate font-semibold">{currentTicker.raw.promo_text}</span>
+                  {currentTicker.raw.timer_enabled && currentTicker.raw.expires_at && (
+                    <CountdownClock
+                      expiresAt={currentTicker.raw.expires_at}
+                      serverTime={promoServerTime}
+                      onExpire={() => setExpiredPromoIds((prev) => new Set(prev).add(currentTicker.raw.id))}
+                    />
+                  )}
+                  {currentTicker.raw.link_url && (
+                    currentTicker.raw.link_url.startsWith('http') ? (
+                      <a href={currentTicker.raw.link_url} target="_blank" rel="noopener noreferrer" className="underline font-bold">
+                        {currentTicker.raw.link_text || 'Shop Now'}
+                      </a>
+                    ) : (
+                      <Link to={currentTicker.raw.link_url} className="underline font-bold">
+                        {currentTicker.raw.link_text || 'Shop Now'}
+                      </Link>
+                    )
+                  )}
                 </>
               ) : (
-                <span>USE CODE: BENGAL10</span>
-              )}
-            </button>
+                <>
+                  <span className="truncate font-semibold">
+                    {currentTicker.raw.title ? `${currentTicker.raw.title}: ` : ''}{currentTicker.raw.content}
+                  </span>
+                  {currentTicker.raw.link_url && (
+                    currentTicker.raw.link_url.startsWith('http') ? (
+                      <a href={currentTicker.raw.link_url} target="_blank" rel="noopener noreferrer" className="underline font-bold">
+                        {currentTicker.raw.link_text || 'Learn More'}
+                      </a>
+                    ) : (
+                      <Link to={currentTicker.raw.link_url} className="underline font-bold">
+                        {currentTicker.raw.link_text || 'Learn More'}
+                      </Link>
+                    )
+                  )}
+                  {currentTicker.raw.is_dismissible && (
+                    <button
+                      type="button"
+                      onClick={() => setDismissedAnnIds((prev) => new Set(prev).add(currentTicker.raw.id))}
+                      aria-label="Dismiss announcement"
+                      className="rounded p-0.5 hover:bg-black/15"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </>
+              )
+            ) : (
+              <>
+                <span className="hidden md:inline">Flat ₹69 Shipping Across India</span>
+                <span className="hidden md:inline opacity-60">•</span>
+                <span>Curated Bengali Posters</span>
+                <span className="opacity-60">•</span>
+                <button
+                  type="button"
+                  onClick={handleCopyPromo}
+                  aria-label="Copy promo code BENGAL10"
+                  className="inline-flex items-center gap-1 rounded font-bold underline tracking-wider transition-opacity hover:opacity-85 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+                >
+                  {copiedCode ? (
+                    <>
+                      <Check className="h-3 w-3" />
+                      <span>COPIED BENGAL10</span>
+                    </>
+                  ) : (
+                    <span>USE CODE: BENGAL10</span>
+                  )}
+                </button>
+              </>
+            )}
           </div>
         </div>
 
@@ -373,6 +480,38 @@ export default function Navbar() {
             </div>
           </div>
         </div>
+
+        {/* Prominent Maintenance Notice Banner (informational only; never blocks checkout) */}
+        {activeMaintenance.length > 0 && (
+          <div className="border-b border-amber-300 bg-amber-50 px-4 py-2 text-amber-950" role="alert">
+            {activeMaintenance.map((m) => (
+              <div key={m.id} className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <strong className="font-semibold">{m.title}:</strong>{' '}
+                  <span>{m.content}</span>
+                  {m.scheduled_window_text && (
+                    <span className="ml-2 font-semibold">({m.scheduled_window_text})</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  {m.link_url && (
+                    <Link to={m.link_url} className="font-bold underline">{m.link_text || 'Details'}</Link>
+                  )}
+                  {m.is_dismissible && (
+                    <button
+                      type="button"
+                      onClick={() => setDismissedAnnIds((prev) => new Set(prev).add(m.id))}
+                      aria-label="Dismiss maintenance notice"
+                      className="rounded p-0.5 hover:bg-amber-200/60"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </header>
 
       {/* Mobile Slide-Out Drawer */}

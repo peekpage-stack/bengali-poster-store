@@ -3,6 +3,9 @@ import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowRight,
+  ChevronDown,
+  ChevronUp,
+  Layers,
   Lock,
   Minus,
   Plus,
@@ -16,6 +19,8 @@ import {
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import { formatINRPrice, getAvailableSizeOptions } from '../utils/posterPricing';
+import BulkDiscountProgress from '../components/BulkDiscountProgress';
+import CelebrationOverlay from '../components/CelebrationOverlay';
 
 const SIZE_ORDER = ['A5', 'A4', 'A3'];
 
@@ -44,11 +49,22 @@ export default function Cart() {
     pricingUpdatedNotice,
     dismissPricingNotice,
     refreshPricing,
+    celebration,
   } = useCart();
 
   const [inputCoupon, setInputCoupon] = useState('');
   const [sizeError, setSizeError] = useState('');
   const [removingIds, setRemovingIds] = useState(() => new Set());
+  const [expandedBundles, setExpandedBundles] = useState(() => new Set());
+
+  const toggleBundleExpand = (cartItemId) => {
+    setExpandedBundles((prev) => {
+      const next = new Set(prev);
+      if (next.has(cartItemId)) next.delete(cartItemId);
+      else next.add(cartItemId);
+      return next;
+    });
+  };
 
   // Always refresh pricing when customer visits the Cart page
   useEffect(() => {
@@ -84,9 +100,14 @@ export default function Cart() {
   };
 
   const specialItems = items.filter((it) => it.pricingMode === 'SPECIAL');
-  const orderedGroups = SIZE_ORDER
-    .map((sz) => sizeGroups?.[sz])
-    .filter(Boolean);
+  const orderedGroups = Object.values(sizeGroups || {}).sort((a, b) => {
+    const ia = SIZE_ORDER.indexOf(a.size);
+    const ib = SIZE_ORDER.indexOf(b.size);
+    if (ia >= 0 && ib >= 0) return ia - ib;
+    if (ia >= 0) return -1;
+    if (ib >= 0) return 1;
+    return String(a.size).localeCompare(String(b.size));
+  });
 
   if (items.length === 0) {
     return (
@@ -120,7 +141,12 @@ export default function Cart() {
   }
 
   return (
-    <div className="min-h-screen bg-surface pb-16 sm:pb-24">
+    <div className="relative min-h-screen bg-surface pb-16 sm:pb-24">
+      <CelebrationOverlay
+        triggerKey={celebration?.key}
+        type={celebration?.type || 'add'}
+        message={celebration?.message || ''}
+      />
       <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12">
         {/* Page Header */}
         <header className="py-6 sm:py-10 border-b border-surface-container flex flex-wrap items-end justify-between gap-4">
@@ -176,32 +202,46 @@ export default function Cart() {
         <div className="mt-8 grid gap-8 lg:grid-cols-[1fr_390px] items-start">
           {/* LEFT: Cart Items */}
           <div className="space-y-4">
+            <BulkDiscountProgress sizeGroups={sizeGroups} />
             {items.map((item, idx) => {
               const isRemoving = removingIds.has(item.cartItemId);
-              const sizeOptions = getAvailableSizeOptions(item);
+              const isBundle = Boolean(item.isBundle);
+              const isBundleOpen = expandedBundles.has(item.cartItemId);
+              const bundleThumbList = isBundle && Array.isArray(item.previewImages) ? item.previewImages.slice(0, 4) : [];
+              const sizeOptions = isBundle ? [] : getAvailableSizeOptions(item);
               const currentSizeId = item.selectedSize?.id || 'A4';
-              const isSpecial = item.pricingMode === 'SPECIAL';
+              const isSpecial = !isBundle && item.pricingMode === 'SPECIAL';
 
               return (
                 <article
                   key={item.cartItemId}
                   style={{ animationDelay: `${Math.min(idx * 45, 280)}ms` }}
-                  className={`flex flex-col sm:flex-row gap-4 sm:gap-5 rounded-2xl border border-surface-container bg-surface-container-lowest p-4 sm:p-5 shadow-subtle hover:shadow-atelier transition-all ${
+                  className={`flex flex-col sm:flex-row gap-4 sm:gap-5 rounded-2xl border bg-surface-container-lowest p-4 sm:p-5 shadow-subtle hover:shadow-atelier transition-all ${
+                    isBundle ? 'border-emerald-300/80' : 'border-surface-container'
+                  } ${
                     isRemoving ? 'animate-cart-item-out' : 'animate-cart-item-in'
                   }`}
                 >
-                  {/* Thumbnail */}
+                  {/* Thumbnail / Bundle Collage */}
                   <Link
-                    to={`/product/${item.id}`}
+                    to={isBundle ? `/collections/${item.collectionSlug || item.bundleCollectionId}` : `/product/${item.id}`}
                     className="relative w-24 h-32 sm:w-28 sm:h-36 shrink-0 overflow-hidden rounded-xl border border-surface-container bg-surface-container self-start"
                   >
-                    <img
-                      src={item.image}
-                      alt={item.title}
-                      className="h-full w-full object-cover transition-transform duration-500 hover:scale-105"
-                    />
-                    <span className="absolute bottom-1.5 left-1.5 rounded bg-black/75 px-1.5 py-0.5 font-label text-[9px] font-bold uppercase text-white">
-                      {currentSizeId}
+                    {isBundle && bundleThumbList.length >= 2 ? (
+                      <div className="grid h-full w-full grid-cols-2 gap-0.5 p-0.5">
+                        {bundleThumbList.map((src, ti) => (
+                          <img key={`${src}-${ti}`} src={src} alt={`${item.title} ${ti + 1}`} className="h-full w-full object-cover rounded" />
+                        ))}
+                      </div>
+                    ) : (
+                      <img
+                        src={item.image}
+                        alt={item.title}
+                        className="h-full w-full object-cover transition-transform duration-500 hover:scale-105"
+                      />
+                    )}
+                    <span className={`absolute bottom-1.5 left-1.5 rounded px-1.5 py-0.5 font-label text-[9px] font-bold uppercase text-white ${isBundle ? 'bg-emerald-700/90' : 'bg-black/75'}`}>
+                      {isBundle ? 'Bundle' : currentSizeId}
                     </span>
                   </Link>
 
@@ -215,13 +255,17 @@ export default function Cart() {
                           </p>
                         )}
                         <Link
-                          to={`/product/${item.id}`}
+                          to={isBundle ? `/collections/${item.collectionSlug || item.bundleCollectionId}` : `/product/${item.id}`}
                           className="font-headline text-lg sm:text-2xl text-on-surface hover:text-primary transition-colors leading-tight block truncate"
                         >
                           {item.title}
                         </Link>
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                          {isSpecial ? (
+                          {isBundle ? (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 font-label text-[10px] font-bold text-emerald-900">
+                              <Layers className="w-3 h-3" /> Collection Bundle · {item.bundleProducts?.length || item.bundleItemCount || 0} Posters
+                            </span>
+                          ) : isSpecial ? (
                             <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-0.5 font-label text-[10px] font-bold text-amber-900">
                               <Sparkles className="w-3 h-3" /> Special Fixed Price
                             </span>
@@ -230,12 +274,35 @@ export default function Cart() {
                               Standard Global{item.globalGroupQuantity ? ` · ${item.globalGroupQuantity} mixed ${currentSizeId}` : ''}
                             </span>
                           )}
-                          {!isSpecial && item.bulkDiscountApplied && item.appliedTierLabel && (
+                          {!isSpecial && !isBundle && item.bulkDiscountApplied && item.appliedTierLabel && (
                             <span className="rounded-md bg-emerald-100 px-2 py-0.5 font-label text-[10px] font-bold text-emerald-800">
                               {item.appliedTierLabel}
                             </span>
                           )}
                         </div>
+                        {isBundle && Array.isArray(item.bundleProducts) && item.bundleProducts.length > 0 && (
+                          <div className="mt-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleBundleExpand(item.cartItemId)}
+                              className="inline-flex items-center gap-1 font-label text-[11px] font-bold text-primary hover:underline"
+                            >
+                              {isBundleOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                              {isBundleOpen ? 'Hide included posters' : 'Show included posters'}
+                            </button>
+                            {isBundleOpen && (
+                              <ul className="mt-1.5 rounded-xl border border-surface-container bg-surface-container-low px-3 py-2 text-xs text-on-surface space-y-1">
+                                {item.bundleProducts.map((bp, bi) => (
+                                  <li key={`${bp.poster_id || bi}`} className="flex items-center gap-2">
+                                    {bp.image_url && <img src={bp.image_url} alt={bp.title} className="h-7 w-5 rounded object-cover" />}
+                                    <span className="font-medium truncate">{bp.title}</span>
+                                    {bp.bengali_title && <span className="font-bengali text-[11px] text-on-surface-variant truncate">({bp.bengali_title})</span>}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       <div className="text-right shrink-0">

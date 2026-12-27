@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
+  Download,
   ExternalLink,
   FileText,
   MapPin,
@@ -57,6 +58,15 @@ export default function OrderDetailsModal({
   const [returnReason, setReturnReason] = useState('');
   const [returnSubmitting, setReturnSubmitting] = useState(false);
   const [actionSuccess, setActionSuccess] = useState('');
+
+  // Admin Edit Shipping Address modal
+  const [showAddrModal, setShowAddrModal] = useState(false);
+  const [addrSaving, setAddrSaving] = useState(false);
+  const [addrForm, setAddrForm] = useState({
+    full_name: '', phone: '', alternate_phone: '', house_flat: '',
+    street_area: '', landmark: '', city: '', district: '', state: '',
+    pincode: '', country: 'India', address_type: 'HOME', reason: '',
+  });
 
   useEffect(() => {
     let active = true;
@@ -159,7 +169,7 @@ export default function OrderDetailsModal({
               <span className="text-xs text-muted">• #{orderId}</span>
             </div>
             <h2 id="order-details-title" className="font-serif text-2xl font-semibold text-ink mt-0.5">
-              Order #{orderId}
+              {order?.order_number || `Order #${orderId}`}
             </h2>
           </div>
 
@@ -168,9 +178,17 @@ export default function OrderDetailsModal({
               <>
                 <button
                   type="button"
+                  onClick={() => adminOrdersApi.downloadInvoicePdf(order.id, order.order_number || `ORDER-${order.id}`)}
+                  className="btn btn-outline btn-sm flex items-center gap-1.5"
+                  title="Download Non-GST PDF invoice"
+                >
+                  <Download size={14} /> Download PDF
+                </button>
+                <button
+                  type="button"
                   onClick={() => adminOrdersApi.openInvoicePrint(order.id)}
                   className="btn btn-outline btn-sm flex items-center gap-1.5"
-                  title="Generate and print official tax invoice"
+                  title="Generate and print invoice"
                 >
                   <Printer size={14} /> Print Invoice
                 </button>
@@ -290,9 +308,34 @@ export default function OrderDetailsModal({
                             </p>
                           )}
                           <p className="text-xs text-muted mt-0.5">
-                            SKU: <span className="font-mono text-[11px] text-ink">{item.poster_details?.id ? `PST-${item.poster_details.id}` : 'PST'}</span> • {item.size} • {item.frame_type} • Qty {item.quantity}
+                            SKU: <span className="font-mono text-[11px] text-ink">{item.poster_details?.id ? `PST-${item.poster_details.id}` : 'PST'}</span> • {item.size}{item.dimensions ? ` (${item.dimensions})` : ''} • {item.is_framed ? `With Frame (${item.frame_type})` : 'Without Frame'} • Qty {item.quantity}
                           </p>
                           <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                            {item.is_bundle && (
+                              <span className="rounded bg-emerald-100 text-emerald-900 px-1.5 py-0.2 text-[10px] font-bold">
+                                Collection Bundle ({item.bundle_item_count || (item.bundle_products_snapshot?.length || 0)} posters)
+                              </span>
+                            )}
+                            {item.pricing_source === 'COLLECTION' && (
+                              <span className="rounded bg-purple-100 text-purple-900 px-1.5 py-0.2 text-[10px] font-bold">
+                                Collection: {item.collection_name || 'Special'}
+                              </span>
+                            )}
+                            {item.custom_option_name && (
+                              <span className="rounded bg-blue-100 text-blue-900 px-1.5 py-0.2 text-[10px] font-bold">
+                                Option: {item.custom_option_name}
+                              </span>
+                            )}
+                            {item.is_framed && Number(item.frame_price) > 0 && (
+                              <span className="rounded bg-stone-100 text-stone-800 px-1.5 py-0.2 text-[10px] font-semibold">
+                                Frame ₹{item.frame_price}
+                              </span>
+                            )}
+                            {item.pricing_profile_name && (
+                              <span className="rounded bg-linen text-ink px-1.5 py-0.2 text-[10px] border border-line">
+                                Profile: {item.pricing_profile_name}
+                              </span>
+                            )}
                             {item.pricing_mode === 'SPECIAL' ? (
                               <span className="rounded bg-amber-100 text-amber-900 px-1.5 py-0.2 text-[10px] font-bold">
                                 Special Price
@@ -308,6 +351,22 @@ export default function OrderDetailsModal({
                               </span>
                             )}
                           </div>
+                          {item.materials_snapshot && (
+                            <p className="text-[10px] text-muted mt-0.5">Materials: {item.materials_snapshot}</p>
+                          )}
+                          {item.is_bundle && Array.isArray(item.bundle_products_snapshot) && item.bundle_products_snapshot.length > 0 && (
+                            <div className="mt-1.5 rounded-md border border-line/70 bg-paper px-2.5 py-1.5 text-[11px]">
+                              <p className="font-semibold text-ink mb-1">Included Posters in Bundle:</p>
+                              <ul className="space-y-0.5 text-muted list-disc list-inside">
+                                {item.bundle_products_snapshot.map((bp, bpIdx) => (
+                                  <li key={`${bp.poster_id || bpIdx}`}>
+                                    <span className="text-ink font-medium">{bp.title}</span>
+                                    {bp.bengali_title ? ` (${bp.bengali_title})` : ''}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -388,15 +447,60 @@ export default function OrderDetailsModal({
                 {/* Shipping & Billing Address */}
                 <section className="space-y-3">
                   <div className="rounded-xl border border-line bg-white p-4">
-                    <h3 className="font-serif text-sm font-semibold text-ink flex items-center gap-1.5 mb-2">
-                      <MapPin size={15} className="text-terracotta" /> Shipping Address
-                    </h3>
-                    <div className="text-xs text-ink/90 leading-relaxed space-y-0.5">
-                      <p className="font-semibold text-ink">{order.full_name}</p>
-                      <p>{order.phone}</p>
-                      <p>{order.address}</p>
-                      <p className="font-medium text-muted">{order.city} · {order.pincode}</p>
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <h3 className="font-serif text-sm font-semibold text-ink flex items-center gap-1.5">
+                        <MapPin size={15} className="text-terracotta" /> Shipping Address (Snapshot)
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const snap = order.shipping_snapshot;
+                          setAddrForm({
+                            full_name: snap?.full_name || order.full_name || '',
+                            phone: snap?.phone || order.phone || '',
+                            alternate_phone: snap?.alternate_phone || order.alternate_phone || '',
+                            house_flat: snap?.house_flat || order.house_flat || '',
+                            street_area: snap?.street_area || order.address || '',
+                            landmark: snap?.landmark || order.landmark || '',
+                            city: snap?.city || order.city || '',
+                            district: snap?.district || order.district || '',
+                            state: snap?.state || order.state || '',
+                            pincode: snap?.pincode || order.pincode || '',
+                            country: snap?.country || order.country || 'India',
+                            address_type: snap?.address_type || order.address_type || 'HOME',
+                            reason: '',
+                          });
+                          setShowAddrModal(true);
+                        }}
+                        className="btn btn-outline btn-sm !h-7 text-[11px]"
+                      >
+                        Edit Address
+                      </button>
                     </div>
+                    <div className="text-xs text-ink/90 leading-relaxed space-y-0.5">
+                      <p className="font-semibold text-ink">{order.full_name} {order.address_type && <span className="ml-1 rounded bg-linen px-1.5 py-0.2 text-[10px] border border-line">{order.address_type}</span>}</p>
+                      <p>{order.phone}{order.alternate_phone ? ` / ${order.alternate_phone}` : ''}</p>
+                      <p>{order.address}</p>
+                      <p className="font-medium text-muted">{order.city}{order.state ? `, ${order.state}` : ''} · {order.pincode} · {order.country || 'India'}</p>
+                    </div>
+                    {order.address_change_history?.length > 0 && (
+                      <div className="mt-3 pt-2.5 border-t border-line/60 space-y-1.5">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-muted">
+                          Address Change History ({order.address_change_history.length})
+                        </p>
+                        {order.address_change_history.map((h) => (
+                          <div key={h.id} className="rounded bg-sand/30 p-2 text-[11px]">
+                            <p className="font-semibold text-ink">
+                              Updated by {h.changed_by} · {formatAdminOrderDate(h.changed_at)}
+                            </p>
+                            {h.reason && <p className="text-muted">Reason: {h.reason}</p>}
+                            <p className="text-[10px] text-muted mt-0.5">
+                              From: {h.previous_address?.formatted_address || h.previous_address?.street_area}, {h.previous_address?.city} {h.previous_address?.pincode}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {order.billing_address && (
@@ -458,11 +562,11 @@ export default function OrderDetailsModal({
                 </section>
               </div>
 
-              {/* Read-only Terms & Conditions Acceptance Record */}
-              <section className="rounded-xl border border-line bg-white p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              {/* Read-only Purchase Consent & Terms Acceptance Record */}
+              <section className="rounded-xl border border-line bg-white p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-serif text-sm font-semibold text-ink flex items-center gap-1.5">
-                    <ShieldAlert size={15} className="text-terracotta" /> Terms &amp; Conditions Acceptance
+                    <ShieldAlert size={15} className="text-terracotta" /> Purchase Consent &amp; Terms Acceptance
                   </h3>
                   <span
                     className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold border ${
@@ -471,33 +575,75 @@ export default function OrderDetailsModal({
                         : 'bg-amber-100 text-amber-800 border-amber-300'
                     }`}
                   >
-                    {order.terms_acceptance?.accepted ? 'Accepted: Yes' : 'Accepted: No'}
+                    {order.terms_acceptance?.accepted ? 'Consent Accepted: Yes' : 'Consent Accepted: No'}
                   </span>
                 </div>
                 {order.terms_acceptance?.accepted ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                    <div className="rounded-lg bg-sand/25 border border-line/60 p-2.5">
-                      <span className="text-muted block text-[11px]">Status</span>
-                      <span className="font-semibold text-emerald-800">Yes (Verified at Checkout)</span>
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+                      <div className="rounded-lg bg-sand/25 border border-line/60 p-2.5">
+                        <span className="text-muted block text-[11px]">Order ID</span>
+                        <span className="font-mono font-semibold text-ink">{order.order_number || `#${order.id}`}</span>
+                      </div>
+                      <div className="rounded-lg bg-sand/25 border border-line/60 p-2.5">
+                        <span className="text-muted block text-[11px]">Status</span>
+                        <span className="font-semibold text-emerald-800">Yes (Verified at Checkout)</span>
+                      </div>
+                      <div className="rounded-lg bg-sand/25 border border-line/60 p-2.5">
+                        <span className="text-muted block text-[11px]">Terms Version</span>
+                        <span className="font-mono font-semibold text-ink break-all">
+                          {order.terms_acceptance.policy_version || '—'}
+                        </span>
+                      </div>
+                      <div className="rounded-lg bg-sand/25 border border-line/60 p-2.5">
+                        <span className="text-muted block text-[11px]">Acceptance Timestamp</span>
+                        <span className="font-semibold text-ink">
+                          {formatAdminOrderDate(order.terms_acceptance.accepted_at)}
+                        </span>
+                      </div>
                     </div>
-                    <div className="rounded-lg bg-sand/25 border border-line/60 p-2.5">
-                      <span className="text-muted block text-[11px]">Accepted Policy Version</span>
-                      <span className="font-mono font-semibold text-ink break-all">
-                        {order.terms_acceptance.policy_version || '—'}
-                      </span>
-                    </div>
-                    <div className="rounded-lg bg-sand/25 border border-line/60 p-2.5">
-                      <span className="text-muted block text-[11px]">Acceptance Timestamp</span>
-                      <span className="font-semibold text-ink">
-                        {formatAdminOrderDate(order.terms_acceptance.accepted_at)}
-                      </span>
-                    </div>
-                  </div>
+                    {order.terms_acceptance.consent_text && (
+                      <div className="rounded-lg bg-sand/20 border border-line/60 p-2.5 text-xs">
+                        <span className="text-muted block text-[10px] font-bold uppercase tracking-wider mb-1">Exact Consent Wording Accepted (Read-Only)</span>
+                        <p className="text-ink whitespace-pre-line">{order.terms_acceptance.consent_text}</p>
+                      </div>
+                    )}
+                  </>
                 ) : (
                   <p className="text-xs text-muted">
-                    No Terms &amp; Conditions acceptance record exists for this historical order. This record is read-only and cannot be modified by administrators.
+                    No Purchase Consent / Terms acceptance record exists for this historical order. This record is read-only and cannot be modified.
                   </p>
                 )}
+              </section>
+
+              {/* Invoice Information */}
+              <section className="rounded-xl border border-line bg-white p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                  <h3 className="font-serif text-sm font-semibold text-ink flex items-center gap-1.5">
+                    <FileText size={15} className="text-terracotta" /> Invoice Information (Non-GST)
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => adminOrdersApi.downloadInvoicePdf(order.id, order.order_number || `ORDER-${order.id}`)}
+                    className="btn btn-outline btn-sm flex items-center gap-1.5"
+                  >
+                    <Download size={13} /> Download Invoice PDF
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div className="rounded-lg bg-sand/25 border border-line/60 p-2.5">
+                    <span className="text-muted block text-[11px]">Invoice Number</span>
+                    <span className="font-mono font-semibold text-ink">{order.invoice_number || 'Generated on first download'}</span>
+                  </div>
+                  <div className="rounded-lg bg-sand/25 border border-line/60 p-2.5">
+                    <span className="text-muted block text-[11px]">Generation Date</span>
+                    <span className="font-semibold text-ink">{order.invoice_generated_at ? formatAdminOrderDate(order.invoice_generated_at) : 'Not generated yet'}</span>
+                  </div>
+                  <div className="rounded-lg bg-sand/25 border border-line/60 p-2.5">
+                    <span className="text-muted block text-[11px]">Availability</span>
+                    <span className="font-semibold text-emerald-800">Available (PDF / HTML)</span>
+                  </div>
+                </div>
               </section>
 
               {/* Internal Notes Section */}
@@ -669,6 +815,90 @@ export default function OrderDetailsModal({
             </>
           )}
         </div>
+
+        {/* Modal for Admin Editing Order Shipping Address */}
+        {showAddrModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/60 p-4 overflow-y-auto">
+            <div className="w-full max-w-lg rounded-xl border border-line bg-white p-5 shadow-2xl space-y-4">
+              <div className="flex items-center justify-between border-b border-line pb-3">
+                <h4 className="font-serif text-base font-semibold text-ink">Edit Order Shipping Address</h4>
+                <button type="button" onClick={() => setShowAddrModal(false)} className="text-muted hover:text-ink">
+                  <X size={18} />
+                </button>
+              </div>
+              <p className="text-xs text-muted bg-amber-50 border border-amber-200 rounded-lg p-2.5">
+                This updates <strong>Order #{order.id} only</strong> and records an audit log. It does NOT modify the customer&apos;s saved address book.
+              </p>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!window.confirm(`Confirm updating shipping address for Order #${order.id}?`)) return;
+                  setAddrSaving(true);
+                  try {
+                    const res = await adminOrdersApi.updateShippingAddress(order.id, addrForm);
+                    setOrder(res.order);
+                    setShowAddrModal(false);
+                    setActionSuccess('Order shipping address updated and logged.');
+                    setTimeout(() => setActionSuccess(''), 3000);
+                    onOrderUpdated?.(res);
+                  } catch (err) {
+                    alert(getApiErrorMessage(err, 'Could not update shipping address.'));
+                  } finally {
+                    setAddrSaving(false);
+                  }
+                }}
+                className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs"
+              >
+                <div>
+                  <label className="label">Full Name *</label>
+                  <input required className="field !h-8 text-xs" value={addrForm.full_name} onChange={(e) => setAddrForm((c) => ({ ...c, full_name: e.target.value }))} />
+                </div>
+                <div>
+                  <label className="label">Phone *</label>
+                  <input required className="field !h-8 text-xs" value={addrForm.phone} onChange={(e) => setAddrForm((c) => ({ ...c, phone: e.target.value }))} />
+                </div>
+                <div>
+                  <label className="label">House / Flat</label>
+                  <input className="field !h-8 text-xs" value={addrForm.house_flat} onChange={(e) => setAddrForm((c) => ({ ...c, house_flat: e.target.value }))} />
+                </div>
+                <div>
+                  <label className="label">Landmark</label>
+                  <input className="field !h-8 text-xs" value={addrForm.landmark} onChange={(e) => setAddrForm((c) => ({ ...c, landmark: e.target.value }))} />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="label">Street / Area *</label>
+                  <input required className="field !h-8 text-xs" value={addrForm.street_area} onChange={(e) => setAddrForm((c) => ({ ...c, street_area: e.target.value }))} />
+                </div>
+                <div>
+                  <label className="label">City *</label>
+                  <input required className="field !h-8 text-xs" value={addrForm.city} onChange={(e) => setAddrForm((c) => ({ ...c, city: e.target.value }))} />
+                </div>
+                <div>
+                  <label className="label">State</label>
+                  <input className="field !h-8 text-xs" value={addrForm.state} onChange={(e) => setAddrForm((c) => ({ ...c, state: e.target.value }))} />
+                </div>
+                <div>
+                  <label className="label">PIN Code *</label>
+                  <input required className="field !h-8 text-xs" value={addrForm.pincode} onChange={(e) => setAddrForm((c) => ({ ...c, pincode: e.target.value }))} />
+                </div>
+                <div>
+                  <label className="label">Alternate Phone</label>
+                  <input className="field !h-8 text-xs" value={addrForm.alternate_phone} onChange={(e) => setAddrForm((c) => ({ ...c, alternate_phone: e.target.value }))} />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="label">Reason for Change (Audit Log)</label>
+                  <input className="field !h-8 text-xs" placeholder="e.g. Customer requested correction before dispatch" value={addrForm.reason} onChange={(e) => setAddrForm((c) => ({ ...c, reason: e.target.value }))} />
+                </div>
+                <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
+                  <button type="button" onClick={() => setShowAddrModal(false)} className="btn btn-outline btn-sm">Cancel</button>
+                  <button type="submit" disabled={addrSaving} className="btn btn-primary btn-sm">
+                    {addrSaving ? 'Saving…' : 'Confirm & Save Address'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
 
         {/* Modal for Creating Return Request */}
         {showReturnModal && (

@@ -14,7 +14,7 @@ const DEFAULT_CATEGORIES = [
   'Theatre & Culture',
   'Modern Bangla',
 ];
-const MAX_IMAGE_SIZE = 20 * 1024 * 1024;
+const MAX_IMAGE_SIZE = 10 * 1024 * 1024;
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 
 export default function ProductModal({ product, categories = DEFAULT_CATEGORIES, onSave, onClose }) {
@@ -38,17 +38,41 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
     isFeatured: product?.isFeatured ?? false,
     isNewArrival: product?.isNewArrival ?? false,
     isBestSeller: product?.isBestSeller ?? false,
+    isTrending: product?.isTrending ?? false,
+    isLimitedEdition: product?.isLimitedEdition ?? false,
+    isOnSale: product?.isOnSale ?? false,
+    customBadgesText: Array.isArray(product?.customBadges) ? product.customBadges.join(', ') : '',
+    pricingProfile: product?.pricingProfile ?? '',
+    allowFramed: product?.allowFramed ?? true,
+    allowUnframed: product?.allowUnframed ?? true,
+    framePricingMode: product?.framePricingMode || '',
+    materials: Array.isArray(product?.materials) ? product.materials.map(Number) : [],
+    materialNotes: product?.materialNotes || '',
     imageAlt: product?.imageAlt || '',
   }));
 
-  // EXACTLY ONE IMAGE management: upload, preview, replacement, removal
+  // Dynamic Pricing Profiles, Materials & Custom Options
+  const [pricingProfiles, setPricingProfiles] = useState([]);
+  const [allMaterials, setAllMaterials] = useState([]);
+  const [newMaterialName, setNewMaterialName] = useState('');
+  const [addingMaterial, setAddingMaterial] = useState(false);
+  const [customOptions, setCustomOptions] = useState(() => (
+    Array.isArray(product?.customPricingOptions) ? product.customPricingOptions : []
+  ));
+  const [newOption, setNewOption] = useState({ name: '', size: 'A4', dimensions: '', is_framed: false, price: '' });
+
+  // Single normal poster image + single optional framed poster image
   const [preview, setPreview] = useState(product?.image || '');
   const [imageFile, setImageFile] = useState(null);
   const [imageRemoved, setImageRemoved] = useState(false);
+  const [framedPreview, setFramedPreview] = useState(product?.framedImage || '');
+  const [framedImageFile, setFramedImageFile] = useState(null);
+  const [framedImageRemoved, setFramedImageRemoved] = useState(false);
   const [fieldErrors, setFieldErrors] = useState({});
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const fileRef = useRef(null);
+  const framedFileRef = useRef(null);
 
   // Dynamic size & bulk pricing configuration (loaded from backend, never hardcoded)
   const [pricingMode, setPricingMode] = useState(product?.pricingMode || 'STANDARD');
@@ -73,6 +97,26 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
         }
       })
       .catch(() => {});
+
+    adminProductsApi.getPricingProfiles()
+      .then((data) => {
+        if (active && Array.isArray(data?.profiles)) setPricingProfiles(data.profiles);
+      })
+      .catch(() => {});
+
+    adminProductsApi.getMaterials()
+      .then((data) => {
+        if (active && Array.isArray(data?.materials)) setAllMaterials(data.materials);
+      })
+      .catch(() => {});
+
+    if (product?.id) {
+      adminProductsApi.getCustomOptions(product.id)
+        .then((data) => {
+          if (active && Array.isArray(data?.options)) setCustomOptions(data.options);
+        })
+        .catch(() => {});
+    }
 
     const hasExisting = Array.isArray(product?.sizePricings) && product.sizePricings.length > 0;
     if (hasExisting) {
@@ -129,6 +173,44 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
     };
   }, [preview]);
 
+  useEffect(() => {
+    return () => {
+      if (framedPreview && framedPreview.startsWith('blob:')) URL.revokeObjectURL(framedPreview);
+    };
+  }, [framedPreview]);
+
+  const pickFramedImage = (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setError('');
+    if (!IMAGE_TYPES.includes(file.type)) {
+      setError('Framed image must be JPG, PNG, or WebP.');
+      event.target.value = '';
+      return;
+    }
+    if (file.size > MAX_IMAGE_SIZE) {
+      setError('Framed image must be 10 MB or smaller.');
+      event.target.value = '';
+      return;
+    }
+    if (framedPreview && framedPreview.startsWith('blob:')) {
+      URL.revokeObjectURL(framedPreview);
+    }
+    setFramedImageFile(file);
+    setFramedImageRemoved(false);
+    setFramedPreview(URL.createObjectURL(file));
+  };
+
+  const handleRemoveFramedImage = () => {
+    if (framedPreview && framedPreview.startsWith('blob:')) {
+      URL.revokeObjectURL(framedPreview);
+    }
+    setFramedImageFile(null);
+    setFramedPreview('');
+    setFramedImageRemoved(true);
+    if (framedFileRef.current) framedFileRef.current.value = '';
+  };
+
   const set = (key) => (event) => {
     const value = event.target.value;
     setForm((current) => ({ ...current, [key]: value }));
@@ -150,7 +232,7 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
       return;
     }
     if (file.size > MAX_IMAGE_SIZE) {
-      setError('The image must be 20 MB or smaller.');
+      setError('The image must be 10 MB or smaller.');
       event.target.value = '';
       return;
     }
@@ -271,9 +353,24 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
         isFeatured: form.isFeatured,
         isNewArrival: form.isNewArrival,
         isBestSeller: form.isBestSeller,
+        isTrending: form.isTrending,
+        isLimitedEdition: form.isLimitedEdition,
+        isOnSale: form.isOnSale,
+        customBadges: String(form.customBadgesText || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        pricingProfile: form.pricingProfile || null,
+        allowFramed: form.allowFramed,
+        allowUnframed: form.allowUnframed,
+        framePricingMode: form.framePricingMode || '',
+        materials: Array.isArray(form.materials) ? form.materials : [],
+        materialNotes: form.materialNotes || '',
         imageAlt: form.imageAlt.trim(),
         imageFile: imageFile || undefined,
         imageRemoved,
+        framedImageFile: framedImageFile || undefined,
+        framedImageRemoved,
       });
     } catch (saveError) {
       const respWarnings = saveError?.response?.data?.warnings;
@@ -314,7 +411,7 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
           <div className="flex flex-col gap-3">
             <div>
               <span className="label">Poster Image (Single)</span>
-              <p className="text-[11px] text-muted mb-2">Each poster has exactly one image. Max 20 MB (JPG, PNG, WebP).</p>
+              <p className="text-[11px] text-muted mb-2">Each poster has exactly one image. Max 10 MB (JPG, PNG, WebP).</p>
 
               {preview ? (
                 <div className="relative aspect-[3/4] w-full overflow-hidden rounded-lg border border-line bg-white shadow-xs group">
@@ -391,6 +488,73 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
                 onChange={set('imageAlt')}
                 placeholder="Accessibility description"
               />
+            </div>
+
+            {/* OPTIONAL ADDITIONAL FRAMED POSTER IMAGE */}
+            <div className="pt-3 border-t border-line/60">
+              <span className="label">Framed Poster Image (Optional)</span>
+              <p className="text-[11px] text-muted mb-2">Shown automatically when a customer selects &ldquo;With Frame&rdquo;.</p>
+
+              {framedPreview ? (
+                <div className="relative aspect-[3/4] w-full overflow-hidden rounded-lg border border-line bg-white shadow-xs group">
+                  <img src={framedPreview} alt="Framed poster preview" className="h-full w-full object-cover" />
+                  <div className="absolute inset-0 bg-ink/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2 p-2">
+                    <button
+                      type="button"
+                      onClick={() => framedFileRef.current?.click()}
+                      className="rounded bg-white/90 p-1.5 text-ink hover:bg-white text-[11px] font-semibold flex items-center gap-1 shadow"
+                    >
+                      <RefreshCw size={12} /> Replace
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleRemoveFramedImage}
+                      className="rounded bg-red-600/90 p-1.5 text-white hover:bg-red-600 text-[11px] font-semibold flex items-center gap-1 shadow"
+                    >
+                      <Trash2 size={12} /> Remove
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => framedFileRef.current?.click()}
+                  className="relative grid aspect-[4/3] w-full place-items-center overflow-hidden rounded-lg border-2 border-dashed border-line bg-white text-center text-muted hover:border-terracotta transition-colors"
+                >
+                  <span className="px-3 text-[11px]">
+                    <ImagePlus className="mx-auto mb-1 text-terracotta" size={22} />
+                    Upload framed image<br />
+                    (optional)
+                  </span>
+                </button>
+              )}
+
+              <input
+                ref={framedFileRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="sr-only"
+                onChange={pickFramedImage}
+                aria-label="Upload framed poster image"
+              />
+              {framedPreview && (
+                <div className="flex gap-2 text-xs mt-2">
+                  <button
+                    type="button"
+                    onClick={() => framedFileRef.current?.click()}
+                    className="btn btn-outline btn-sm flex-1 !h-8 text-xs"
+                  >
+                    <RefreshCw size={12} /> Replace
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRemoveFramedImage}
+                    className="btn btn-outline btn-sm !h-8 text-xs text-danger hover:border-danger"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -582,6 +746,141 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
                 </div>
               )}
 
+              {/* Pricing Profile & Framing Controls */}
+              <div className="mt-4 pt-3 border-t border-line/60 space-y-3">
+                <p className="text-xs font-bold uppercase tracking-wider text-muted">
+                  Pricing Profile &amp; Frame Options
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="label" htmlFor="pricingProfile">Global Pricing Profile</label>
+                    <select
+                      id="pricingProfile"
+                      className="field !h-9 text-xs"
+                      value={form.pricingProfile}
+                      onChange={set('pricingProfile')}
+                    >
+                      <option value="">Use Default Profile</option>
+                      {pricingProfiles.map((p) => (
+                        <option key={p.id} value={String(p.id)}>
+                          {p.name}{p.is_default ? ' (Default)' : ''}{!p.is_active ? ' (Inactive)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="label" htmlFor="framePricingMode">Frame Pricing Mode</label>
+                    <select
+                      id="framePricingMode"
+                      className="field !h-9 text-xs"
+                      value={form.framePricingMode}
+                      onChange={set('framePricingMode')}
+                    >
+                      <option value="">Use Profile Default</option>
+                      <option value="ADDITIONAL">Additional Frame Price (Base + Frame)</option>
+                      <option value="TOTAL">Total Framed Price (Frame = Final)</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-4 text-xs">
+                  <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-ink">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 accent-terracotta"
+                      checked={form.allowUnframed}
+                      onChange={setCheckbox('allowUnframed')}
+                    />
+                    <span>Allow Unframed Purchase</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-ink">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 accent-terracotta"
+                      checked={form.allowFramed}
+                      onChange={setCheckbox('allowFramed')}
+                    />
+                    <span>Allow Framed Purchase</span>
+                  </label>
+                </div>
+
+                {/* Product Custom Pricing Options (available when editing saved product) */}
+                {product?.id && (
+                  <div className="rounded-lg border border-line bg-white p-3 space-y-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-muted">
+                      Custom Pricing Options (Overrides Profile)
+                    </p>
+                    {customOptions.length > 0 && (
+                      <div className="space-y-1">
+                        {customOptions.map((opt) => (
+                          <div key={opt.id} className="flex items-center justify-between rounded bg-linen px-2.5 py-1.5 text-xs">
+                            <span>
+                              <strong>{opt.name}</strong> · {opt.size}{opt.is_framed ? ' · Framed' : ' · Unframed'} · ₹{opt.price}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await adminProductsApi.deleteCustomOption(product.id, opt.id);
+                                setCustomOptions((c) => c.filter((x) => x.id !== opt.id));
+                              }}
+                              className="text-red-600 hover:underline text-[11px]"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <div className="grid grid-cols-2 sm:grid-cols-[1.2fr_70px_80px_90px_auto] gap-1.5 items-center">
+                      <input
+                        className="field !h-8 text-xs"
+                        placeholder="Option name (e.g. Collector Edition)"
+                        value={newOption.name}
+                        onChange={(e) => setNewOption((c) => ({ ...c, name: e.target.value }))}
+                      />
+                      <input
+                        className="field !h-8 text-xs uppercase"
+                        placeholder="Size"
+                        value={newOption.size}
+                        onChange={(e) => setNewOption((c) => ({ ...c, size: e.target.value.toUpperCase() }))}
+                      />
+                      <select
+                        className="field !h-8 text-xs"
+                        value={newOption.is_framed ? 'framed' : 'unframed'}
+                        onChange={(e) => setNewOption((c) => ({ ...c, is_framed: e.target.value === 'framed' }))}
+                      >
+                        <option value="unframed">Unframed</option>
+                        <option value="framed">Framed</option>
+                      </select>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="1"
+                        className="field !h-8 text-xs"
+                        placeholder="₹ Price"
+                        value={newOption.price}
+                        onChange={(e) => setNewOption((c) => ({ ...c, price: e.target.value }))}
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!newOption.name.trim() || !newOption.price) return;
+                          try {
+                            const created = await adminProductsApi.createCustomOption(product.id, newOption);
+                            setCustomOptions((c) => [...c, created]);
+                            setNewOption({ name: '', size: 'A4', dimensions: '', is_framed: false, price: '' });
+                          } catch (err) {
+                            setError(getApiErrorMessage(err, 'Could not add custom pricing option.'));
+                          }
+                        }}
+                        className="btn btn-outline btn-sm !h-8 text-xs"
+                      >
+                        Add
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Dynamic Size & Bulk Tier Pricing Configuration */}
               <div className="mt-4 pt-3 border-t border-line/60">
                 <p className="text-xs font-bold uppercase tracking-wider text-muted mb-2">
@@ -645,6 +944,80 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
               </div>
             </div>
 
+            {/* MATERIALS SECTION */}
+            <div className="sm:col-span-2 pt-2 border-t border-line/60 space-y-2.5">
+              <p className="text-xs font-bold uppercase tracking-wider text-muted">Product Materials (Dynamic)</p>
+              <div className="flex flex-wrap gap-2">
+                {allMaterials.map((mat) => {
+                  const checked = (form.materials || []).includes(Number(mat.id));
+                  return (
+                    <label
+                      key={mat.id}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors ${
+                        checked
+                          ? 'border-terracotta bg-terracotta-tint/50 text-ink font-semibold'
+                          : 'border-line bg-white text-muted hover:border-terracotta/50 hover:text-ink'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        className="h-3.5 w-3.5 accent-terracotta"
+                        checked={checked}
+                        onChange={(e) => {
+                          const mid = Number(mat.id);
+                          setForm((cur) => ({
+                            ...cur,
+                            materials: e.target.checked
+                              ? [...new Set([...(cur.materials || []), mid])]
+                              : (cur.materials || []).filter((id) => id !== mid),
+                          }));
+                        }}
+                      />
+                      <span>{mat.name}</span>
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  className="field !h-8 text-xs flex-1"
+                  placeholder="Add new custom material (e.g. Textured Archival Cotton)"
+                  value={newMaterialName}
+                  onChange={(e) => setNewMaterialName(e.target.value)}
+                />
+                <button
+                  type="button"
+                  disabled={addingMaterial || !newMaterialName.trim()}
+                  onClick={async () => {
+                    setAddingMaterial(true);
+                    try {
+                      const created = await adminProductsApi.createMaterial({ name: newMaterialName.trim() });
+                      setAllMaterials((c) => [...c, created]);
+                      setForm((cur) => ({ ...cur, materials: [...new Set([...(cur.materials || []), Number(created.id)])] }));
+                      setNewMaterialName('');
+                    } catch (err) {
+                      setError(getApiErrorMessage(err, 'Could not add material.'));
+                    } finally {
+                      setAddingMaterial(false);
+                    }
+                  }}
+                  className="btn btn-outline btn-sm !h-8 text-xs"
+                >
+                  {addingMaterial ? 'Adding…' : '+ Add Material'}
+                </button>
+              </div>
+              <div>
+                <label className="label" htmlFor="materialNotes">Material Notes (optional, shown on product page)</label>
+                <input
+                  id="materialNotes"
+                  className="field !h-8 text-xs"
+                  value={form.materialNotes}
+                  onChange={set('materialNotes')}
+                  placeholder="e.g. Printed on 300 GSM acid-free archival matte stock"
+                />
+              </div>
+            </div>
+
             {/* STATUS & MERCHANDISING OPTIONS */}
             <div className="sm:col-span-2 pt-2 border-t border-line/60">
               <p className="text-xs font-bold uppercase tracking-wider text-muted mb-2">Visibility & Badges</p>
@@ -693,6 +1066,43 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
                   />
                   <span className="font-medium">Best Seller</span>
                 </label>
+                <label className="inline-flex items-center gap-2 text-sm text-ink cursor-pointer">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 rounded border-line text-terracotta focus:ring-terracotta"
+                    checked={form.isTrending}
+                    onChange={setCheckbox('isTrending')}
+                  />
+                  <span className="font-medium">Trending</span>
+                </label>
+                <label className="inline-flex items-center gap-2 text-sm text-ink cursor-pointer">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 rounded border-line text-terracotta focus:ring-terracotta"
+                    checked={form.isLimitedEdition}
+                    onChange={setCheckbox('isLimitedEdition')}
+                  />
+                  <span className="font-medium">Limited Edition</span>
+                </label>
+                <label className="inline-flex items-center gap-2 text-sm text-ink cursor-pointer">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 rounded border-line text-terracotta focus:ring-terracotta"
+                    checked={form.isOnSale}
+                    onChange={setCheckbox('isOnSale')}
+                  />
+                  <span className="font-medium">On Sale</span>
+                </label>
+              </div>
+              <div className="mt-3">
+                <label className="label" htmlFor="customBadgesText">Custom Badges (comma-separated)</label>
+                <input
+                  id="customBadgesText"
+                  className="field !h-8 text-xs"
+                  value={form.customBadgesText}
+                  onChange={set('customBadgesText')}
+                  placeholder="e.g. Artist Signed, Puja Special"
+                />
               </div>
             </div>
 

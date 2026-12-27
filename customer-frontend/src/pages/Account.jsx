@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useWishlist } from '../context/WishlistContext';
-import { ordersApi } from '../services/api';
+import { addressesApi, ordersApi } from '../services/api';
 import { isValidEmail, isValidPhone } from '../utils/customerValidation';
 import { formatOrderAmount, formatOrderDate, getOrderStatusInfo } from '../utils/orderStatus';
 
@@ -60,6 +60,105 @@ export default function Account() {
     orders: [],
     error: '',
   });
+
+  // Saved Addresses Book (max 3 per customer)
+  const [savedAddresses, setSavedAddresses] = useState([]);
+  const [addrMaxLimit, setAddrMaxLimit] = useState(3);
+  const [addrLoading, setAddrLoading] = useState(true);
+  const [addrError, setAddrError] = useState('');
+  const [addrMsg, setAddrMsg] = useState('');
+  const [showAddrForm, setShowAddrForm] = useState(false);
+  const [editingAddrId, setEditingAddrId] = useState(null);
+  const [addrSaving, setAddrSaving] = useState(false);
+  const emptyAddr = {
+    full_name: '', phone: '', alternate_phone: '', house_flat: '',
+    street_area: '', landmark: '', city: '', district: '', state: '',
+    pincode: '', country: 'India', address_type: 'HOME', is_default: false,
+  };
+  const [addrForm, setAddrForm] = useState(emptyAddr);
+
+  const loadAddresses = async () => {
+    setAddrLoading(true);
+    setAddrError('');
+    try {
+      const data = await addressesApi.list();
+      setSavedAddresses(Array.isArray(data?.results) ? data.results : []);
+      if (data?.max_limit) setAddrMaxLimit(data.max_limit);
+    } catch {
+      setAddrError('Could not load saved addresses.');
+    } finally {
+      setAddrLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!customerId) return undefined;
+    let active = true;
+    addressesApi.list()
+      .then((data) => {
+        if (!active) return;
+        setSavedAddresses(Array.isArray(data?.results) ? data.results : []);
+        if (data?.max_limit) setAddrMaxLimit(data.max_limit);
+        setAddrError('');
+      })
+      .catch(() => {
+        if (active) setAddrError('Could not load saved addresses.');
+      })
+      .finally(() => {
+        if (active) setAddrLoading(false);
+      });
+    return () => { active = false; };
+  }, [customerId]);
+
+  const handleSaveAddress = async (e) => {
+    e.preventDefault();
+    setAddrError('');
+    setAddrMsg('');
+    setAddrSaving(true);
+    try {
+      if (editingAddrId) {
+        await addressesApi.update(editingAddrId, addrForm);
+        setAddrMsg('Address updated. Existing orders remain unchanged.');
+      } else {
+        await addressesApi.create(addrForm);
+        setAddrMsg('Address saved to your address book.');
+      }
+      setShowAddrForm(false);
+      setEditingAddrId(null);
+      setAddrForm(emptyAddr);
+      await loadAddresses();
+      setTimeout(() => setAddrMsg(''), 4000);
+    } catch (err) {
+      const data = err?.response?.data;
+      const msg = data?.error || (data && typeof data === 'object' ? Object.values(data).flat().join(' ') : '') || 'Could not save address.';
+      setAddrError(msg);
+    } finally {
+      setAddrSaving(false);
+    }
+  };
+
+  const handleDeleteAddress = async (addrId) => {
+    if (!window.confirm('Delete this saved address? Existing orders will NOT be affected.')) return;
+    setAddrError('');
+    try {
+      await addressesApi.remove(addrId);
+      setAddrMsg('Address deleted.');
+      await loadAddresses();
+      setTimeout(() => setAddrMsg(''), 3000);
+    } catch {
+      setAddrError('Could not delete address.');
+    }
+  };
+
+  const handleSetDefaultAddress = async (addrId) => {
+    setAddrError('');
+    try {
+      await addressesApi.setDefault(addrId);
+      await loadAddresses();
+    } catch {
+      setAddrError('Could not update default address.');
+    }
+  };
 
   const openGuardianEdit = () => {
     const g = user?.guardian || {};
@@ -598,6 +697,128 @@ export default function Account() {
                   </span>
                 </button>
               </div>
+            </section>
+
+            <section className="space-y-3 rounded-3xl border border-surface-container bg-surface-container-low p-5 sm:p-6">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-headline text-base text-on-surface sm:text-lg">
+                  <MapPin className="h-4 w-4 text-primary" />
+                  <span>Saved Addresses ({savedAddresses.length}/{addrMaxLimit})</span>
+                </div>
+                {!showAddrForm && (
+                  <button
+                    type="button"
+                    disabled={savedAddresses.length >= addrMaxLimit}
+                    onClick={() => {
+                      setEditingAddrId(null);
+                      setAddrForm({
+                        ...emptyAddr,
+                        full_name: user?.fullName || '',
+                        phone: user?.phone || '',
+                      });
+                      setAddrError('');
+                      setShowAddrForm(true);
+                    }}
+                    className="text-xs font-semibold text-primary hover:underline disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    + Add New
+                  </button>
+                )}
+              </div>
+
+              {addrMsg && (
+                <div className="flex items-center gap-1.5 text-[11px] text-emerald-700">
+                  <CheckCircle2 className="h-3.5 w-3.5" /><span>{addrMsg}</span>
+                </div>
+              )}
+              {addrError && (
+                <div className="rounded-xl bg-error/10 p-2.5 text-[11px] text-error" role="alert">
+                  {addrError}
+                </div>
+              )}
+              {savedAddresses.length >= addrMaxLimit && !showAddrForm && (
+                <p className="text-[11px] text-on-surface-variant">
+                  Maximum {addrMaxLimit} saved addresses reached. Edit or delete an address to add a new one.
+                </p>
+              )}
+
+              {showAddrForm ? (
+                <form onSubmit={handleSaveAddress} className="space-y-2 text-xs">
+                  <div className="grid grid-cols-2 gap-2">
+                    <input required placeholder="Full Name *" value={addrForm.full_name} onChange={(e) => setAddrForm((p) => ({ ...p, full_name: e.target.value }))} className="col-span-2 rounded-lg border border-surface-container bg-surface-container-lowest px-2.5 py-1.5" />
+                    <input required placeholder="Phone *" value={addrForm.phone} onChange={(e) => setAddrForm((p) => ({ ...p, phone: e.target.value }))} className="rounded-lg border border-surface-container bg-surface-container-lowest px-2.5 py-1.5" />
+                    <input placeholder="Alt. Phone" value={addrForm.alternate_phone} onChange={(e) => setAddrForm((p) => ({ ...p, alternate_phone: e.target.value }))} className="rounded-lg border border-surface-container bg-surface-container-lowest px-2.5 py-1.5" />
+                    <input placeholder="House / Flat" value={addrForm.house_flat} onChange={(e) => setAddrForm((p) => ({ ...p, house_flat: e.target.value }))} className="rounded-lg border border-surface-container bg-surface-container-lowest px-2.5 py-1.5" />
+                    <input placeholder="Landmark" value={addrForm.landmark} onChange={(e) => setAddrForm((p) => ({ ...p, landmark: e.target.value }))} className="rounded-lg border border-surface-container bg-surface-container-lowest px-2.5 py-1.5" />
+                    <input required placeholder="Street / Area *" value={addrForm.street_area} onChange={(e) => setAddrForm((p) => ({ ...p, street_area: e.target.value }))} className="col-span-2 rounded-lg border border-surface-container bg-surface-container-lowest px-2.5 py-1.5" />
+                    <input required placeholder="City *" value={addrForm.city} onChange={(e) => setAddrForm((p) => ({ ...p, city: e.target.value }))} className="rounded-lg border border-surface-container bg-surface-container-lowest px-2.5 py-1.5" />
+                    <input required placeholder="State *" value={addrForm.state} onChange={(e) => setAddrForm((p) => ({ ...p, state: e.target.value }))} className="rounded-lg border border-surface-container bg-surface-container-lowest px-2.5 py-1.5" />
+                    <input required placeholder="PIN Code *" value={addrForm.pincode} onChange={(e) => setAddrForm((p) => ({ ...p, pincode: e.target.value }))} className="rounded-lg border border-surface-container bg-surface-container-lowest px-2.5 py-1.5" />
+                    <select value={addrForm.address_type} onChange={(e) => setAddrForm((p) => ({ ...p, address_type: e.target.value }))} className="rounded-lg border border-surface-container bg-surface-container-lowest px-2.5 py-1.5">
+                      <option value="HOME">Home</option>
+                      <option value="WORK">Work</option>
+                      <option value="OTHER">Other</option>
+                    </select>
+                  </div>
+                  <label className="flex items-center gap-2 text-[11px] cursor-pointer pt-1">
+                    <input type="checkbox" checked={addrForm.is_default} onChange={(e) => setAddrForm((p) => ({ ...p, is_default: e.target.checked }))} className="accent-primary" />
+                    <span>Set as default shipping address</span>
+                  </label>
+                  <div className="flex gap-2 pt-1">
+                    <button type="button" onClick={() => { setShowAddrForm(false); setEditingAddrId(null); }} className="flex-1 rounded-xl border border-surface-container py-1.5 text-xs font-semibold">Cancel</button>
+                    <button type="submit" disabled={addrSaving} className="flex-1 rounded-xl bg-primary py-1.5 text-xs font-semibold text-on-primary disabled:opacity-50">{addrSaving ? 'Saving…' : 'Save Address'}</button>
+                  </div>
+                </form>
+              ) : addrLoading ? (
+                <p className="text-xs text-on-surface-variant">Loading saved addresses…</p>
+              ) : savedAddresses.length === 0 ? (
+                <p className="text-[11px] text-on-surface-variant">No saved addresses yet. Save up to {addrMaxLimit} for faster checkout.</p>
+              ) : (
+                <div className="space-y-2.5">
+                  {savedAddresses.map((addr) => (
+                    <div key={addr.id} className="rounded-xl border border-surface-container bg-surface-container-lowest p-3 text-xs space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-on-surface">
+                          {addr.full_name}
+                          <span className="ml-1.5 rounded bg-surface-container px-1.5 py-0.5 text-[9px] font-bold uppercase">{addr.address_type}</span>
+                        </span>
+                        {addr.is_default && (
+                          <span className="rounded bg-primary/12 px-1.5 py-0.5 text-[9px] font-bold text-primary">Default</span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-on-surface-variant">{addr.formatted_address || addr.street_area}</p>
+                      <p className="text-[11px] text-on-surface-variant">{addr.city}, {addr.state} - {addr.pincode} · {addr.phone}</p>
+                      <div className="flex flex-wrap gap-2 pt-1.5 border-t border-surface-container/60 text-[10px] font-semibold">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingAddrId(addr.id);
+                            setAddrForm({
+                              full_name: addr.full_name, phone: addr.phone, alternate_phone: addr.alternate_phone || '',
+                              house_flat: addr.house_flat || '', street_area: addr.street_area, landmark: addr.landmark || '',
+                              city: addr.city, district: addr.district || '', state: addr.state,
+                              pincode: addr.pincode, country: addr.country || 'India', address_type: addr.address_type || 'HOME',
+                              is_default: Boolean(addr.is_default),
+                            });
+                            setShowAddrForm(true);
+                          }}
+                          className="text-primary hover:underline"
+                        >
+                          Edit
+                        </button>
+                        {!addr.is_default && (
+                          <button type="button" onClick={() => handleSetDefaultAddress(addr.id)} className="text-on-surface-variant hover:text-primary hover:underline">
+                            Set Default
+                          </button>
+                        )}
+                        <button type="button" onClick={() => handleDeleteAddress(addr.id)} className="text-error hover:underline ml-auto">
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </section>
 
             <section className="space-y-2.5 rounded-3xl border border-surface-container bg-secondary-container/60 p-5 sm:p-6">

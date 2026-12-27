@@ -11,9 +11,19 @@ from rest_framework.response import Response
 from rest_framework.pagination import PageNumberPagination
 from django.utils import timezone
 
-from .models import ContactInquiry, SiteContent, SiteSetting, SocialMediaLink, StoreSettings
+from .models import (
+    Announcement,
+    ContactInquiry,
+    PromotionalBanner,
+    SiteContent,
+    SiteSetting,
+    SocialMediaLink,
+    StoreSettings,
+)
 from .serializers import (
+    AnnouncementSerializer,
     ContactInquirySerializer,
+    PromotionalBannerSerializer,
     SiteContentSerializer,
     SiteContentCreateUpdateSerializer,
     SiteSettingSerializer,
@@ -115,8 +125,10 @@ class SiteContentDetailView(generics.RetrieveUpdateDestroyAPIView):
             description=msg,
             previous_state={
                 'key': instance.key,
-                'title': instance.title,
-                'body': instance.body,
+                'title_en': instance.title_en,
+                'title_bn': instance.title_bn,
+                'content_en': instance.content_en,
+                'content_bn': instance.content_bn,
                 'effective_date': instance.effective_date.isoformat() if instance.effective_date else None,
                 'is_published': instance.is_published,
             },
@@ -430,3 +442,113 @@ class ContactInquiryDetailView(generics.RetrieveUpdateAPIView):
     permission_classes = [IsMongoDBAdminAuthenticated]
     serializer_class = ContactInquirySerializer
     queryset = ContactInquiry.objects.all()
+
+
+# ============================================================================
+# Announcements & Maintenance Notices (Admin CRUD)
+# ============================================================================
+
+@method_decorator(never_cache, name='dispatch')
+class AnnouncementListCreateView(generics.ListCreateAPIView):
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+    serializer_class = AnnouncementSerializer
+    pagination_class = None
+
+    def get_queryset(self):
+        return Announcement.objects.all().order_by('-priority', '-updated_at', '-id')
+
+
+@method_decorator(never_cache, name='dispatch')
+class AnnouncementDetailView(generics.RetrieveUpdateDestroyAPIView):
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+    serializer_class = AnnouncementSerializer
+    queryset = Announcement.objects.all()
+
+    def destroy(self, request, *args, **kwargs):
+        from apps.recycle_bin.services import record_recycle_entry
+        instance = self.get_object()
+        entry = record_recycle_entry(
+            item_type='ANNOUNCEMENT',
+            original_id=instance.id,
+            item_name=instance.title,
+            original_section='Announcements',
+            deleted_by=request.admin_user.get('username', 'admin'),
+            metadata={
+                'title': instance.title,
+                'content': instance.content,
+                'icon': instance.icon,
+                'announcement_type': instance.announcement_type,
+                'display_location': instance.display_location,
+                'is_active': instance.is_active,
+                'start_at': instance.start_at.isoformat() if instance.start_at else None,
+                'end_at': instance.end_at.isoformat() if instance.end_at else None,
+                'scheduled_window_text': instance.scheduled_window_text,
+                'priority': instance.priority,
+                'link_url': instance.link_url,
+                'link_text': instance.link_text,
+                'is_dismissible': instance.is_dismissible,
+            },
+        )
+        title = instance.title
+        instance.delete()
+        return Response({
+            'message': f'Announcement "{title}" moved to the Recycle Bin.',
+            'recycle_bin_entry_id': entry.id,
+        }, status=status.HTTP_200_OK)
+
+
+# ============================================================================
+# Promotional Banners & Offer Ribbons (Admin CRUD)
+# ============================================================================
+
+@method_decorator(never_cache, name='dispatch')
+class PromotionalBannerListCreateView(generics.ListCreateAPIView):
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+    serializer_class = PromotionalBannerSerializer
+    pagination_class = None
+
+    def get_queryset(self):
+        return PromotionalBanner.objects.all().order_by('-priority', '-updated_at', '-id')
+
+
+@method_decorator(never_cache, name='dispatch')
+class PromotionalBannerDetailView(generics.RetrieveUpdateDestroyAPIView):
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+    serializer_class = PromotionalBannerSerializer
+    queryset = PromotionalBanner.objects.all()
+
+    def destroy(self, request, *args, **kwargs):
+        from apps.recycle_bin.services import record_recycle_entry
+        instance = self.get_object()
+        label = instance.title or instance.promo_text[:80]
+        entry = record_recycle_entry(
+            item_type='BANNER',
+            original_id=instance.id,
+            item_name=label,
+            original_section='Promotional Banners',
+            deleted_by=request.admin_user.get('username', 'admin'),
+            metadata={
+                'title': instance.title,
+                'promo_text': instance.promo_text,
+                'link_url': instance.link_url,
+                'link_text': instance.link_text,
+                'display_location': instance.display_location,
+                'bg_style': instance.bg_style,
+                'is_active': instance.is_active,
+                'priority': instance.priority,
+                'start_at': instance.start_at.isoformat() if instance.start_at else None,
+                'end_at': instance.end_at.isoformat() if instance.end_at else None,
+                'timer_enabled': instance.timer_enabled,
+                'expires_at': instance.expires_at.isoformat() if instance.expires_at else None,
+                'hide_when_expired': instance.hide_when_expired,
+            },
+        )
+        instance.delete()
+        return Response({
+            'message': f'Banner "{label}" moved to the Recycle Bin.',
+            'recycle_bin_entry_id': entry.id,
+        }, status=status.HTTP_200_OK)

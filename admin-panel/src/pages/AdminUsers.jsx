@@ -143,7 +143,7 @@ export default function AdminUsers() {
   const deactivateUser = (username) => {
     setDeleteDialog({
       title: 'Confirm Deletion',
-      message: `Are you sure you want to deactivate administrator "${username}"? They will no longer be able to sign in, and audit history will be preserved. You will have 30 seconds to undo this operation after confirmation.`,
+      message: `Are you sure you want to deactivate administrator "${username}"? They will no longer be able to sign in, and audit history will be preserved.`,
       confirmText: 'Yes, Delete',
       onConfirm: async () => {
         setBusy(true);
@@ -204,7 +204,7 @@ export default function AdminUsers() {
   const deleteRole = (role) => {
     setDeleteDialog({
       title: 'Confirm Deletion',
-      message: `Are you sure you want to delete the "${role.name}" role? You will have 30 seconds to undo this operation after confirmation.`,
+      message: `Are you sure you want to delete the "${role.name}" role?`,
       confirmText: 'Yes, Delete',
       onConfirm: async () => {
         setBusy(true);
