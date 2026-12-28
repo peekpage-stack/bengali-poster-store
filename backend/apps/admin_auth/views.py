@@ -76,9 +76,9 @@ class AdminCsrfTokenView(APIView):
 class AdminCaptchaChallengeView(APIView):
     """
     GET /api/admin-portal/captcha/
-    Generates an interactive symbol-selection CAPTCHA challenge for the
-    Admin Panel login page. Passing ?previous_challenge_id=<id> invalidates
-    the previous challenge immediately.
+    Generates a calculation (math) CAPTCHA challenge for the Admin Panel
+    login page. Passing ?previous_challenge_id=<id> invalidates the previous
+    challenge immediately.
     """
     authentication_classes = []
     permission_classes = [AllowAny]
@@ -173,12 +173,12 @@ class AdminLoginView(APIView):
 
         client_ip = ClientIdentityResolver.get_trusted_client_ip(request)
 
-        # Validate interactive CAPTCHA server-side BEFORE checking credentials
+        # Validate calculation CAPTCHA server-side BEFORE checking credentials
         captcha_id = request.data.get('captcha_id')
-        captcha_selection = request.data.get('captcha_selection')
+        captcha_answer = request.data.get('captcha_answer')
         captcha_ok, captcha_code, captcha_error = verify_admin_captcha(
             captcha_id,
-            captcha_selection,
+            captcha_answer,
             client_ip,
         )
         if not captcha_ok:

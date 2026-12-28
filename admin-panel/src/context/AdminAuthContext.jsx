@@ -38,10 +38,10 @@ export function AdminAuthProvider({ children }) {
     return () => window.removeEventListener('admin:unauthorized', handleUnauthorized);
   }, []);
 
-  const login = async ({ username, password, captchaId, captchaSelection }) => {
+  const login = async ({ username, password, captchaId, captchaAnswer }) => {
     const result = await adminAuthApi.login(username.trim(), password, {
       challengeId: captchaId,
-      selectedIds: captchaSelection,
+      answer: captchaAnswer,
     });
     if (!result.admin?.username) {
       throw new Error('The login response did not include a valid administrator account.');

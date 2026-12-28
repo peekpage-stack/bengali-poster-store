@@ -8,7 +8,7 @@ export default function AdminLogin() {
   const navigate = useNavigate();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [captcha, setCaptcha] = useState({ challengeId: '', selectedIds: [], isComplete: false });
+  const [captcha, setCaptcha] = useState({ challengeId: '', answer: '', isComplete: false });
   const [captchaReset, setCaptchaReset] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -32,7 +32,7 @@ export default function AdminLogin() {
         username,
         password,
         captchaId: captcha.challengeId,
-        captchaSelection: captcha.selectedIds,
+        captchaAnswer: captcha.answer,
       });
       navigate('/', { replace: true });
     } catch (err) {

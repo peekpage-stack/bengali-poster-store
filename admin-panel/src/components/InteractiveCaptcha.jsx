@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, LoaderCircle, RefreshCw, ShieldCheck } from 'lucide-react';
+import { LoaderCircle, RefreshCw, ShieldCheck } from 'lucide-react';
 import { adminAuthApi } from '../services/adminAuthApi';
 
 /**
- * Interactive server-verified symbol-selection CAPTCHA for Admin Panel login.
+ * Server-verified calculation (math) CAPTCHA for Admin Panel login.
  * Never receives or stores correct answers on the client.
  */
 export default function InteractiveCaptcha({
@@ -12,32 +12,34 @@ export default function InteractiveCaptcha({
   disabled = false,
 }) {
   const [challenge, setChallenge] = useState(null);
-  const [selectedIds, setSelectedIds] = useState([]);
+  const [answer, setAnswer] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [expiresAt, setExpiresAt] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const emitChange = useCallback((nextChallengeId, nextSelected, targetCount) => {
+  const emitChange = useCallback((nextChallengeId, nextAnswer, expired = false) => {
+    const trimmed = String(nextAnswer ?? '').trim();
+    const isValidInteger = /^-?\d+$/.test(trimmed);
     onChange?.({
       challengeId: nextChallengeId || '',
-      selectedIds: nextSelected,
-      isComplete: Boolean(nextChallengeId && nextSelected.length === targetCount && targetCount > 0),
+      answer: trimmed,
+      isComplete: Boolean(nextChallengeId && isValidInteger && !expired),
     });
   }, [onChange]);
 
   const loadChallenge = useCallback(async (previousId = '') => {
     setLoading(true);
     setLoadError('');
-    setSelectedIds([]);
-    emitChange('', [], 0);
+    setAnswer('');
+    emitChange('', '', false);
     try {
       const data = await adminAuthApi.getCaptchaChallenge(previousId);
       setChallenge(data);
       const ttlMs = Math.max(30, Number(data?.expires_in_seconds) || 180) * 1000;
       setExpiresAt(Date.now() + ttlMs);
       setNowMs(Date.now());
-      emitChange(data.challenge_id, [], Number(data.target_count) || 2);
+      emitChange(data.challenge_id, '', false);
     } catch (err) {
       setChallenge(null);
       setLoadError(
@@ -70,23 +72,19 @@ export default function InteractiveCaptcha({
 
   const remainingSeconds = expiresAt ? Math.max(0, Math.ceil((expiresAt - nowMs) / 1000)) : 0;
   const isExpired = Boolean(challenge && remainingSeconds === 0);
-  const targetCount = Number(challenge?.target_count) || 2;
 
-  const toggleTile = (tileId) => {
-    if (disabled || loading || isExpired || !challenge) return;
-    setSelectedIds((prev) => {
-      const exists = prev.includes(tileId);
-      let next;
-      if (exists) {
-        next = prev.filter((id) => id !== tileId);
-      } else if (prev.length < targetCount) {
-        next = [...prev, tileId];
-      } else {
-        next = [...prev.slice(1), tileId];
-      }
-      emitChange(challenge.challenge_id, next, targetCount);
-      return next;
-    });
+  useEffect(() => {
+    if (isExpired && challenge?.challenge_id) {
+      emitChange(challenge.challenge_id, answer, true);
+    }
+  }, [isExpired, challenge?.challenge_id, answer, emitChange]);
+
+  const handleAnswerChange = (e) => {
+    const raw = e.target.value;
+    // Allow only optional leading minus and digits
+    if (!/^-?\d*$/.test(raw)) return;
+    setAnswer(raw);
+    emitChange(challenge?.challenge_id || '', raw, isExpired);
   };
 
   return (
@@ -107,8 +105,8 @@ export default function InteractiveCaptcha({
           type="button"
           onClick={() => loadChallenge(challenge?.challenge_id || '')}
           disabled={loading || disabled}
-          title="Refresh CAPTCHA challenge"
-          aria-label="Refresh CAPTCHA challenge"
+          title="Refresh calculation challenge"
+          aria-label="Refresh calculation challenge"
           className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line bg-white text-muted transition-colors hover:bg-sand hover:text-ink disabled:opacity-50"
         >
           <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
@@ -120,50 +118,43 @@ export default function InteractiveCaptcha({
           {loadError}
         </div>
       ) : loading ? (
-        <div className="flex h-28 items-center justify-center rounded-lg border border-dashed border-line bg-white/70">
+        <div className="flex h-16 items-center justify-center rounded-lg border border-dashed border-line bg-white/70">
           <LoaderCircle size={20} className="animate-spin text-terracotta" />
         </div>
       ) : (
-        <div
-          className="grid grid-cols-3 gap-2"
-          role="group"
-          aria-label={challenge?.prompt || 'CAPTCHA symbol options'}
-        >
-          {(challenge?.options || []).map((option, idx) => {
-            const selected = selectedIds.includes(option.id);
-            return (
-              <button
-                key={option.id}
-                type="button"
-                onClick={() => toggleTile(option.id)}
-                disabled={disabled || isExpired}
-                aria-pressed={selected}
-                aria-label={`Symbol option ${idx + 1}${selected ? ', selected' : ''}`}
-                className={`relative flex h-16 items-center justify-center rounded-lg border bg-white transition-all focus:outline-none focus:ring-2 focus:ring-terracotta/50 disabled:opacity-50 ${
-                  selected
-                    ? 'border-terracotta bg-terracotta/10 ring-2 ring-terracotta/40'
-                    : 'border-line hover:border-terracotta/60 hover:bg-sand/40'
-                }`}
-              >
-                <span
-                  className="pointer-events-none select-none flex items-center justify-center"
-                  dangerouslySetInnerHTML={{ __html: option.svg }}
-                />
-                {selected && (
-                  <span className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-terracotta text-white">
-                    <Check size={10} strokeWidth={3} />
-                  </span>
-                )}
-              </button>
-            );
-          })}
+        <div className="space-y-2.5">
+          <div
+            className="flex h-16 items-center justify-center overflow-hidden rounded-lg border border-line bg-[#FAF6F1] px-2 select-none"
+            aria-label="Calculation CAPTCHA image"
+          >
+            <div
+              className="pointer-events-none flex w-full max-w-[260px] items-center justify-center"
+              dangerouslySetInnerHTML={{ __html: challenge?.svg || '' }}
+            />
+          </div>
+
+          <div>
+            <label htmlFor="admin-captcha-answer" className="sr-only">
+              Calculation answer
+            </label>
+            <input
+              id="admin-captcha-answer"
+              name="captcha_answer"
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              disabled={disabled || isExpired}
+              value={answer}
+              onChange={handleAnswerChange}
+              placeholder="Enter your answer"
+              className="field h-11 w-full text-center font-serif text-base font-semibold tracking-wide"
+            />
+          </div>
         </div>
       )}
 
       <div className="flex items-center justify-between text-[11px] text-muted">
-        <span>
-          Selected: <strong className="text-ink">{selectedIds.length}/{targetCount}</strong>
-        </span>
+        <span>Type the exact number</span>
         <span className={isExpired ? 'font-semibold text-danger' : ''}>
           {isExpired
             ? 'Expired — click refresh'

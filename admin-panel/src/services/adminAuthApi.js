@@ -11,7 +11,7 @@ export const adminAuthApi = {
     const payload = { username, password };
     if (captcha?.challengeId) {
       payload.captcha_id = captcha.challengeId;
-      payload.captcha_selection = Array.isArray(captcha.selectedIds) ? captcha.selectedIds : [];
+      payload.captcha_answer = captcha.answer ?? '';
     }
     const response = await api.post('/admin-portal/login/', payload);
     return response.data;
