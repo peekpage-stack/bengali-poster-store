@@ -99,6 +99,9 @@ if APP_ENV == 'production' and (
     raise ImproperlyConfigured('Set a unique DJANGO_SECRET_KEY of at least 50 characters in production.')
 SECRET_KEY = configured_secret_key or secrets.token_urlsafe(50)
 
+
+#ngrok added for testin
+
 ALLOWED_HOSTS = list(dict.fromkeys([
     *env_list(
         'DJANGO_ALLOWED_HOSTS',
