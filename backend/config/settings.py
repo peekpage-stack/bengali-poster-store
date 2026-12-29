@@ -12,6 +12,13 @@ from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# Always load .env without overriding variables injected by aaPanel/systemd
+load_dotenv(BASE_DIR / '.env', override=False)
+
+RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "")
+RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET", "")
+RAZORPAY_WEBHOOK_SECRET = os.getenv("RAZORPAY_WEBHOOK_SECRET", "")
+
 
 def env_bool(name, default):
     value = os.getenv(name)
@@ -46,9 +53,6 @@ def env_list(name, default=()):
         return list(default)
     return [entry.strip() for entry in value.split(',') if entry.strip()]
 
-
-if os.getenv('APP_ENV', 'development').strip().lower() == 'development':
-    load_dotenv(BASE_DIR / '.env')
 
 APP_ENV = os.getenv('APP_ENV', 'development').strip().lower()
 if APP_ENV not in {'development', 'production'}:
@@ -95,23 +99,13 @@ if APP_ENV == 'production' and (
     raise ImproperlyConfigured('Set a unique DJANGO_SECRET_KEY of at least 50 characters in production.')
 SECRET_KEY = configured_secret_key or secrets.token_urlsafe(50)
 
-ALLOWED_HOSTS = [
-    "127.0.0.1",
-    "localhost",
-    "100.76.116.53",
-]
-
-CORS_ALLOWED_ORIGINS = [
-    "http://100.76.116.53:8081",
-    "http://100.76.116.53:8787",
-]
-
-CSRF_TRUSTED_ORIGINS = [
-    "http://100.76.116.53:8081",
-    "http://100.76.116.53:8787",
-]
-
-CORS_ALLOW_CREDENTIALS = True
+ALLOWED_HOSTS = list(dict.fromkeys([
+    *env_list(
+        'DJANGO_ALLOWED_HOSTS',
+        ['127.0.0.1', 'localhost', '100.76.116.53','.ngrok-free.dev'],
+    ),
+    *(['.trycloudflare.com'] if APP_ENV == 'development' else []),
+]))
 if APP_ENV == 'production' and (
     not ALLOWED_HOSTS or any('*' in host for host in ALLOWED_HOSTS)
 ):
@@ -126,9 +120,9 @@ if APP_ENV == 'production':
             'Set a separate ADMIN_JWT_SIGNING_KEY of at least 50 characters in production.'
         )
 else:
-    ADMIN_JWT_SIGNING_KEY = os.getenv(
-        'ADMIN_JWT_SIGNING_KEY',
-        f'{SECRET_KEY}:admin-development-only',
+    ADMIN_JWT_SIGNING_KEY = (
+        os.getenv('ADMIN_JWT_SIGNING_KEY', '').strip()
+        or f'{SECRET_KEY}:admin-development-only'
     )
 ADMIN_ACCESS_TOKEN_LIFETIME_MINUTES = env_int(
     'ADMIN_ACCESS_TOKEN_LIFETIME_MINUTES',
@@ -366,11 +360,11 @@ MAX_PRODUCT_IMAGE_PIXELS = env_int(
 
 CUSTOMER_FRONTEND_URL = frontend_origin(
     'CUSTOMER_FRONTEND_URL',
-    'http://localhost:5173',
+    'http://100.76.116.53:8081',
 )
 ADMIN_FRONTEND_URL = frontend_origin(
     'ADMIN_FRONTEND_URL',
-    'http://localhost:5174',
+    'http://100.76.116.53:8787',
 )
 if APP_ENV == 'production' and (
     not os.getenv('CUSTOMER_FRONTEND_URL') or not os.getenv('ADMIN_FRONTEND_URL')
@@ -378,17 +372,39 @@ if APP_ENV == 'production' and (
     raise ImproperlyConfigured(
         'CUSTOMER_FRONTEND_URL and ADMIN_FRONTEND_URL must be set in production.'
     )
-CORS_ALLOWED_ORIGINS = [CUSTOMER_FRONTEND_URL, ADMIN_FRONTEND_URL]
+
+LOCAL_DEV_ORIGINS = [
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'http://localhost:5174',
+    'http://127.0.0.1:5174',
+] if APP_ENV == 'development' else []
+
+CORS_ALLOWED_ORIGINS = list(dict.fromkeys([
+    CUSTOMER_FRONTEND_URL,
+    ADMIN_FRONTEND_URL,
+    *LOCAL_DEV_ORIGINS,
+    *env_list('EXTRA_CORS_ALLOWED_ORIGINS', []),
+]))
 CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOW_CREDENTIALS = True
-CORS_ALLOW_HEADERS = [*default_headers, 'idempotency-key']
+CORS_ALLOW_HEADERS = list(dict.fromkeys([
+    *default_headers,
+    'authorization',
+    'content-type',
+    'x-csrftoken',
+    'idempotency-key',
+]))
 CORS_EXPOSE_HEADERS = [
     'X-Low-Stock-Threshold',
     'Retry-After',
     'X-RateLimit-Limit',
     'X-RateLimit-Remaining',
 ]
-CSRF_TRUSTED_ORIGINS = CORS_ALLOWED_ORIGINS
+CSRF_TRUSTED_ORIGINS = list(dict.fromkeys([
+    *CORS_ALLOWED_ORIGINS,
+    *env_list('EXTRA_CSRF_TRUSTED_ORIGINS', []),
+]))
 
 EMAIL_BACKEND = os.getenv(
     'EMAIL_BACKEND',
@@ -438,9 +454,9 @@ if APP_ENV == 'production':
     except ValidationError as error:
         raise ImproperlyConfigured('DEFAULT_FROM_EMAIL must contain a valid sender address.') from error
 
-SECURE_SSL_REDIRECT = APP_ENV == 'production'
-SESSION_COOKIE_SECURE = APP_ENV == 'production'
-CSRF_COOKIE_SECURE = APP_ENV == 'production'
+SECURE_SSL_REDIRECT = env_bool('SECURE_SSL_REDIRECT', APP_ENV == 'production')
+SESSION_COOKIE_SECURE = env_bool('SESSION_COOKIE_SECURE', APP_ENV == 'production')
+CSRF_COOKIE_SECURE = env_bool('CSRF_COOKIE_SECURE', APP_ENV == 'production')
 SESSION_COOKIE_SAMESITE = 'Lax'
 CSRF_COOKIE_SAMESITE = 'Lax'
 CSRF_COOKIE_HTTPONLY = True

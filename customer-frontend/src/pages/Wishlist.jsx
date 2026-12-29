@@ -37,7 +37,7 @@ export default function Wishlist() {
     <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-surface pb-16 sm:pb-24">
       <section className="relative border-b border-surface-container bg-gradient-to-b from-surface-container-low/80 to-surface py-7 sm:py-10">
         <div className="pointer-events-none absolute inset-0 paper-grain opacity-60" aria-hidden="true" />
-        <div className="relative mx-auto flex w-full max-w-7xl flex-col justify-between gap-4 px-4 sm:flex-row sm:items-end sm:px-8 lg:px-12">
+        <div className="relative atelier-container flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
           <div className="space-y-1.5">
             <div className="atelier-badge bg-tertiary/10 px-3 py-1 text-tertiary">
               <Heart className="h-3 w-3 fill-current" />
@@ -56,7 +56,7 @@ export default function Wishlist() {
         </div>
       </section>
 
-      <div className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-8 sm:py-12 lg:px-12">
+      <div className="atelier-container py-8 sm:py-10">
         {wishlist.length === 0 ? (
           <div className="mx-auto max-w-md space-y-5 rounded-3xl border border-surface-container bg-surface-container-low p-10 text-center shadow-subtle sm:p-14">
             <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-tertiary/20 bg-tertiary/10 text-tertiary animate-float-slow">
@@ -77,7 +77,7 @@ export default function Wishlist() {
             </Link>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4 2xl:grid-cols-5">
             {wishlist.map((product, idx) => {
               const options = getAvailableSizeOptions(product);
               const livePrices = options.map((opt) => (

@@ -3,8 +3,10 @@ export const CUSTOMER_TOKEN_KEY = 'peekpage_auth_token';
 export const CUSTOMER_REFRESH_KEY = 'peekpage_auth_refresh';
 
 export const GUEST_CART_KEY = 'peekpage_guest_cart';
+export const GUEST_CART_SELECTION_KEY = 'peekpage_guest_cart_selection';
 export const GUEST_COUPON_KEY = 'peekpage_guest_coupon';
 export const GUEST_WISHLIST_KEY = 'peekpage_guest_wishlist';
+export const CHECKOUT_SESSION_KEY = 'peekpage_checkout_session';
 
 const LEGACY_CUSTOMER_KEYS = [
   'banglacanvas_auth_user',

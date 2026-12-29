@@ -31,7 +31,7 @@ export function ProductCardSkeleton() {
   );
 }
 
-export function ProductGridSkeleton({ count = 8, className = 'grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-4' }) {
+export function ProductGridSkeleton({ count = 8, className = 'grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4 2xl:grid-cols-5 3xl:grid-cols-6' }) {
   return (
     <div className={className} role="status" aria-label="Loading posters">
       {Array.from({ length: count }).map((_, idx) => (

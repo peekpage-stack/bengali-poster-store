@@ -1,14 +1,19 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Heart, Eye, ShoppingBag, Check, Sparkles } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Heart, Eye, ShoppingBag, Check, Sparkles, Zap } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
 import { evaluatePosterPricing, formatINRPrice, getAvailableSizeOptions } from '../utils/posterPricing';
 
 export default function ProductCard({ product, onQuickView = null, collectionSlug = null }) {
-  const { addToCart, globalPricingTable } = useCart();
+  const navigate = useNavigate();
+  const { isAuthenticated } = useAuth();
+  const { addToCart, startBuyNow, globalPricingTable } = useCart();
   const { toggleWishlist, isInWishlist } = useWishlist();
   const [addedNotice, setAddedNotice] = useState(false);
+  const [buyingNow, setBuyingNow] = useState(false);
+  const [buyNowError, setBuyNowError] = useState('');
   const [heartKey, setHeartKey] = useState(0);
   const [imageFailed, setImageFailed] = useState(false);
 
@@ -49,9 +54,12 @@ export default function ProductCard({ product, onQuickView = null, collectionSlu
     return { id: 'A4', name: 'A4', dimensions: '21 × 29.7 cm (8.3 × 11.7 in)' };
   })();
 
+  const isOutOfStock = product.stock !== undefined && product.stock !== null && Number(product.stock) <= 0;
+
   const handleQuickAdd = (e) => {
     e.preventDefault();
     e.stopPropagation();
+    if (isOutOfStock) return;
     const res = addToCart(product, {
       size: defaultSizeOption,
       quantity: 1,
@@ -59,6 +67,30 @@ export default function ProductCard({ product, onQuickView = null, collectionSlu
     if (res?.success !== false) {
       setAddedNotice(true);
       setTimeout(() => setAddedNotice(false), 1800);
+    }
+  };
+
+  const handleBuyNow = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (buyingNow || isOutOfStock) return;
+    setBuyingNow(true);
+    setBuyNowError('');
+    const res = startBuyNow(product, {
+      size: defaultSizeOption,
+      quantity: 1,
+      collectionId: product.collectionPricing?.collection_id || null,
+      collectionName: product.collectionPricing?.collection_name || '',
+    });
+    if (!res?.success) {
+      setBuyingNow(false);
+      setBuyNowError(res?.error || 'Could not start checkout for this item.');
+      return;
+    }
+    if (!isAuthenticated) {
+      navigate('/login?redirect=/checkout', { state: { from: '/checkout', buyNow: true } });
+    } else {
+      navigate('/checkout');
     }
   };
 
@@ -239,12 +271,15 @@ export default function ProductCard({ product, onQuickView = null, collectionSlu
             <button
               type="button"
               onClick={handleQuickAdd}
+              disabled={isOutOfStock}
               aria-label={
-                addedNotice
-                  ? `Added ${product.title} to bag`
-                  : `Add ${product.title} in ${defaultSizeOption.id} size to bag`
+                isOutOfStock
+                  ? `${product.title} is out of stock`
+                  : addedNotice
+                    ? `Added ${product.title} to bag`
+                    : `Add ${product.title} in ${defaultSizeOption.id} size to bag`
               }
-              className={`btn-atelier-cta flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 font-label text-[11px] font-semibold tracking-wide focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1 sm:flex-initial sm:px-3.5 sm:text-xs ${
+              className={`btn-atelier-cta flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 font-label text-[11px] font-semibold tracking-wide disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1 sm:flex-initial sm:px-3.5 sm:text-xs ${
                 addedNotice ? 'btn-atelier-success' : ''
               }`}
             >
@@ -256,12 +291,25 @@ export default function ProductCard({ product, onQuickView = null, collectionSlu
               ) : (
                 <>
                   <ShoppingBag className="h-3.5 w-3.5" />
-                  <span>Add {defaultSizeOption.id}</span>
+                  <span>{isOutOfStock ? 'Sold Out' : `Add ${defaultSizeOption.id}`}</span>
                 </>
               )}
             </button>
           </div>
         </div>
+        <button
+          type="button"
+          onClick={handleBuyNow}
+          disabled={isOutOfStock || buyingNow}
+          aria-label={`Buy ${product.title} now in ${defaultSizeOption.id} size`}
+          className="mt-2 flex h-8 w-full items-center justify-center gap-1.5 rounded-xl border border-ink/80 bg-ink px-3 font-label text-[11px] font-semibold tracking-wide text-surface transition-all hover:bg-primary hover:border-primary active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1"
+        >
+          <Zap className="h-3 w-3" />
+          <span>{isOutOfStock ? 'Unavailable' : buyingNow ? 'Opening Checkout…' : 'Buy Now'}</span>
+        </button>
+        {buyNowError && (
+          <p className="mt-1 font-label text-[10px] text-error" role="alert">{buyNowError}</p>
+        )}
       </div>
     </article>
   );

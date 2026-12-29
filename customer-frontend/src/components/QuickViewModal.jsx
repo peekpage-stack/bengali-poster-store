@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { ArrowRight, Check, Heart, ShoppingBag, Sparkles, X } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ArrowRight, Check, Heart, Minus, Plus, ShoppingBag, Sparkles, X, Zap } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
 import { FRAME_FINISHES, MAT_OPTIONS, productsApi } from '../services/api';
@@ -11,9 +12,14 @@ import {
   getMinOrderQuantity,
 } from '../utils/posterPricing';
 
-function QuickViewContent({ product, onClose }) {
-  const { addToCart, globalPricingTable, getStandardCartQtyForSize } = useCart();
+function QuickViewContent({ product, collectionId = null, collectionName = '', onClose }) {
+  const navigate = useNavigate();
+  const { isAuthenticated } = useAuth();
+  const { addToCart, startBuyNow, globalPricingTable, getStandardCartQtyForSize } = useCart();
   const { toggleWishlist, isInWishlist } = useWishlist();
+
+  const effectiveCollectionId = collectionId || product.collectionPricing?.collection_id || null;
+  const effectiveCollectionName = collectionName || product.collectionPricing?.collection_name || '';
 
   const fallbackSizes = getAvailableSizeOptions(product);
   const initialSizeId = (fallbackSizes.find((s) => s.id === 'A4') || fallbackSizes[0])?.id || 'A4';
@@ -21,13 +27,16 @@ function QuickViewContent({ product, onClose }) {
   const [purchaseOptions, setPurchaseOptions] = useState(null);
   const [selectedSizeId, setSelectedSizeId] = useState(initialSizeId);
   const [isFramed, setIsFramed] = useState(false);
+  const [quantity, setQuantity] = useState(() => getMinOrderQuantity(product, initialSizeId));
   const [added, setAdded] = useState(false);
+  const [buyingNow, setBuyingNow] = useState(false);
+  const [actionError, setActionError] = useState('');
   const [imageFailed, setImageFailed] = useState(false);
 
   // Fetch authoritative size & frame pricing options from Django backend
   useEffect(() => {
     let active = true;
-    productsApi.getPurchaseOptions(product.id)
+    productsApi.getPurchaseOptions(product.id, effectiveCollectionId)
       .then((opts) => {
         if (!active || !opts) return;
         setPurchaseOptions(opts);
@@ -41,7 +50,7 @@ function QuickViewContent({ product, onClose }) {
         // Fallback to product payload fields if purchase-options endpoint fails
       });
     return () => { active = false; };
-  }, [product.id, initialSizeId]);
+  }, [product.id, initialSizeId, effectiveCollectionId]);
 
   useEffect(() => {
     const handleKey = (e) => {
@@ -109,13 +118,21 @@ function QuickViewContent({ product, onClose }) {
     setSelectedSizeId(size.id);
     if (isFramed && !size.allowFramed && size.allowUnframed) setIsFramed(false);
     if (!isFramed && !size.allowUnframed && size.allowFramed) setIsFramed(true);
+    const nextMin = getMinOrderQuantity(product, size.id);
+    setQuantity((prev) => Math.max(nextMin, prev));
+    setActionError('');
     setImageFailed(false);
   };
 
-  const handleAdd = () => {
-    if (!selectedSize) return;
+  const isOutOfStock = product.stock !== undefined && product.stock !== null && Number(product.stock) <= 0;
+  const maxQty = product.stock !== undefined && product.stock !== null && Number(product.stock) > 0
+    ? Math.min(500, Number(product.stock))
+    : 500;
+  const safeQuantity = Math.max(minQty, Math.min(maxQty, quantity));
+
+  const buildSelectionOptions = () => {
     const frameName = selectedSize.frameTypeName || 'Standard Frame';
-    const res = addToCart(product, {
+    return {
       size: selectedSize,
       frame: effectiveIsFramed
         ? { id: frameName, name: frameName, price: Number(selectedSize.framePrice || 0) }
@@ -123,15 +140,47 @@ function QuickViewContent({ product, onClose }) {
       mat: MAT_OPTIONS[0],
       isFramed: effectiveIsFramed,
       framePrice: effectiveIsFramed ? Number(selectedSize.framePrice || 0) : 0,
-      unitPriceOverride: effectiveIsFramed ? framedUnitPrice : undefined,
+      collectionId: effectiveCollectionId,
+      collectionName: effectiveCollectionName,
+      pricingSource: effectiveCollectionId ? 'COLLECTION' : undefined,
+      unitPriceOverride: (effectiveIsFramed || effectiveCollectionId) ? displayUnitPrice : undefined,
+      appliedTierLabel: effectiveCollectionName ? `Collection: ${effectiveCollectionName}` : undefined,
       imageOverride: activeDisplayImage,
-      quantity: minQty,
+      quantity: safeQuantity,
+    };
+  };
+
+  const handleAdd = () => {
+    if (!selectedSize || isOutOfStock) return;
+    setActionError('');
+    const res = addToCart(product, {
+      ...buildSelectionOptions(),
       openDrawer: false,
       showToast: true,
     });
     if (res?.success) {
       setAdded(true);
       setTimeout(() => setAdded(false), 1600);
+    } else if (res?.error) {
+      setActionError(res.error);
+    }
+  };
+
+  const handleBuyNow = () => {
+    if (!selectedSize || buyingNow || isOutOfStock) return;
+    setActionError('');
+    setBuyingNow(true);
+    const res = startBuyNow(product, buildSelectionOptions());
+    if (!res?.success) {
+      setBuyingNow(false);
+      setActionError(res?.error || 'Could not start Buy Now checkout.');
+      return;
+    }
+    onClose?.();
+    if (!isAuthenticated) {
+      navigate('/login?redirect=/checkout', { state: { from: '/checkout', buyNow: true } });
+    } else {
+      navigate('/checkout');
     }
   };
 
@@ -148,7 +197,7 @@ function QuickViewContent({ product, onClose }) {
         aria-hidden="true"
       />
 
-      <div className="relative z-10 max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-3xl border border-surface-container bg-surface shadow-2xl animate-in zoom-in-95">
+      <div className="relative z-10 max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-3xl border border-outline-variant/70 bg-surface shadow-2xl animate-in zoom-in-95">
         <button
           type="button"
           onClick={onClose}
@@ -353,13 +402,47 @@ function QuickViewContent({ product, onClose }) {
               </div>
             </div>
 
-            {/* Action Buttons */}
+            {/* Quantity & Action Buttons */}
             <div className="space-y-2.5 pt-2">
+              {actionError && (
+                <p className="rounded-lg border border-error/20 bg-error/10 px-3 py-1.5 font-label text-xs text-error" role="alert">
+                  {actionError}
+                </p>
+              )}
+              <div className="flex items-center justify-between gap-3">
+                <span className="font-label text-[11px] font-bold uppercase tracking-wider text-on-surface">
+                  Quantity
+                </span>
+                <div className="flex items-center rounded-xl border border-surface-container bg-surface-container-low p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setQuantity(Math.max(minQty, safeQuantity - 1))}
+                    disabled={safeQuantity <= minQty || isOutOfStock}
+                    aria-label="Decrease quantity"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-on-surface hover:bg-surface disabled:opacity-40"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="w-9 text-center font-label text-xs font-bold text-on-surface">
+                    {safeQuantity}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setQuantity(Math.min(maxQty, safeQuantity + 1))}
+                    disabled={safeQuantity >= maxQty || isOutOfStock}
+                    aria-label="Increase quantity"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-on-surface hover:bg-surface disabled:opacity-40"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={handleAdd}
-                  disabled={!selectedSize}
+                  disabled={!selectedSize || isOutOfStock}
                   className={`btn-atelier-cta flex flex-1 items-center justify-center gap-2 rounded-xl px-5 py-3 font-label text-xs font-semibold tracking-wider disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 sm:text-sm ${
                     added ? 'btn-atelier-success' : ''
                   }`}
@@ -372,7 +455,7 @@ function QuickViewContent({ product, onClose }) {
                   ) : (
                     <>
                       <ShoppingBag className="h-4 w-4" />
-                      <span>Add {selectedSize?.name || ''} ({effectiveIsFramed ? 'Framed' : 'Unframed'})</span>
+                      <span>{isOutOfStock ? 'Out of Stock' : `Add ${selectedSize?.name || ''} (${effectiveIsFramed ? 'Framed' : 'Unframed'})`}</span>
                     </>
                   )}
                 </button>
@@ -390,6 +473,22 @@ function QuickViewContent({ product, onClose }) {
                   <Heart className={`h-4 w-4 ${isFavorited ? 'fill-current animate-heart-pop' : ''}`} />
                 </button>
               </div>
+
+              <button
+                type="button"
+                onClick={handleBuyNow}
+                disabled={!selectedSize || isOutOfStock || buyingNow}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-ink bg-ink px-5 py-3 font-label text-xs font-semibold tracking-wider text-surface transition-all hover:bg-primary hover:border-primary active:scale-[0.99] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 sm:text-sm"
+              >
+                <Zap className="h-4 w-4" />
+                <span>
+                  {isOutOfStock
+                    ? 'Out of Stock'
+                    : buyingNow
+                      ? 'Redirecting to Checkout…'
+                      : `Buy Now · ${formatINRPrice(displayUnitPrice * safeQuantity)}`}
+                </span>
+              </button>
 
               <Link
                 to={`/product/${product.id}`}
@@ -412,7 +511,15 @@ function QuickViewContent({ product, onClose }) {
  * select Unframed or Framed with live pricing & image preview, compare sizes,
  * save to wishlist, or add to bag without leaving the listing.
  */
-export default function QuickViewModal({ product, onClose }) {
+export default function QuickViewModal({ product, collectionId = null, collectionName = '', onClose }) {
   if (!product) return null;
-  return <QuickViewContent key={product.id} product={product} onClose={onClose} />;
+  return (
+    <QuickViewContent
+      key={`${product.id}-${collectionId || 'std'}`}
+      product={product}
+      collectionId={collectionId}
+      collectionName={collectionName}
+      onClose={onClose}
+    />
+  );
 }

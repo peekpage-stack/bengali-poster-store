@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { AlertCircle, ArrowLeft, Download, RefreshCw, ShoppingBag } from 'lucide-react';
+import { AlertCircle, ArrowLeft, CreditCard, Download, RefreshCw, ShoppingBag } from 'lucide-react';
 import CustomerRoute from '../components/CustomerRoute';
 import OrderStatusTimeline from '../components/OrderStatusTimeline';
 import DeliveryBoyAnimation from '../components/DeliveryBoyAnimation';
 import CourierTrackingCard from '../components/CourierTrackingCard';
 import OrderIdCopy from '../components/OrderIdCopy';
 import { useAuth } from '../context/AuthContext';
-import { ordersApi } from '../services/api';
+import apiClient, { getApiErrorMessage, ordersApi } from '../services/api';
 import { formatOrderAmount, formatOrderDate, getOrderStatusInfo } from '../utils/orderStatus';
+import { startRazorpayCheckout } from '../utils/startRazorpayCheckout';
 
 function getOrderError(error) {
   const status = error?.response?.status;
@@ -26,6 +27,8 @@ function OrderDetailsContent() {
   const validOrderId = /^(?:[1-9]\d*|PP-\d{4}-\d+)$/i.test(orderId);
   const [reloadVersion, setReloadVersion] = useState(0);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [retryingPay, setRetryingPay] = useState(false);
+  const [payMessage, setPayMessage] = useState('');
   const [request, setRequest] = useState({
     customerId: '',
     orderId: '',
@@ -80,19 +83,17 @@ function OrderDetailsContent() {
     };
   }, [customerId, orderId, reloadVersion, validOrderId]);
 
-  // Near-real-time status sync (20s polling while tab visible + refresh on tab focus)
+  // Event-driven refresh: no continuous polling; refresh once when returning to this tab
   useEffect(() => {
     if (!validOrderId) return undefined;
-    const refreshIfVisible = () => {
+    const refreshOnReturn = () => {
       if (document.visibilityState === 'visible') {
         setReloadVersion((version) => version + 1);
       }
     };
-    const timer = setInterval(refreshIfVisible, 20000);
-    document.addEventListener('visibilitychange', refreshIfVisible);
+    document.addEventListener('visibilitychange', refreshOnReturn);
     return () => {
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', refreshIfVisible);
+      document.removeEventListener('visibilitychange', refreshOnReturn);
     };
   }, [validOrderId]);
 
@@ -110,7 +111,7 @@ function OrderDetailsContent() {
   };
 
   return (
-    <section className="min-h-[60vh] page-x mx-auto max-w-5xl py-10 sm:py-14">
+    <section className="min-h-[60vh] atelier-container py-10 sm:py-12">
       <Link to="/my-orders" className="inline-flex items-center gap-2 text-xs font-semibold text-primary hover:underline">
         <ArrowLeft className="h-4 w-4" /> Back to My Orders
       </Link>
@@ -335,9 +336,81 @@ function OrderDetailsContent() {
                     <span>Order total</span><span>{formatOrderAmount(order.total_amount)}</span>
                   </div>
                 </div>
-                <p className="mt-3 text-xs leading-relaxed text-on-surface-variant">
-                  Order placement is not payment confirmation. This checkout does not record an online payment.
-                </p>
+                <div className="mt-3 space-y-1.5 text-xs text-on-surface-variant">
+                  <div className="flex justify-between gap-2">
+                    <span>Payment Method</span>
+                    <span className="font-semibold text-on-surface">
+                      {order.payment_method === 'COD' ? 'Cash on Delivery (COD)' : 'Prepaid (Razorpay)'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span>Payment Status</span>
+                    <span className={`font-semibold ${['PAID', 'CAPTURED', 'COLLECTED'].includes(order.payment_status) ? 'text-emerald-700' : 'text-amber-800'}`}>
+                      {order.payment_method === 'COD' && order.payment_status === 'PENDING'
+                        ? 'Payment Pending – Pay on Delivery'
+                        : (order.payment_status_display || order.payment_status || 'Pending')}
+                    </span>
+                  </div>
+                  {order.razorpay_payment_id && (
+                    <div className="flex justify-between gap-2">
+                      <span>Payment ID</span>
+                      <span className="font-mono text-on-surface">{order.razorpay_payment_id}</span>
+                    </div>
+                  )}
+                  {order.razorpay_order_id && (
+                    <div className="flex justify-between gap-2">
+                      <span>Razorpay Order</span>
+                      <span className="font-mono text-on-surface">{order.razorpay_order_id}</span>
+                    </div>
+                  )}
+                </div>
+                {payMessage && (
+                  <p className="mt-2 rounded-lg bg-surface px-3 py-2 text-[11px] font-medium text-on-surface">{payMessage}</p>
+                )}
+                {order.payment_method !== 'COD'
+                  && ['PENDING', 'FAILED'].includes((order.payment_status || 'PENDING').toUpperCase())
+                  && !['CANCELLED', 'REFUNDED'].includes((order.status || '').toUpperCase()) && (
+                  <button
+                    type="button"
+                    disabled={retryingPay}
+                    onClick={async () => {
+                      setPayMessage('');
+                      setRetryingPay(true);
+                      await startRazorpayCheckout({
+                        api: apiClient,
+                        dbOrderId: order.id,
+                        customer: {
+                          name: order.full_name || user?.fullName || '',
+                          email: user?.email || '',
+                          contact: order.phone || user?.phone || '',
+                        },
+                        onSuccess: () => {
+                          setRetryingPay(false);
+                          setPayMessage('Payment verified successfully!');
+                          refresh();
+                        },
+                        onFailure: (err) => {
+                          setRetryingPay(false);
+                          setPayMessage(err?.response ? getApiErrorMessage(err) : (err?.message || 'Payment failed. Please retry.'));
+                        },
+                        onDismiss: () => {
+                          setRetryingPay(false);
+                        },
+                      });
+                    }}
+                    className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-on-primary hover:bg-primary-hover disabled:opacity-50"
+                  >
+                    <CreditCard className="h-3.5 w-3.5" />
+                    {retryingPay ? 'Opening Razorpay…' : 'Retry Payment'}
+                  </button>
+                )}
+                  <Link
+                    to="/payment-history"
+                    className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-surface-container bg-surface px-4 py-2 text-xs font-semibold text-on-surface hover:bg-surface-container"
+                  >
+                    <CreditCard className="h-3.5 w-3.5 text-primary" />
+                    View Payment History
+                  </Link>
               </section>
 
               <section className="rounded-2xl border border-surface-container bg-surface-container-lowest p-4 sm:p-5">

@@ -114,7 +114,7 @@ export default function Collections() {
 
       <section className="relative border-b border-surface-container bg-gradient-to-b from-surface-container-low/80 to-surface py-8 sm:py-12">
         <div className="pointer-events-none absolute inset-0 paper-grain opacity-65" aria-hidden="true" />
-        <div className="relative mx-auto w-full max-w-7xl px-4 sm:px-8 lg:px-12">
+        <div className="relative atelier-container">
           <div className="max-w-3xl space-y-2.5 animate-hero-rise">
             <div className="atelier-badge bg-primary/10 px-3 py-1 text-primary">
               <Sparkles className="h-3 w-3" />
@@ -130,7 +130,7 @@ export default function Collections() {
         </div>
       </section>
 
-      <div className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-8 sm:py-12 lg:px-12">
+      <div className="atelier-container py-8 sm:py-10">
         {loading ? (
           <div className="grid grid-cols-1 gap-6 md:grid-cols-2 sm:gap-8" role="status" aria-label="Loading collections">
             {[0, 1, 2, 3].map((idx) => (
@@ -152,7 +152,7 @@ export default function Collections() {
             No active poster categories are available yet.
           </p>
         ) : (
-          <div className="grid grid-cols-1 gap-6 md:grid-cols-2 sm:gap-8">
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3 sm:gap-7">
             {collections.map((col, idx) => {
               const bundlePrice = Number(col.bundle_price || 0);
               const origTotal = Number(col.original_total_price || 0);

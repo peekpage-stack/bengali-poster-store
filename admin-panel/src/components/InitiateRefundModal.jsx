@@ -92,11 +92,16 @@ export default function InitiateRefundModal({ transaction, onClose, onRefundProc
           <div className="mt-4 rounded bg-success/10 p-4 text-sm text-success border border-success/20 space-y-2">
             <div className="flex items-center gap-2 font-semibold">
               <CheckCircle2 size={18} />
-              <span>Refund Processed & Confirmed</span>
+              <span>
+                {successResult.refund_status === 'COMPLETED'
+                  ? 'Refund Processed & Confirmed'
+                  : 'Refund Initiated (Awaiting Razorpay Webhook Confirmation)'}
+              </span>
             </div>
             <p className="text-xs text-ink/80">{successResult.message}</p>
             <div className="text-xs text-muted font-mono">
-              Gateway Txn ID: <strong className="text-ink">{successResult.refund_transaction_id}</strong>
+              Gateway Refund ID: <strong className="text-ink">{successResult.refund_transaction_id}</strong>
+              {successResult.gateway_status ? ` · Status: ${successResult.gateway_status}` : ''}
             </div>
             <div className="pt-2 flex justify-end">
               <button

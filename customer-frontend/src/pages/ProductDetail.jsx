@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useParams, Link, useSearchParams } from 'react-router-dom';
+import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Heart,
   ShoppingBag,
@@ -16,6 +16,7 @@ import {
   Sparkles,
   Minus,
   Plus,
+  Zap,
 } from 'lucide-react';
 import FrameVisualizer from '../components/FrameVisualizer';
 import ProductCard from '../components/ProductCard';
@@ -23,6 +24,7 @@ import QuickViewModal from '../components/QuickViewModal';
 import RevealOnScroll from '../components/RevealOnScroll';
 import SeoHead from '../components/SeoHead';
 import { PromotionalBannerStrip } from '../components/DynamicPromotionsAndNotices';
+import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
 import {
@@ -42,7 +44,9 @@ export default function ProductDetail() {
   const { id } = useParams();
   const [searchParams] = useSearchParams();
   const collectionContextSlug = searchParams.get('collection') || '';
-  const { addToCart, globalPricingTable, getStandardCartQtyForSize, priceRevision } = useCart();
+  const navigate = useNavigate();
+  const { isAuthenticated } = useAuth();
+  const { addToCart, startBuyNow, globalPricingTable, getStandardCartQtyForSize, priceRevision } = useCart();
   const { toggleWishlist, isInWishlist } = useWishlist();
 
   const [product, setProduct] = useState(null);
@@ -62,6 +66,8 @@ export default function ProductDetail() {
   const [activeTab, setActiveTab] = useState('provenance');
   const [copiedNotice, setCopiedNotice] = useState(false);
   const [addState, setAddState] = useState('idle'); // idle | loading | success
+  const [buyNowBusy, setBuyNowBusy] = useState(false);
+  const [buyNowError, setBuyNowError] = useState('');
   const [rippleKey, setRippleKey] = useState(0);
   const [pricePulseKey, setPricePulseKey] = useState(0);
   const [heartKey, setHeartKey] = useState(0);
@@ -278,33 +284,42 @@ export default function ProductDetail() {
     setPricePulseKey((k) => k + 1);
   };
 
-  const handleAddToCart = () => {
-    if (!isSelectedSizeValid || addState === 'loading') return;
-    setRippleKey((k) => k + 1);
-    setAddState('loading');
+  const isOutOfStock = product.stock !== undefined && product.stock !== null && Number(product.stock) <= 0;
+
+  const buildPurchaseOptions = () => {
     const effFramed = selectedCustomOption ? Boolean(selectedCustomOption.is_framed) : isFramed;
     const frameName = backendSizeEntry?.frame_type_name || purchaseOptions?.default_frame_type || 'Standard Frame';
+    return {
+      size: {
+        ...selectedSize,
+        dimensions: backendSizeEntry?.dimensions || selectedSize.dimensions || '',
+      },
+      frame: effFramed
+        ? { id: frameName, name: frameName, price: Number(backendSizeEntry?.frame_price || 0) }
+        : selectedFrame,
+      mat: selectedMat,
+      isFramed: effFramed,
+      framePrice: effFramed ? Number(backendSizeEntry?.frame_price || 0) : 0,
+      customOptionId: selectedCustomOption && selectedCustomOption.source === 'CUSTOM_OPTION' ? selectedCustomOption.id : null,
+      customOptionName: selectedCustomOption ? selectedCustomOption.name : '',
+      collectionId: activeCollectionCtx ? activeCollectionCtx.id : null,
+      collectionName: activeCollectionCtx ? activeCollectionCtx.name : '',
+      collectionOptionName: selectedCustomOption && selectedCustomOption.source === 'COLLECTION' ? selectedCustomOption.name : '',
+      pricingSource: selectedCustomOption?.source || backendSizeEntry?.pricing_source || '',
+      unitPriceOverride: hasBackendOverride ? unitPrice : null,
+      appliedTierLabel,
+      quantity,
+    };
+  };
+
+  const handleAddToCart = () => {
+    if (!isSelectedSizeValid || isOutOfStock || addState === 'loading') return;
+    setBuyNowError('');
+    setRippleKey((k) => k + 1);
+    setAddState('loading');
     setTimeout(() => {
       const result = addToCart(product, {
-        size: {
-          ...selectedSize,
-          dimensions: backendSizeEntry?.dimensions || selectedSize.dimensions || '',
-        },
-        frame: effFramed
-          ? { id: frameName, name: frameName, price: Number(backendSizeEntry?.frame_price || 0) }
-          : selectedFrame,
-        mat: selectedMat,
-        isFramed: effFramed,
-        framePrice: effFramed ? Number(backendSizeEntry?.frame_price || 0) : 0,
-        customOptionId: selectedCustomOption && selectedCustomOption.source === 'CUSTOM_OPTION' ? selectedCustomOption.id : null,
-        customOptionName: selectedCustomOption ? selectedCustomOption.name : '',
-        collectionId: activeCollectionCtx ? activeCollectionCtx.id : null,
-        collectionName: activeCollectionCtx ? activeCollectionCtx.name : '',
-        collectionOptionName: selectedCustomOption && selectedCustomOption.source === 'COLLECTION' ? selectedCustomOption.name : '',
-        pricingSource: selectedCustomOption?.source || backendSizeEntry?.pricing_source || '',
-        unitPriceOverride: hasBackendOverride ? unitPrice : null,
-        appliedTierLabel,
-        quantity,
+        ...buildPurchaseOptions(),
         openDrawer: false,
         showToast: true,
       });
@@ -313,8 +328,26 @@ export default function ProductDetail() {
         setTimeout(() => setAddState('idle'), 1700);
       } else {
         setAddState('idle');
+        if (result?.error) setBuyNowError(result.error);
       }
     }, 220);
+  };
+
+  const handleBuyNow = () => {
+    if (!isSelectedSizeValid || isOutOfStock || buyNowBusy) return;
+    setBuyNowError('');
+    setBuyNowBusy(true);
+    const result = startBuyNow(product, buildPurchaseOptions());
+    if (!result?.success) {
+      setBuyNowBusy(false);
+      setBuyNowError(result?.error || 'Could not start Buy Now checkout.');
+      return;
+    }
+    if (!isAuthenticated) {
+      navigate('/login?redirect=/checkout', { state: { from: '/checkout', buyNow: true } });
+    } else {
+      navigate('/checkout');
+    }
   };
 
   const handleShare = () => {
@@ -369,7 +402,7 @@ export default function ProductDetail() {
         ogType="product"
         schemas={[productSchema, breadcrumbSchema]}
       />
-      <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 w-full">
+      <div className="atelier-container">
         
         {/* Product Page Promotional Ribbon */}
         <PromotionalBannerStrip location="PRODUCT_RIBBON" className="my-3" />
@@ -895,6 +928,39 @@ export default function ProductDetail() {
                 </button>
               </div>
 
+              {/* Direct Buy Now Button */}
+              <button
+                type="button"
+                onClick={handleBuyNow}
+                disabled={!isSelectedSizeValid || isOutOfStock || buyNowBusy}
+                className="w-full py-3 sm:py-3.5 px-5 rounded-xl border border-ink bg-ink text-surface font-label text-xs sm:text-sm font-semibold tracking-wider flex items-center justify-center gap-2 transition-all hover:bg-primary hover:border-primary active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+              >
+                {buyNowBusy ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin flex-shrink-0" />
+                    <span>Redirecting to Checkout…</span>
+                  </>
+                ) : (
+                  <>
+                    <Zap className="w-4 h-4 flex-shrink-0" />
+                    <span>
+                      {isOutOfStock
+                        ? 'Currently Out of Stock'
+                        : isSelectedSizeValid
+                          ? `Buy Now • ${formatINRPrice(totalPrice)}`
+                          : 'Select Available Size'}
+                    </span>
+                  </>
+                )}
+              </button>
+
+              {buyNowError && (
+                <p className="text-xs text-error font-label flex items-center gap-1.5" role="alert">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{buyNowError}</span>
+                </p>
+              )}
+
               {copiedNotice && (
                 <p className="text-xs text-secondary font-label text-center">
                   Artwork link copied to clipboard!
@@ -1040,7 +1106,7 @@ export default function ProductDetail() {
               </Link>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-6">
+            <div className="grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4 2xl:grid-cols-5">
               {relatedProducts.map((p) => (
                 <ProductCard key={p.id} product={p} onQuickView={setQuickViewProduct} />
               ))}

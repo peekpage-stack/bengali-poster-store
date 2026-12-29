@@ -183,6 +183,8 @@ class AdminOrderListSerializer(serializers.ModelSerializer):
             'payment_status',
             'payment_status_display',
             'payment_method',
+            'razorpay_order_id',
+            'razorpay_payment_id',
             'courier_name',
             'tracking_number',
             'awb_number',
@@ -467,6 +469,11 @@ class CustomerOrderSerializer(serializers.ModelSerializer):
             'coupon_code',
             'status',
             'status_display',
+            'payment_status',
+            'payment_status_display',
+            'payment_method',
+            'razorpay_order_id',
+            'razorpay_payment_id',
             'courier_name',
             'tracking_number',
             'tracking_url',
@@ -480,6 +487,8 @@ class CustomerOrderSerializer(serializers.ModelSerializer):
             'updated_at',
         ]
         read_only_fields = fields
+
+    payment_status_display = serializers.CharField(source='get_payment_status_display', read_only=True)
 
     def get_status_display(self, obj):
         return self.CUSTOMER_STATUS_LABELS.get(obj.status, 'Status update unavailable')
@@ -546,6 +555,12 @@ class CreateOrderSerializer(serializers.Serializer):
     country = serializers.CharField(max_length=60, required=False, allow_blank=True, default='India')
     address_type = serializers.CharField(max_length=20, required=False, allow_blank=True, default='')
     coupon_code = serializers.CharField(max_length=32, required=False, allow_blank=True, default='')
+    payment_method = serializers.ChoiceField(
+        choices=[('COD', 'Cash on Delivery'), ('RAZORPAY', 'Prepaid / Razorpay')],
+        required=False,
+        default='',
+        allow_blank=True,
+    )
     expected_total = serializers.DecimalField(max_digits=10, decimal_places=2, required=True)
     terms_accepted = serializers.BooleanField(
         required=True,

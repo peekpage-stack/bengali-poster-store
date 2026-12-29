@@ -1,11 +1,29 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Download, ExternalLink, Package, RefreshCw, ShoppingBag } from 'lucide-react';
+import { ArrowRight, CreditCard, Download, ExternalLink, Package, RefreshCw, ShoppingBag } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import DeliveryBoyAnimation from '../components/DeliveryBoyAnimation';
 import OrderIdCopy from '../components/OrderIdCopy';
-import { ordersApi } from '../services/api';
+import apiClient, { getApiErrorMessage, ordersApi } from '../services/api';
 import { formatOrderAmount, formatOrderDate, getOrderStatusInfo, isSafeTrackingUrl } from '../utils/orderStatus';
+import { startRazorpayCheckout } from '../utils/startRazorpayCheckout';
+
+function getPaymentBadge(order) {
+  const method = (order.payment_method || '').toUpperCase();
+  const status = (order.payment_status || 'PENDING').toUpperCase();
+  if (method === 'COD') {
+    if (status === 'COLLECTED' || status === 'PAID') {
+      return { label: 'COD Collected', cls: 'bg-emerald-100 text-emerald-900' };
+    }
+    return { label: 'COD · Pay on Delivery', cls: 'bg-amber-100 text-amber-900' };
+  }
+  if (status === 'PAID' || status === 'CAPTURED') return { label: 'Prepaid · Paid', cls: 'bg-emerald-100 text-emerald-900' };
+  if (status === 'AUTHORIZED') return { label: 'Prepaid · Authorized', cls: 'bg-blue-100 text-blue-900' };
+  if (status === 'FAILED') return { label: 'Payment Failed', cls: 'bg-rose-100 text-rose-900' };
+  if (status === 'REFUNDED') return { label: 'Refunded', cls: 'bg-purple-100 text-purple-900' };
+  if (status === 'PARTIALLY_REFUNDED') return { label: 'Partially Refunded', cls: 'bg-indigo-100 text-indigo-900' };
+  return { label: 'Payment Pending', cls: 'bg-amber-100 text-amber-900' };
+}
 
 function getOrderError(error) {
   const status = error?.response?.status;
@@ -46,6 +64,8 @@ export default function MyOrders() {
   const [page, setPage] = useState(1);
   const [retryVersion, setRetryVersion] = useState(0);
   const [downloadingId, setDownloadingId] = useState(null);
+  const [retryingPayId, setRetryingPayId] = useState(null);
+  const [payFeedback, setPayFeedback] = useState('');
   const [result, setResult] = useState({
     customerId: '',
     loading: true,
@@ -89,18 +109,16 @@ export default function MyOrders() {
     };
   }, [customerId, page, retryVersion]);
 
-  // Lightweight polling (20s while visible) + refresh on tab return
+  // Event-driven refresh: no continuous polling; refresh once only when returning to this tab
   useEffect(() => {
-    const refreshIfVisible = () => {
+    const refreshOnReturn = () => {
       if (document.visibilityState === 'visible') {
         setRetryVersion((version) => version + 1);
       }
     };
-    const timer = setInterval(refreshIfVisible, 20000);
-    document.addEventListener('visibilitychange', refreshIfVisible);
+    document.addEventListener('visibilitychange', refreshOnReturn);
     return () => {
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', refreshIfVisible);
+      document.removeEventListener('visibilitychange', refreshOnReturn);
     };
   }, []);
 
@@ -110,8 +128,34 @@ export default function MyOrders() {
     setRetryVersion((version) => version + 1);
   };
 
+  const handleRetryPayment = async (order) => {
+    setPayFeedback('');
+    setRetryingPayId(order.id);
+    await startRazorpayCheckout({
+      api: apiClient,
+      dbOrderId: order.id,
+      customer: {
+        name: order.full_name || user?.fullName || '',
+        email: user?.email || '',
+        contact: order.phone || user?.phone || '',
+      },
+      onSuccess: () => {
+        setRetryingPayId(null);
+        setPayFeedback(`Payment verified for Order ${order.order_number || order.id}.`);
+        setRetryVersion((v) => v + 1);
+      },
+      onFailure: (err) => {
+        setRetryingPayId(null);
+        setPayFeedback(err?.response ? getApiErrorMessage(err) : (err?.message || 'Payment retry failed.'));
+      },
+      onDismiss: () => {
+        setRetryingPayId(null);
+      },
+    });
+  };
+
   return (
-    <section className="min-h-[60vh] page-x mx-auto max-w-6xl py-10 sm:py-14">
+    <section className="min-h-[60vh] atelier-container py-10 sm:py-12">
       <div className="mb-7 flex flex-col gap-4 border-b border-surface-container pb-6 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="font-label text-xs font-bold uppercase tracking-widest text-primary">Your account</p>
@@ -120,13 +164,22 @@ export default function MyOrders() {
             Your orders and their latest saved fulfilment status.
           </p>
         </div>
-        <Link
-          to="/shop"
-          className="inline-flex items-center justify-center gap-2 self-start rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-on-primary transition-colors hover:bg-primary-hover sm:self-auto"
-        >
-          <ShoppingBag className="h-4 w-4" />
-          Continue shopping
-        </Link>
+        <div className="flex flex-wrap gap-2 self-start sm:self-auto">
+          <Link
+            to="/payment-history"
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-surface-container bg-surface px-4 py-2.5 text-xs font-semibold text-on-surface transition-colors hover:bg-surface-container"
+          >
+            <CreditCard className="h-4 w-4 text-primary" />
+            Payment History
+          </Link>
+          <Link
+            to="/shop"
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-on-primary transition-colors hover:bg-primary-hover"
+          >
+            <ShoppingBag className="h-4 w-4" />
+            Continue shopping
+          </Link>
+        </div>
       </div>
 
       {isLoading ? <LoadingOrders /> : null}
@@ -167,9 +220,18 @@ export default function MyOrders() {
             <span>{result.count} {result.count === 1 ? 'order' : 'orders'}</span>
             {result.paginated && <span>Page {page}</span>}
           </div>
+          {payFeedback && (
+            <div className="mb-4 rounded-xl border border-surface-container bg-surface-container-low px-4 py-2.5 text-xs font-medium text-on-surface">
+              {payFeedback}
+            </div>
+          )}
           <div className="space-y-4">
             {result.orders.map((order) => {
               const status = getOrderStatusInfo(order.status);
+              const payBadge = getPaymentBadge(order);
+              const canRetryPay = order.payment_method !== 'COD'
+                && ['PENDING', 'FAILED'].includes((order.payment_status || 'PENDING').toUpperCase())
+                && !['CANCELLED', 'REFUNDED'].includes((order.status || '').toUpperCase());
               const items = Array.isArray(order.items) ? order.items : [];
               return (
                 <article
@@ -182,6 +244,9 @@ export default function MyOrders() {
                         <OrderIdCopy orderId={order.order_number || `PP-${order.id}`} label="Order ID" />
                         <span className={`rounded-full px-3 py-1 text-[11px] font-semibold ${status.className}`}>
                           {status.label}
+                        </span>
+                        <span className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${payBadge.cls}`}>
+                          {payBadge.label}
                         </span>
                       </div>
                       <p className="mt-1 text-xs text-on-surface-variant">
@@ -243,6 +308,24 @@ export default function MyOrders() {
                     >
                       View details <ArrowRight className="h-3.5 w-3.5" />
                     </Link>
+                    <Link
+                      to={`/payment-history`}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-surface-container px-3.5 py-2 text-xs font-semibold text-on-surface hover:bg-surface-container"
+                    >
+                      <CreditCard className="h-3.5 w-3.5 text-primary" />
+                      Payment Details
+                    </Link>
+                    {canRetryPay && (
+                      <button
+                        type="button"
+                        disabled={retryingPayId === order.id}
+                        onClick={() => handleRetryPayment(order)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-3.5 py-2 text-xs font-semibold text-primary hover:bg-primary/15 disabled:opacity-50"
+                      >
+                        <CreditCard className="h-3.5 w-3.5" />
+                        {retryingPayId === order.id ? 'Opening Razorpay…' : 'Retry Payment'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={downloadingId === order.id}

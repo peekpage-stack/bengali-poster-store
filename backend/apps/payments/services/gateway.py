@@ -108,57 +108,110 @@ def execute_gateway_refund(refund_request, actor_username='admin'):
     if refund_request.status == 'REJECTED':
         raise RefundError('This refund request has been rejected.', code='already_rejected')
 
-    if payment.status not in ['SUCCESS', 'PARTIALLY_REFUNDED']:
+    if payment.status not in ('SUCCESS', 'CAPTURED', 'PARTIALLY_REFUNDED'):
         raise RefundError(
-            f"Cannot refund transaction in status '{payment.status}'. Only successful payments can be refunded.",
+            f"Cannot refund transaction in status '{payment.status}'. Only captured/successful payments can be refunded.",
             code='invalid_payment_status',
         )
 
-    remaining_refundable = payment.amount - payment.refunded_amount
-    if refund_request.amount <= Decimal('0.00'):
+    # Calculate all amounts in integer paise (subtracting completed + in-flight PROCESSING refunds)
+    from django.db.models import Sum
+    total_paise = int(round(Decimal(str(payment.amount)) * 100))
+    refunded_paise = int(round(Decimal(str(payment.refunded_amount)) * 100))
+    inflight_dec = (
+        RefundRequest.objects.filter(payment=payment, status='PROCESSING')
+        .exclude(pk=refund_request.pk)
+        .aggregate(total=Sum('amount'))['total']
+        or Decimal('0.00')
+    )
+    inflight_paise = int(round(Decimal(str(inflight_dec)) * 100))
+    remaining_paise = max(0, total_paise - refunded_paise - inflight_paise)
+    remaining_refundable = Decimal(remaining_paise) / Decimal('100')
+
+    amount_paise = int(round(Decimal(str(refund_request.amount)) * 100))
+    if amount_paise <= 0:
         raise RefundError('Refund amount must be greater than zero.', code='invalid_amount')
 
-    if refund_request.amount > remaining_refundable:
+    if amount_paise > remaining_paise:
         raise RefundError(
-            f"Refund amount (₹{refund_request.amount}) exceeds remaining refundable balance of ₹{remaining_refundable}.",
+            f"Refund amount (₹{refund_request.amount}) exceeds remaining refundable balance of ₹{remaining_refundable:.2f}.",
             code='amount_exceeds_balance',
         )
 
-    # Provider confirmation & transaction ID generation
+    # Provider confirmation: call Razorpay refund API when order has a Razorpay payment_id
     now = timezone.now()
-    refund_txn_id = f"REF-{payment.payment_method}-{uuid.uuid4().hex[:10].upper()}"
-
-    # Mark refund as completed
-    refund_request.status = 'COMPLETED'
-    refund_request.refund_transaction_id = refund_txn_id
-    refund_request.processed_at = now
-    refund_request.approved_by = actor_username
-    refund_request.save()
-
-    # Update payment transaction refunded balance
-    payment.refunded_amount += refund_request.amount
-    if payment.refunded_amount >= payment.amount:
-        payment.status = 'REFUNDED'
+    rzp_payment_id = (
+        (getattr(payment, 'razorpay_payment_id', '') or '').strip()
+        or ((getattr(order, 'razorpay_payment_id', '') or '').strip() if order else '')
+    )
+    is_processed_now = True
+    gateway_refund_status = 'processed'
+    if rzp_payment_id:
+        from apps.orders.razorpay_views import _has_razorpay_keys, get_razorpay_client
+        if not _has_razorpay_keys():
+            raise RefundError(
+                'Razorpay credentials are not configured on the server.',
+                code='gateway_not_configured',
+                status_code=503,
+            )
+        try:
+            client = get_razorpay_client()
+            rzp_refund = client.payment.refund(rzp_payment_id, {'amount': amount_paise})
+        except Exception as exc:
+            logger.exception('Razorpay refund failed for payment %s', payment.id)
+            refund_request.status = 'FAILED'
+            refund_request.rejection_reason = str(exc)[:500]
+            refund_request.save(update_fields=['status', 'rejection_reason'])
+            raise RefundError(
+                f'Razorpay refund failed: {str(exc)}',
+                code='razorpay_refund_failed',
+                status_code=502,
+            )
+        refund_txn_id = str(rzp_refund.get('id') or f"REF-RZP-{uuid.uuid4().hex[:10].upper()}")
+        gateway_refund_status = str(rzp_refund.get('status') or 'pending').strip().lower()
+        if gateway_refund_status == 'failed':
+            refund_request.status = 'FAILED'
+            refund_request.refund_transaction_id = refund_txn_id
+            refund_request.rejection_reason = 'Refund failed at Razorpay.'
+            refund_request.save(update_fields=['status', 'refund_transaction_id', 'rejection_reason'])
+            raise RefundError(
+                'Razorpay rejected the refund request.',
+                code='razorpay_refund_failed',
+                status_code=502,
+            )
+        is_processed_now = gateway_refund_status == 'processed'
     else:
-        payment.status = 'PARTIALLY_REFUNDED'
+        refund_txn_id = f"REF-{payment.payment_method}-{uuid.uuid4().hex[:10].upper()}"
 
-    payment.save(update_fields=['refunded_amount', 'status', 'updated_at'])
+    refund_request.refund_transaction_id = refund_txn_id
+    refund_request.approved_by = actor_username
+    if is_processed_now:
+        # Gateway explicitly confirmed processed
+        refund_request.status = 'COMPLETED'
+        refund_request.processed_at = now
+        refund_request.save(update_fields=['status', 'refund_transaction_id', 'processed_at', 'approved_by'])
 
-    # Synchronize order payment status
-    if order:
-        if payment.status == 'REFUNDED':
-            order.payment_status = 'REFUNDED'
-        else:
-            order.payment_status = 'PARTIALLY_REFUNDED'
-        order.save(update_fields=['payment_status', 'updated_at'])
+        new_refunded_paise = min(total_paise, refunded_paise + amount_paise)
+        payment.refunded_amount = Decimal(new_refunded_paise) / Decimal('100')
+        payment.status = 'REFUNDED' if new_refunded_paise >= total_paise else 'PARTIALLY_REFUNDED'
+        payment.save(update_fields=['refunded_amount', 'status', 'updated_at'])
+
+        if order:
+            order.payment_status = payment.status
+            order.save(update_fields=['payment_status', 'updated_at'])
+    else:
+        # Accepted/created by Razorpay — wait for refund.processed / refund.failed webhook
+        refund_request.status = 'PROCESSING'
+        refund_request.save(update_fields=['status', 'refund_transaction_id', 'approved_by'])
 
     # Record notification in internal alert system
     try:
         from apps.notifications.models import Notification, NotificationType
+        status_word = 'Processed' if is_processed_now else 'Initiated'
         Notification.objects.create(
             notification_type=NotificationType.PAYMENT_REFUND,
-            title=f"Refund Processed: ₹{refund_request.amount} for Order #{order.id}",
-            message=f"Refund ID {refund_txn_id} confirmed by gateway for payment {payment.transaction_id}.",
+            title=f"Refund {status_word}: ₹{refund_request.amount} for Order #{order.id}",
+            message=f"Refund ID {refund_txn_id} ({gateway_refund_status}) for payment {payment.transaction_id}.",
             actor=actor_username,
             related_order=order,
             metadata={
@@ -166,6 +219,7 @@ def execute_gateway_refund(refund_request, actor_username='admin'):
                 'refund_txn_id': refund_txn_id,
                 'amount': str(refund_request.amount),
                 'payment_id': payment.id,
+                'gateway_status': gateway_refund_status,
             }
         )
     except Exception:
@@ -176,27 +230,41 @@ def execute_gateway_refund(refund_request, actor_username='admin'):
         from apps.admin_auth.mongo import get_admin_logs_collection
         get_admin_logs_collection().insert_one({
             'admin': actor_username,
-            'action': 'PAYMENT_REFUND_COMPLETED',
+            'action': 'PAYMENT_REFUND_COMPLETED' if is_processed_now else 'PAYMENT_REFUND_INITIATED',
             'refund_id': refund_request.id,
             'refund_transaction_id': refund_txn_id,
             'payment_id': payment.id,
             'order_id': order.id if order else None,
             'amount': float(refund_request.amount),
+            'gateway_status': gateway_refund_status,
             'timestamp': now,
-            'no_undo_allowed': True,  # Completed refunds cannot be automatically undone
+            'no_undo_allowed': True,
         })
     except Exception:
         pass
 
+    new_remaining_paise = max(
+        0,
+        total_paise - int(round(Decimal(str(payment.refunded_amount)) * 100))
+        - (0 if is_processed_now else amount_paise)
+        - inflight_paise,
+    )
     return {
         'success': True,
-        'message': f"Refund of ₹{refund_request.amount} completed successfully.",
+        'message': (
+            f"Refund of ₹{refund_request.amount} processed successfully."
+            if is_processed_now
+            else f"Refund of ₹{refund_request.amount} submitted to Razorpay ({gateway_refund_status}). Final status will update automatically via webhook."
+        ),
         'refund_id': refund_request.id,
         'refund_transaction_id': refund_txn_id,
+        'refund_status': refund_request.status,
+        'gateway_status': gateway_refund_status,
         'amount': float(refund_request.amount),
+        'remaining_refundable': float(Decimal(new_remaining_paise) / Decimal('100')),
         'payment_status': payment.status,
         'order_payment_status': order.payment_status if order else None,
-        'processed_at': now.isoformat(),
+        'processed_at': now.isoformat() if is_processed_now else None,
     }
 
 

@@ -7,7 +7,7 @@ export default function Footer() {
     <footer className="relative mt-20 overflow-hidden border-t border-outline-variant/50 bg-surface-container text-on-surface">
       <div className="pointer-events-none absolute inset-0 paper-grain opacity-50" aria-hidden="true" />
 
-      <div className="relative mx-auto max-w-7xl px-4 pb-10 pt-14 sm:px-8 lg:px-12">
+      <div className="relative atelier-container pb-10 pt-12 sm:pt-14">
         {/* Top Brand Statement & Service Highlights */}
         <div className="flex flex-col items-start justify-between gap-8 pb-10 lg:flex-row lg:items-center">
           <div className="max-w-xl space-y-2.5">

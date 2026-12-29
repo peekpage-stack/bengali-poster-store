@@ -80,7 +80,7 @@ export default function Contact() {
         canonicalPath="/contact-us"
         schemas={[breadcrumbSchema]}
       />
-      <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 w-full">
+      <div className="atelier-container">
         {/* Header */}
         <div className="py-6 sm:py-8 border-b border-surface-container max-w-3xl">
           <div className="inline-flex items-center gap-2 text-xs font-label uppercase tracking-widest text-primary font-bold">

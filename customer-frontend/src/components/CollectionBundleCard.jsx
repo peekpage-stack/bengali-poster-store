@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Check, Layers, Palette, ShoppingBag } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Check, Layers, Palette, ShoppingBag, Zap } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { formatINRPrice } from '../utils/posterPricing';
 
@@ -10,8 +11,12 @@ import { formatINRPrice } from '../utils/posterPricing';
  * Warm Archival Museum Paper design language.
  */
 export default function CollectionBundleCard({ collection, compact = false }) {
-  const { addBundleToCart } = useCart();
+  const navigate = useNavigate();
+  const { isAuthenticated } = useAuth();
+  const { addBundleToCart, startBundleBuyNow } = useCart();
   const [added, setAdded] = useState(false);
+  const [buyingNow, setBuyingNow] = useState(false);
+  const [buyNowError, setBuyNowError] = useState('');
 
   if (!collection) return null;
 
@@ -32,10 +37,7 @@ export default function CollectionBundleCard({ collection, compact = false }) {
   const coverImg = collection.thumbnail_url || collection.banner_url || collection.heroImage || previewImgs[0] || null;
   const canQuickAdd = Boolean(collection.is_bundle && effectivePrice > 0 && inStock);
 
-  const handleAdd = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (!canQuickAdd) return;
+  const buildDefaultBundleOptions = () => {
     const rawSizes = collection.bundle_size_prices && typeof collection.bundle_size_prices === 'object'
       ? Object.entries(collection.bundle_size_prices)
           .filter(([, cfg]) => cfg && typeof cfg === 'object' && cfg.is_enabled !== false)
@@ -56,19 +58,50 @@ export default function CollectionBundleCard({ collection, compact = false }) {
           image_url: previewImgs[i] || '',
         }));
 
-    const res = addBundleToCart(collection, {
+    return {
       sizeId: defaultSizeId,
       dimensions: preferred?.[1]?.dimensions || '',
       isFramed,
       unitPrice: priceForDefault,
       includedProducts,
       quantity: 1,
+    };
+  };
+
+  const handleAdd = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!canQuickAdd) return;
+    setBuyNowError('');
+    const res = addBundleToCart(collection, {
+      ...buildDefaultBundleOptions(),
       openDrawer: false,
       showToast: true,
     });
     if (res?.success) {
       setAdded(true);
       setTimeout(() => setAdded(false), 1600);
+    } else if (res?.error) {
+      setBuyNowError(res.error);
+    }
+  };
+
+  const handleBuyNow = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!canQuickAdd || buyingNow) return;
+    setBuyingNow(true);
+    setBuyNowError('');
+    const res = startBundleBuyNow(collection, buildDefaultBundleOptions());
+    if (!res?.success) {
+      setBuyingNow(false);
+      setBuyNowError(res?.error || 'Could not start checkout for this bundle.');
+      return;
+    }
+    if (!isAuthenticated) {
+      navigate('/login?redirect=/checkout', { state: { from: '/checkout', buyNow: true } });
+    } else {
+      navigate('/checkout');
     }
   };
 
@@ -190,6 +223,21 @@ export default function CollectionBundleCard({ collection, compact = false }) {
               )}
             </button>
           </div>
+
+          <button
+            type="button"
+            disabled={!canQuickAdd || buyingNow}
+            onClick={handleBuyNow}
+            aria-label={`Buy ${title} bundle now`}
+            className="flex h-8 w-full items-center justify-center gap-1.5 rounded-xl border border-ink/80 bg-ink px-3 font-label text-[10px] font-semibold tracking-wide text-surface transition-all hover:bg-primary hover:border-primary active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed sm:text-[11px]"
+          >
+            <Zap className="h-3 w-3" />
+            <span>{!inStock ? 'Out of Stock' : buyingNow ? 'Opening Checkout…' : 'Buy Now'}</span>
+          </button>
+
+          {buyNowError && (
+            <p className="font-label text-[10px] text-error" role="alert">{buyNowError}</p>
+          )}
         </div>
       </div>
     </article>

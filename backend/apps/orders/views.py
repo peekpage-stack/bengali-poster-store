@@ -177,6 +177,37 @@ class CustomerOrderCreateView(APIView):
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
         data = serializer.validated_data
+        from apps.payments.models import PaymentSettings, PaymentTransaction
+        pay_cfg = PaymentSettings.get_settings()
+        if not pay_cfg.cod_enabled and not pay_cfg.prepaid_enabled:
+            return Response(
+                {
+                    'error': 'Orders cannot be placed right now because all payment methods are temporarily disabled.',
+                    'code': 'payments_disabled',
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        selected_payment_method = (data.get('payment_method') or '').strip().upper()
+        if not selected_payment_method:
+            selected_payment_method = 'RAZORPAY' if pay_cfg.prepaid_enabled else 'COD'
+        if selected_payment_method == 'COD' and not pay_cfg.cod_enabled:
+            return Response(
+                {
+                    'error': 'Cash on Delivery (COD) is currently unavailable. Please choose Prepaid payment.',
+                    'code': 'cod_disabled',
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if selected_payment_method == 'RAZORPAY' and not pay_cfg.prepaid_enabled:
+            return Response(
+                {
+                    'error': 'Online prepaid payments are currently unavailable. Please choose Cash on Delivery.',
+                    'code': 'prepaid_disabled',
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         idempotency_key = request.headers.get('Idempotency-Key', '').strip()
         if not re.fullmatch(r'[A-Za-z0-9._:-]{8,128}', idempotency_key):
             return Response(
@@ -243,6 +274,7 @@ class CustomerOrderCreateView(APIView):
             'city': addr_city,
             'pincode': addr_pincode,
             'coupon_code': data['coupon_code'].strip().upper(),
+            'payment_method': selected_payment_method,
             'expected_total': f"{data['expected_total']:.2f}",
             'terms_accepted': True,
             'items': [
@@ -353,11 +385,28 @@ class CustomerOrderCreateView(APIView):
                     shipping_charge=quote['shipping_charge'],
                     discount_amount=quote['discount'],
                     coupon_code=quote['coupon_code'],
+                    payment_method=selected_payment_method,
+                    payment_status='PENDING',
                     idempotency_key=idempotency_key,
                     checkout_fingerprint=fingerprint,
                     status='PENDING',
                     inventory_deducted=True,
                 )
+
+                # For COD orders, create a pending COD PaymentTransaction immediately (never create Razorpay order)
+                if selected_payment_method == 'COD':
+                    PaymentTransaction.objects.get_or_create(
+                        order=order,
+                        payment_method='COD',
+                        defaults={
+                            'transaction_id': f"COD-{order.order_number or order.pk}",
+                            'payment_gateway': 'COD',
+                            'amount': order.total_amount,
+                            'currency': 'INR',
+                            'status': 'PENDING',
+                            'verification_status': 'UNVERIFIED',
+                        },
+                    )
 
                 # Store independent immutable shipping address snapshot (never a live FK)
                 OrderShippingAddressSnapshot.objects.create(

@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { AlertCircle, CheckCircle2, ChevronDown, ChevronUp, Clock, Layers, Lock, Minus, Plus, RefreshCw, ShieldCheck, Tag, Trash2, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, ChevronDown, ChevronUp, Clock, Layers, Lock, Minus, Plus, RefreshCw, ShieldCheck, Tag, Trash2, X, Zap } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import OrderTruckOverlay from '../components/OrderTruckOverlay';
 import BulkDiscountProgress from '../components/BulkDiscountProgress';
 import CelebrationOverlay from '../components/CelebrationOverlay';
-import { addressesApi, getApiErrorMessage, ordersApi, productsApi } from '../services/api';
+import apiClient, { addressesApi, getApiErrorMessage, ordersApi, paymentsApi, productsApi } from '../services/api';
 import { getAvailableSizeOptions } from '../utils/posterPricing';
+import { startRazorpayCheckout } from '../utils/startRazorpayCheckout';
 import {
   getSessionStorage,
   readStoredValue,
@@ -16,7 +17,11 @@ import {
 } from '../utils/customerStorage';
 
 const formatINR = (amount) => `₹${Number(amount).toFixed(2)}`;
-const getAttemptStorageKey = (userId) => `peekpage_checkout_attempt_user_${userId}`;
+const getAttemptStorageKey = (userId, isBuyNow = false) => (
+  isBuyNow
+    ? `peekpage_checkout_attempt_buynow_user_${userId}`
+    : `peekpage_checkout_attempt_user_${userId}`
+);
 
 function validateShipping(formData) {
   const errors = {};
@@ -76,7 +81,9 @@ function getOrderedCartSnapshot(order, cartItems) {
       !candidate.isBundle
       && Number(candidate.id) === Number(line.poster)
       && (candidate.selectedSize?.id || 'A4') === line.size
+      && Boolean(candidate.isFramed) === Boolean(line.is_framed)
       && (candidate.selectedFrame?.id || 'unframed') === frameId
+      && Number(candidate.collectionId || 0) === Number(line.collection_id || 0)
     ));
     if (item) snapshot.push({ ...item, quantity: line.quantity });
   });
@@ -91,8 +98,17 @@ function FieldError({ id, children }) {
 export default function Checkout() {
   const navigate = useNavigate();
   const {
-    items,
-    sizeGroups,
+    items: allCartItems,
+    selectedItems,
+    selectedSizeGroups,
+    checkoutSession,
+    buyNowItems,
+    buyNowSizeGroups,
+    clearBuyNowSession,
+    updateBuyNowQuantity,
+    updateBuyNowSize,
+    updateBuyNowFrame,
+    removeBuyNowItem,
     coupon,
     applyCoupon,
     removeCoupon,
@@ -106,6 +122,17 @@ export default function Checkout() {
     removeCouponIfMatches,
     cartReady,
   } = useCart();
+
+  const isBuyNowMode = checkoutSession?.mode === 'buy_now' && Array.isArray(buyNowItems) && buyNowItems.length > 0;
+  const items = isBuyNowMode ? buyNowItems : selectedItems;
+  const activeSizeGroups = isBuyNowMode ? buyNowSizeGroups : selectedSizeGroups;
+  const unselectedCartCount = isBuyNowMode
+    ? allCartItems.length
+    : Math.max(0, allCartItems.length - selectedItems.length);
+  const handleUpdateQty = isBuyNowMode ? updateBuyNowQuantity : updateQuantity;
+  const handleUpdateSize = isBuyNowMode ? updateBuyNowSize : updateSize;
+  const handleUpdateFrame = isBuyNowMode ? updateBuyNowFrame : updateItemFrame;
+  const handleRemoveItem = isBuyNowMode ? removeBuyNowItem : removeFromCart;
   const [checkoutCouponInput, setCheckoutCouponInput] = useState('');
   const [checkoutCouponError, setCheckoutCouponError] = useState('');
   const [checkingCoupon, setCheckingCoupon] = useState(false);
@@ -143,14 +170,39 @@ export default function Checkout() {
   const [truckStage, setTruckStage] = useState(null); // null | 'processing' | 'confirmed'
   const [confirmedOrderId, setConfirmedOrderId] = useState(null);
   const [submitError, setSubmitError] = useState('');
+  const [paymentConfig, setPaymentConfig] = useState({ cod_enabled: true, prepaid_enabled: true, loaded: false });
+  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState('RAZORPAY');
   const [recoveredAttemptKey, setRecoveredAttemptKey] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    paymentsApi.getConfiguration()
+      .then((cfg) => {
+        if (!active) return;
+        const codOn = Boolean(cfg?.cod_enabled);
+        const prepaidOn = Boolean(cfg?.prepaid_enabled);
+        setPaymentConfig({ cod_enabled: codOn, prepaid_enabled: prepaidOn, loaded: true });
+        setSelectedPaymentMethod((prev) => {
+          if (prev === 'RAZORPAY' && prepaidOn) return 'RAZORPAY';
+          if (prev === 'COD' && codOn) return 'COD';
+          if (prepaidOn) return 'RAZORPAY';
+          if (codOn) return 'COD';
+          return '';
+        });
+      })
+      .catch(() => {
+        if (active) setPaymentConfig((prev) => ({ ...prev, loaded: true }));
+      });
+    return () => { active = false; };
+  }, []);
   const [recoveryError, setRecoveryError] = useState('');
+  const [pendingRazorpayOrder, setPendingRazorpayOrder] = useState(null);
   const termsSectionRef = useRef(null);
   const termsCheckboxRef = useRef(null);
   const attemptKeysRef = useRef(new Map());
-  const removeActionsRef = useRef({ removeOrderedItems, removeCouponIfMatches });
-  removeActionsRef.current = { removeOrderedItems, removeCouponIfMatches };
-  const attemptStorageKey = user?.id ? getAttemptStorageKey(user.id) : '';
+  const removeActionsRef = useRef({ removeOrderedItems, clearBuyNowSession, removeCouponIfMatches, isBuyNowMode });
+  removeActionsRef.current = { removeOrderedItems, clearBuyNowSession, removeCouponIfMatches, isBuyNowMode };
+  const attemptStorageKey = user?.id ? getAttemptStorageKey(user.id, isBuyNowMode) : '';
   const attemptKey = attemptStorageKey
     ? (readStoredValue(getSessionStorage(), attemptStorageKey) || attemptKeysRef.current.get(attemptStorageKey))
     : '';
@@ -231,12 +283,34 @@ export default function Checkout() {
     ordersApi.recoverOrder(attemptKey)
       .then((order) => {
         if (!active) return;
-        const orderedSnapshot = getOrderedCartSnapshot(order, items);
-        removeActionsRef.current.removeOrderedItems(orderedSnapshot);
+        const payStatus = String(order.payment_status || '').toUpperCase();
+        const isConfirmedOrder = order.payment_method === 'COD' || ['PAID', 'CAPTURED', 'AUTHORIZED'].includes(payStatus);
+        if (!isConfirmedOrder) {
+          // Never clear cart or Buy Now session for an unpaid/failed/cancelled Razorpay order!
+          setRecoveredAttemptKey(attemptKey);
+          setPendingRazorpayOrder({
+            id: order.id,
+            order_number: order.order_number,
+            full_name: order.full_name,
+            phone: order.phone,
+            payment_method: order.payment_method,
+            signature: null, // Only reuse on explicit same-session retry if user didn't change details
+          });
+          setSubmitError(
+            'A previous online payment attempt for this checkout is still pending. Review your details and click Pay Securely to retry or continue.'
+          );
+          return;
+        }
+        if (removeActionsRef.current.isBuyNowMode) {
+          removeActionsRef.current.clearBuyNowSession();
+        } else {
+          const orderedSnapshot = getOrderedCartSnapshot(order, items);
+          removeActionsRef.current.removeOrderedItems(orderedSnapshot);
+        }
         removeActionsRef.current.removeCouponIfMatches(order.coupon_code || '');
         removeStoredValue(getSessionStorage(), attemptStorageKey);
         attemptKeysRef.current.delete(attemptStorageKey);
-        navigate(`/order-confirmation/${order.id}`, { replace: true });
+        navigate(`/order-confirmation/${encodeURIComponent(order.order_number || order.id)}`, { replace: true });
       })
       .catch((error) => {
         if (!active) return;
@@ -336,7 +410,7 @@ export default function Checkout() {
       const nextPrice = szEntry
         ? Number(wantFramed ? szEntry.framed_price : szEntry.unframed_price)
         : null;
-      updateItemFrame(item.cartItemId, {
+      handleUpdateFrame(item.cartItemId, {
         isFramed: wantFramed,
         frameName: szEntry?.frame_type_name || opts?.default_frame_type || 'Standard Frame',
         framePrice: wantFramed ? Number(szEntry?.frame_price || 0) : 0,
@@ -344,7 +418,7 @@ export default function Checkout() {
         imageOverride: wantFramed ? (opts?.framed_image_url || item.framedImage || null) : (opts?.image_url || null),
       });
     } catch {
-      updateItemFrame(item.cartItemId, {
+      handleUpdateFrame(item.cartItemId, {
         isFramed: wantFramed,
         frameName: 'Standard Frame',
       });
@@ -380,10 +454,20 @@ export default function Checkout() {
     }
     setTermsError('');
 
+    if (!paymentConfig.cod_enabled && !paymentConfig.prepaid_enabled) {
+      setSubmitError('Orders cannot be placed right now because all payment methods are temporarily unavailable.');
+      return;
+    }
+    if (!selectedPaymentMethod) {
+      setSubmitError('Please select an available payment method before placing your order.');
+      return;
+    }
+
     const payload = usingSavedAddress
       ? {
           saved_address_id: selectedAddressId,
           coupon_code: coupon || '',
+          payment_method: selectedPaymentMethod,
           expected_total: preview.total_amount,
           terms_accepted: true,
           items: checkoutItems,
@@ -403,6 +487,7 @@ export default function Checkout() {
           country: 'India',
           address_type: formData.addressType || 'HOME',
           coupon_code: coupon || '',
+          payment_method: selectedPaymentMethod,
           expected_total: preview.total_amount,
           terms_accepted: true,
           items: checkoutItems,
@@ -420,22 +505,118 @@ export default function Checkout() {
     setTruckStage('processing');
     setConfirmedOrderId(null);
     const submittedItems = items.map((item) => ({ ...item }));
+    const retrySignature = JSON.stringify({
+      payload,
+      attemptStorageKey,
+    });
     try {
-      const order = await ordersApi.createOrder(payload, idempotencyKey);
+      const canReusePending = (
+        selectedPaymentMethod === 'RAZORPAY'
+        && pendingRazorpayOrder?.id
+        && pendingRazorpayOrder.signature === retrySignature
+      );
+      let order = canReusePending ? pendingRazorpayOrder : null;
+      if (!order) {
+        // If user edited details after a cancelled/failed Razorpay attempt, generate a fresh idempotency key
+        if (pendingRazorpayOrder?.id && pendingRazorpayOrder.signature !== retrySignature) {
+          idempotencyKey = window.crypto.randomUUID();
+          writeStoredValue(storage, attemptStorageKey, idempotencyKey);
+          attemptKeysRef.current.set(attemptStorageKey, idempotencyKey);
+        }
+        order = await ordersApi.createOrder(payload, idempotencyKey);
+      }
       if (order?.id === undefined || order?.id === null) {
         throw new Error('The server response did not contain an order ID. Your cart has been kept.');
       }
-      // Show truck reaching destination ONLY after backend confirms successful order creation
-      setConfirmedOrderId(order.id);
-      setTruckStage('confirmed');
-      removeOrderedItems(submittedItems);
-      removeCouponIfMatches(coupon || '');
-      removeStoredValue(storage, attemptStorageKey);
-      attemptKeysRef.current.delete(attemptStorageKey);
-      setTimeout(() => {
-        setTruckStage(null);
-        navigate(`/order-confirmation/${encodeURIComponent(order.order_number || order.id)}`, { replace: true });
-      }, 950);
+
+      // Cash on Delivery (COD): skip Razorpay checkout and navigate straight to confirmation
+      if (selectedPaymentMethod === 'COD' || order.payment_method === 'COD') {
+        setPendingRazorpayOrder(null);
+        setConfirmedOrderId(order.id);
+        setTruckStage('confirmed');
+        if (isBuyNowMode) {
+          clearBuyNowSession();
+        } else {
+          removeOrderedItems(submittedItems);
+        }
+        removeCouponIfMatches(coupon || '');
+        removeStoredValue(storage, attemptStorageKey);
+        attemptKeysRef.current.delete(attemptStorageKey);
+        setIsSubmitting(false);
+        setTimeout(() => {
+          setTruckStage(null);
+          navigate(`/order-confirmation/${encodeURIComponent(order.order_number || order.id)}`, { replace: true });
+        }, 950);
+        return;
+      }
+
+      setPendingRazorpayOrder({
+        id: order.id,
+        order_number: order.order_number,
+        full_name: order.full_name,
+        phone: order.phone,
+        payment_method: order.payment_method || 'RAZORPAY',
+        signature: retrySignature,
+      });
+
+      const customerName = usingSavedAddress
+        ? (order.full_name || user?.fullName || user?.name || '')
+        : (formData.fullName.trim() || user?.fullName || '');
+      const customerContact = usingSavedAddress
+        ? (order.phone || user?.phone || '')
+        : (formData.phone.trim() || user?.phone || '');
+
+      await startRazorpayCheckout({
+        api: apiClient,
+        dbOrderId: order.id,
+        customer: {
+          name: customerName,
+          email: user?.email || '',
+          contact: customerContact,
+        },
+        onSuccess: (verifyData) => {
+          const verifiedPaid = ['paid', 'already_paid'].includes(String(verifyData?.status || '').toLowerCase());
+          // Clear checkout session only after server verification confirms payment (or authorized awaiting webhook capture)
+          setPendingRazorpayOrder(null);
+          setConfirmedOrderId(order.id);
+          setTruckStage(verifiedPaid ? 'confirmed' : null);
+          if (verifiedPaid) {
+            if (isBuyNowMode) {
+              clearBuyNowSession();
+            } else {
+              removeOrderedItems(submittedItems);
+            }
+            removeCouponIfMatches(coupon || '');
+            removeStoredValue(storage, attemptStorageKey);
+            attemptKeysRef.current.delete(attemptStorageKey);
+            setIsSubmitting(false);
+            setTimeout(() => {
+              setTruckStage(null);
+              navigate(`/order-confirmation/${encodeURIComponent(order.order_number || order.id)}`, { replace: true });
+            }, 950);
+          } else {
+            // Payment is authorized / awaiting Razorpay webhook capture confirmation (no polling!)
+            setIsSubmitting(false);
+            navigate(`/order-confirmation/${encodeURIComponent(order.order_number || order.id)}`, { replace: true });
+          }
+        },
+        onFailure: (payError) => {
+          setTruckStage(null);
+          setConfirmedOrderId(null);
+          setIsSubmitting(false);
+          setSubmitError(
+            payError?.response
+              ? getApiErrorMessage(payError)
+              : (payError?.message || 'Payment could not be completed. Your cart has been kept — click Pay Securely to retry.')
+          );
+        },
+        onDismiss: () => {
+          setTruckStage(null);
+          setConfirmedOrderId(null);
+          setIsSubmitting(false);
+          setSubmitError('Payment cancelled. Your items are still safe — click Pay Securely to retry payment on the same order.');
+        },
+      });
     } catch (error) {
       setTruckStage(null);
       setConfirmedOrderId(null);
@@ -454,7 +635,6 @@ export default function Checkout() {
       if (['insufficient_stock', 'product_unavailable'].includes(error?.response?.data?.code)) {
         setPreviewVersion((version) => version + 1);
       }
-    } finally {
       setIsSubmitting(false);
     }
   };
@@ -470,7 +650,30 @@ export default function Checkout() {
     );
   }
 
+  if (truckStage === 'confirmed' && items.length === 0) {
+    return (
+      <div className="min-h-screen py-24 flex items-center justify-center bg-surface">
+        <OrderTruckOverlay stage={truckStage} orderId={confirmedOrderId} />
+      </div>
+    );
+  }
+
   if (items.length === 0) {
+    if (!isBuyNowMode && allCartItems.length > 0) {
+      return (
+        <div className="min-h-screen py-20 bg-surface flex items-center justify-center">
+          <div className="text-center space-y-4 p-8 bg-surface-container-low rounded-2xl border border-surface-container max-w-md mx-4">
+            <h2 className="font-headline text-2xl text-on-surface">No Items Selected for Checkout</h2>
+            <p className="text-xs text-on-surface-variant leading-relaxed">
+              You have {allCartItems.length} item{allCartItems.length === 1 ? '' : 's'} in your cart, but none are currently selected for checkout.
+            </p>
+            <Link to="/cart" className="inline-block px-6 py-2.5 rounded-xl bg-primary text-on-primary text-xs font-label font-semibold">
+              Return to Cart &amp; Select Items
+            </Link>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="min-h-screen py-20 bg-surface flex items-center justify-center">
         <div className="text-center space-y-4 p-8 bg-surface-container-low rounded-2xl border border-surface-container max-w-md mx-4">
@@ -491,7 +694,7 @@ export default function Checkout() {
   return (
     <div className="min-h-screen pb-16 sm:pb-20 bg-surface w-full max-w-full overflow-x-hidden">
       {truckStage && <OrderTruckOverlay stage={truckStage} orderId={confirmedOrderId} />}
-      <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 w-full">
+      <div className="atelier-container">
         <div className="flex items-center justify-between py-4 sm:py-6 border-b border-surface-container">
           <div className="flex items-center gap-2 sm:gap-3 text-[11px] sm:text-xs font-label uppercase tracking-wider text-on-surface-variant">
             <span className="inline-flex items-center gap-1.5">
@@ -515,11 +718,46 @@ export default function Checkout() {
           </div>
         </div>
 
-        <div className="py-4 sm:py-6">
-          <span className="text-xs font-label uppercase tracking-widest text-primary font-bold">Authenticated order</span>
-          <h1 className="font-headline text-2xl sm:text-4xl text-on-surface font-normal mt-1">
-            Checkout & Shipping Details
-          </h1>
+        <div className="py-4 sm:py-6 flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <span className="text-xs font-label uppercase tracking-widest text-primary font-bold">
+              {isBuyNowMode ? 'Express Buy Now' : 'Authenticated order'}
+            </span>
+            <h1 className="font-headline text-2xl sm:text-4xl text-on-surface font-normal mt-1">
+              Checkout &amp; Shipping Details
+            </h1>
+          </div>
+          {isBuyNowMode && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-primary/30 bg-primary/8 px-3.5 py-2 text-xs font-label text-on-surface">
+              <Zap className="h-3.5 w-3.5 text-primary shrink-0" />
+              <span>
+                Buying this item directly
+                {unselectedCartCount > 0
+                  ? ` · ${unselectedCartCount} cart item${unselectedCartCount === 1 ? '' : 's'} remain untouched`
+                  : ''}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  clearBuyNowSession();
+                  navigate(allCartItems.length > 0 ? '/cart' : '/shop');
+                }}
+                className="ml-1 font-bold text-primary underline hover:text-ink"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+          {!isBuyNowMode && unselectedCartCount > 0 && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-surface-container bg-surface-container-low px-3.5 py-2 text-xs font-label text-on-surface-variant">
+              <span>
+                Checking out <strong className="text-on-surface">{selectedItems.length} of {allCartItems.length}</strong> cart item{allCartItems.length === 1 ? '' : 's'} · {unselectedCartCount} stay{unselectedCartCount === 1 ? 's' : ''} safely in your cart.
+              </span>
+              <Link to="/cart" className="font-bold text-primary underline hover:text-ink">
+                Edit selection
+              </Link>
+            </div>
+          )}
         </div>
 
         <form onSubmit={handleSubmitOrder} noValidate className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
@@ -669,12 +907,12 @@ export default function Checkout() {
                 <span className="w-7 h-7 rounded-full bg-primary text-on-primary font-label text-xs font-bold flex items-center justify-center">3</span>
                 <div>
                   <h2 className="font-headline text-base sm:text-lg font-medium text-on-surface">Payment</h2>
-                  <p className="text-[10px] sm:text-[11px] text-on-surface-variant font-label">No payment method is connected in this stage.</p>
+                  <p className="text-[10px] sm:text-[11px] text-on-surface-variant font-label">Choose Prepaid (Razorpay) or Cash on Delivery in the Order Summary.</p>
                 </div>
               </div>
               <div className="p-3.5 rounded-xl bg-surface border border-surface-container text-xs text-on-surface-variant flex items-start gap-2">
                 <ShieldCheck className="w-4 h-4 text-primary shrink-0" />
-                <p>This creates an unpaid order request only. No card, UPI or banking credentials are requested or collected, and no payment is confirmed.</p>
+                <p>Online payments are processed securely through Razorpay Checkout with server-side signature verification. Cash on Delivery is available when enabled by the store administrator.</p>
               </div>
               <p className="text-[10px] text-on-surface-variant">Available poster sizes, frame options, collection bundles, and bulk quantity discounts are calculated dynamically from the store database.</p>
             </section>
@@ -692,7 +930,7 @@ export default function Checkout() {
                 <span className="text-xs font-label font-bold text-primary">{items.length} {items.length === 1 ? 'line' : 'lines'}</span>
               </div>
 
-              <BulkDiscountProgress sizeGroups={sizeGroups} compact />
+              <BulkDiscountProgress sizeGroups={activeSizeGroups} compact />
 
               <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
                 {items.map((item, idx) => {
@@ -807,7 +1045,7 @@ export default function Checkout() {
                               type="button"
                               onClick={() => {
                                 if (item.quantity <= 1) setConfirmRemoveItem(item);
-                                else updateQuantity(item.cartItemId, item.quantity - 1);
+                                else handleUpdateQty(item.cartItemId, item.quantity - 1);
                               }}
                               aria-label="Decrease quantity"
                               className="flex h-5 w-5 items-center justify-center rounded text-on-surface hover:bg-surface"
@@ -819,7 +1057,7 @@ export default function Checkout() {
                             </span>
                             <button
                               type="button"
-                              onClick={() => updateQuantity(item.cartItemId, item.quantity + 1)}
+                              onClick={() => handleUpdateQty(item.cartItemId, item.quantity + 1)}
                               aria-label="Increase quantity"
                               className="flex h-5 w-5 items-center justify-center rounded text-on-surface hover:bg-surface"
                             >
@@ -832,7 +1070,7 @@ export default function Checkout() {
                             <select
                               aria-label={`Change size for ${item.title}`}
                               value={sizeId}
-                              onChange={(e) => updateSize(item.cartItemId, e.target.value)}
+                              onChange={(e) => handleUpdateSize(item.cartItemId, e.target.value)}
                               className="rounded-md border border-surface-container bg-surface-container-low px-1.5 py-0.5 font-label text-[10px] font-semibold text-on-surface"
                             >
                               {sizeOptions.map((opt) => (
@@ -972,6 +1210,72 @@ export default function Checkout() {
                 )}
               </div>
 
+              {/* Payment Method Selection (Server-Controlled) */}
+              <div className="space-y-2.5 border-t border-surface-container pt-4">
+                <p className="font-label text-xs font-semibold uppercase tracking-wider text-on-surface">
+                  Payment Method
+                </p>
+                {paymentConfig.loaded && !paymentConfig.cod_enabled && !paymentConfig.prepaid_enabled ? (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+                    All payment methods are temporarily disabled by the store administrator. Please check back shortly.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {paymentConfig.prepaid_enabled && (
+                      <label className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition-colors ${
+                        selectedPaymentMethod === 'RAZORPAY'
+                          ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
+                          : 'border-surface-container bg-surface hover:border-primary/40'
+                      }`}>
+                        <input
+                          type="radio"
+                          name="payment_method"
+                          value="RAZORPAY"
+                          checked={selectedPaymentMethod === 'RAZORPAY'}
+                          onChange={() => setSelectedPaymentMethod('RAZORPAY')}
+                          className="mt-0.5 accent-[#c2652a]"
+                        />
+                        <div className="min-w-0 flex-1 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-on-surface">Pay Online / Prepaid</span>
+                            {preview && <span className="font-bold text-primary">{formatINR(preview.total_amount)}</span>}
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-on-surface-variant">
+                            UPI, Credit/Debit Cards, Net Banking &amp; Wallets via Razorpay.
+                          </p>
+                        </div>
+                      </label>
+                    )}
+
+                    {paymentConfig.cod_enabled && (
+                      <label className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition-colors ${
+                        selectedPaymentMethod === 'COD'
+                          ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
+                          : 'border-surface-container bg-surface hover:border-primary/40'
+                      }`}>
+                        <input
+                          type="radio"
+                          name="payment_method"
+                          value="COD"
+                          checked={selectedPaymentMethod === 'COD'}
+                          onChange={() => setSelectedPaymentMethod('COD')}
+                          className="mt-0.5 accent-[#c2652a]"
+                        />
+                        <div className="min-w-0 flex-1 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-on-surface">Cash on Delivery (COD)</span>
+                            {preview && <span className="font-bold text-on-surface">{formatINR(preview.total_amount)}</span>}
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-on-surface-variant">
+                            Pay cash when your poster order is delivered to your address.
+                          </p>
+                        </div>
+                      </label>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {/* Mandatory Purchase Consent Checkbox (EXACT required wording) */}
               <div
                 ref={termsSectionRef}
@@ -1034,11 +1338,11 @@ export default function Checkout() {
 
               <button
                 type="submit"
-                disabled={isSubmitting || isLoadingPreview || !preview}
+                disabled={isSubmitting || isLoadingPreview || !preview || !selectedPaymentMethod || (!paymentConfig.cod_enabled && !paymentConfig.prepaid_enabled)}
                 aria-disabled={!termsAccepted}
                 className={`btn-atelier-cta w-full py-3.5 sm:py-4 rounded-xl font-label text-xs sm:text-sm font-bold tracking-wider flex items-center justify-center gap-2 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 ${!termsAccepted ? 'opacity-90' : ''}`}
               >
-                {isSubmitting ? <><RefreshCw className="w-4 h-4 animate-spin" /><span>Saving Order Securely…</span></> : <><Lock className="w-4 h-4" /><span>Place Order</span></>}
+                {isSubmitting ? <><RefreshCw className="w-4 h-4 animate-spin" /><span>Saving Order Securely…</span></> : <><Lock className="w-4 h-4" /><span>{selectedPaymentMethod === 'COD' ? 'Place Order (COD)' : 'Pay Securely & Place Order'}</span></>}
               </button>
               <p className="text-[10px] text-on-surface-variant text-center leading-relaxed">
                 Stock is rechecked and deducted only if the transaction commits successfully. View our{' '}
@@ -1078,9 +1382,13 @@ export default function Checkout() {
               <button
                 type="button"
                 onClick={() => {
-                  removeFromCart(confirmRemoveItem.cartItemId);
+                  const removed = confirmRemoveItem;
+                  handleRemoveItem(removed.cartItemId);
                   setConfirmRemoveItem(null);
                   setCheckoutCouponError('');
+                  if (isBuyNowMode) {
+                    navigate(allCartItems.length > 0 ? '/cart' : '/shop');
+                  }
                 }}
                 className="rounded-xl bg-error px-4 py-2 font-label text-xs font-bold text-white hover:opacity-90"
               >

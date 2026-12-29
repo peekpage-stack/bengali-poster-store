@@ -22,7 +22,7 @@ export default function TransactionDetailsModal({ transaction, onClose, onRefund
   const [error, setError] = useState('');
 
   const remaining = Number(data.remaining_refundable ?? (Number(data.amount) - Number(data.refunded_amount || 0)));
-  const canRefund = ['SUCCESS', 'PARTIALLY_REFUNDED'].includes(data.status) && remaining > 0;
+  const canRefund = ['SUCCESS', 'CAPTURED', 'PARTIALLY_REFUNDED'].includes(data.status) && remaining > 0;
 
   const handleVerify = async () => {
     setVerifying(true);
@@ -44,6 +44,7 @@ export default function TransactionDetailsModal({ transaction, onClose, onRefund
 
   const getMethodBadge = (method) => {
     const labels = {
+      RAZORPAY: 'Prepaid (Razorpay)',
       UPI: 'UPI',
       DEBIT_CARD: 'Debit Card',
       CREDIT_CARD: 'Credit Card',
@@ -56,8 +57,13 @@ export default function TransactionDetailsModal({ transaction, onClose, onRefund
   const getStatusBadge = (status) => {
     const styles = {
       SUCCESS: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+      CAPTURED: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+      COLLECTED: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+      AUTHORIZED: 'bg-blue-100 text-blue-900 border-blue-300',
+      CREATED: 'bg-sky-100 text-sky-900 border-sky-300',
       PENDING: 'bg-amber-100 text-amber-900 border-amber-300',
       FAILED: 'bg-rose-100 text-rose-900 border-rose-300',
+      CANCELLED: 'bg-stone-200 text-stone-800 border-stone-300',
       REFUNDED: 'bg-purple-100 text-purple-900 border-purple-300',
       PARTIALLY_REFUNDED: 'bg-indigo-100 text-indigo-900 border-indigo-300',
     };
@@ -143,9 +149,43 @@ export default function TransactionDetailsModal({ transaction, onClose, onRefund
                   <td className="px-4 py-2.5 font-medium text-ink">{getMethodBadge(data.payment_method)}</td>
                 </tr>
                 <tr>
-                  <td className="bg-linen/30 px-4 py-2.5 font-medium text-muted">Transaction ID</td>
-                  <td className="px-4 py-2.5 font-mono text-ink font-semibold">{data.transaction_id}</td>
+                  <td className="bg-linen/30 px-4 py-2.5 font-medium text-muted">Order / Fulfillment</td>
+                  <td className="px-4 py-2.5 text-ink">
+                    <span className="font-mono font-semibold">{data.order_number || `#${data.order_id || data.order}`}</span>
+                    {data.order_status && <span className="ml-2 rounded bg-sand px-2 py-0.5 text-[10px] font-semibold">{data.order_status}</span>}
+                  </td>
                 </tr>
+                <tr>
+                  <td className="bg-linen/30 px-4 py-2.5 font-medium text-muted">Transaction / Payment ID</td>
+                  <td className="px-4 py-2.5 font-mono text-ink font-semibold">{data.razorpay_payment_id || data.transaction_id}</td>
+                </tr>
+                {data.razorpay_order_id && (
+                  <tr>
+                    <td className="bg-linen/30 px-4 py-2.5 font-medium text-muted">Razorpay Order ID</td>
+                    <td className="px-4 py-2.5 font-mono text-ink">{data.razorpay_order_id}</td>
+                  </tr>
+                )}
+                {data.verification_status && (
+                  <tr>
+                    <td className="bg-linen/30 px-4 py-2.5 font-medium text-muted">Verification Status</td>
+                    <td className="px-4 py-2.5 font-semibold text-ink">{data.verification_status}</td>
+                  </tr>
+                )}
+                {data.cod_collected_by && (
+                  <tr>
+                    <td className="bg-linen/30 px-4 py-2.5 font-medium text-muted">COD Collection</td>
+                    <td className="px-4 py-2.5 text-ink">
+                      Collected by <strong>{data.cod_collected_by}</strong>
+                      {data.cod_collected_at ? ` · ${new Date(data.cod_collected_at).toLocaleString('en-IN')}` : ''}
+                    </td>
+                  </tr>
+                )}
+                {data.failure_reason && (
+                  <tr>
+                    <td className="bg-linen/30 px-4 py-2.5 font-medium text-muted">Failure Reason</td>
+                    <td className="px-4 py-2.5 text-danger font-medium">{data.failure_reason}</td>
+                  </tr>
+                )}
                 <tr>
                   <td className="bg-linen/30 px-4 py-2.5 font-medium text-muted">Created Date</td>
                   <td className="px-4 py-2.5 text-ink">{new Date(data.created_at).toLocaleString('en-IN')}</td>

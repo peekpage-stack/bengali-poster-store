@@ -184,7 +184,7 @@ export default function Navbar() {
                   : 'bg-primary text-on-primary'
           }`}
         >
-          <div className="mx-auto flex max-w-7xl items-center justify-center gap-2 sm:gap-3 truncate">
+          <div className="atelier-container flex items-center justify-center gap-2 sm:gap-3 truncate">
             {currentTicker ? (
               currentTicker.kind === 'promo' ? (
                 <>
@@ -264,13 +264,13 @@ export default function Navbar() {
 
         {/* Main Frosted Glass Header */}
         <div
-          className={`h-16 border-b px-3 transition-all duration-300 sm:h-20 sm:px-8 lg:px-12 ${
+          className={`h-16 border-b transition-all duration-300 sm:h-20 ${
             scrolled
-              ? 'glass-nav-scrolled border-outline-variant/60'
-              : 'glass-nav border-surface-container'
+              ? 'glass-nav-scrolled border-outline-variant/80'
+              : 'glass-nav border-outline-variant/45'
           }`}
         >
-          <div className="mx-auto flex h-full max-w-7xl items-center justify-between gap-2 sm:gap-6">
+          <div className="atelier-container flex h-full items-center justify-between gap-3 sm:gap-6 lg:gap-8">
             {/* Left: Mobile Hamburger & Brand */}
             <div className="flex items-center gap-2 sm:gap-4">
               <button
@@ -300,7 +300,7 @@ export default function Navbar() {
             {/* Desktop Navigation Links */}
             <nav
               aria-label="Main navigation"
-              className="hidden items-center gap-6 font-label text-[13px] tracking-wide lg:flex xl:gap-8"
+              className="hidden items-center gap-6 font-label text-[13.5px] font-medium tracking-wide lg:flex xl:gap-9 2xl:gap-11"
             >
               {navLinks.map((link) => {
                 const isActive =
@@ -328,8 +328,8 @@ export default function Navbar() {
                         }}
                         className={`relative inline-flex items-center gap-1 rounded py-1 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                           isActive
-                            ? 'font-semibold text-primary'
-                            : 'text-on-surface-variant hover:text-on-surface'
+                            ? 'font-bold text-primary'
+                            : 'text-on-surface hover:text-primary'
                         }`}
                         aria-expanded={catMenuOpen}
                         aria-haspopup="menu"
@@ -485,7 +485,7 @@ export default function Navbar() {
         {activeMaintenance.length > 0 && (
           <div className="border-b border-amber-300 bg-amber-50 px-4 py-2 text-amber-950" role="alert">
             {activeMaintenance.map((m) => (
-              <div key={m.id} className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 text-xs">
+              <div key={m.id} className="atelier-container flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="min-w-0">
                   <strong className="font-semibold">{m.title}:</strong>{' '}
                   <span>{m.content}</span>

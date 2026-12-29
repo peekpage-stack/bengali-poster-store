@@ -1,15 +1,18 @@
 import { useState, useEffect } from 'react';
-import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft, BookOpen, Check, Layers, Palette, ShoppingBag } from 'lucide-react';
+import { useParams, Link, useNavigate } from 'react-router-dom';
+import { ArrowLeft, BookOpen, Check, Layers, Minus, Palette, Plus, ShoppingBag, Zap } from 'lucide-react';
 import QuickViewModal from '../components/QuickViewModal';
 import SeoHead from '../components/SeoHead';
 import { PromotionalBannerStrip } from '../components/DynamicPromotionsAndNotices';
+import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { productsApi, FRAME_FINISHES, MAT_OPTIONS } from '../services/api';
 import { formatINRPrice } from '../utils/posterPricing';
 
 function CollectionPurchaseCard({ product, collection, onQuickView }) {
-  const { addToCart } = useCart();
+  const navigate = useNavigate();
+  const { isAuthenticated } = useAuth();
+  const { addToCart, startBuyNow } = useCart();
   const cp = product.collectionPricing || {};
   const po = cp.purchase_options || {};
   const sizeOptions = Array.isArray(po.sizes) && po.sizes.length > 0 ? po.sizes : [];
@@ -21,7 +24,16 @@ function CollectionPurchaseCard({ product, collection, onQuickView }) {
   const allowUnframed = activeSize ? activeSize.allow_unframed : (product.allowUnframed !== false);
   const allowFramed = activeSize ? activeSize.allow_framed : (product.allowFramed !== false);
   const [isFramed, setIsFramed] = useState(() => (!allowUnframed && allowFramed));
+  const [quantity, setQuantity] = useState(1);
   const [added, setAdded] = useState(false);
+  const [buyingNow, setBuyingNow] = useState(false);
+  const [actionError, setActionError] = useState('');
+
+  const isOutOfStock = product.stock !== undefined && product.stock !== null && Number(product.stock) <= 0;
+  const maxQty = product.stock !== undefined && product.stock !== null && Number(product.stock) > 0
+    ? Math.min(500, Number(product.stock))
+    : 500;
+  const safeQty = Math.max(1, Math.min(maxQty, quantity));
 
   const effectiveDescription = cp.custom_description || product.description || '';
   const effectiveMaterials = Array.isArray(cp.custom_materials) && cp.custom_materials.length > 0
@@ -32,9 +44,9 @@ function CollectionPurchaseCard({ product, collection, onQuickView }) {
     : Number(product.price || 0);
   const displayImg = isFramed && product.framedImage ? product.framedImage : product.image;
 
-  const handleAdd = () => {
+  const buildOptions = () => {
     const frameName = activeSize?.frame_type_name || po.default_frame_type || 'Standard Frame';
-    const res = addToCart(product, {
+    return {
       size: {
         id: activeSize?.size || 'A4',
         name: activeSize?.name || activeSize?.size || 'A4',
@@ -52,13 +64,40 @@ function CollectionPurchaseCard({ product, collection, onQuickView }) {
       unitPriceOverride: unitPrice,
       appliedTierLabel: `Collection: ${collection.name}`,
       imageOverride: displayImg,
-      quantity: 1,
+      quantity: safeQty,
+    };
+  };
+
+  const handleAdd = () => {
+    if (isOutOfStock) return;
+    setActionError('');
+    const res = addToCart(product, {
+      ...buildOptions(),
       openDrawer: false,
       showToast: true,
     });
     if (res?.success) {
       setAdded(true);
       setTimeout(() => setAdded(false), 1600);
+    } else if (res?.error) {
+      setActionError(res.error);
+    }
+  };
+
+  const handleBuyNow = () => {
+    if (isOutOfStock || buyingNow) return;
+    setBuyingNow(true);
+    setActionError('');
+    const res = startBuyNow(product, buildOptions());
+    if (!res?.success) {
+      setBuyingNow(false);
+      setActionError(res?.error || 'Could not start Buy Now checkout.');
+      return;
+    }
+    if (!isAuthenticated) {
+      navigate('/login?redirect=/checkout', { state: { from: '/checkout', buyNow: true } });
+    } else {
+      navigate('/checkout');
     }
   };
 
@@ -173,7 +212,7 @@ function CollectionPurchaseCard({ product, collection, onQuickView }) {
           <div className="flex items-center justify-between gap-2">
             <div>
               <span className="font-headline text-xl font-semibold text-on-surface">
-                {formatINRPrice(unitPrice)}
+                {formatINRPrice(unitPrice * safeQty)}
               </span>
               {activeSize?.dimensions && (
                 <span className="block text-[9px] font-label text-on-surface-variant">
@@ -181,16 +220,57 @@ function CollectionPurchaseCard({ product, collection, onQuickView }) {
                 </span>
               )}
             </div>
+            <div className="inline-flex items-center rounded-lg border border-surface-container bg-surface-container-low p-0.5">
+              <button
+                type="button"
+                onClick={() => setQuantity(Math.max(1, safeQty - 1))}
+                disabled={safeQty <= 1 || isOutOfStock}
+                aria-label="Decrease quantity"
+                className="flex h-6 w-6 items-center justify-center rounded text-on-surface hover:bg-surface disabled:opacity-40"
+              >
+                <Minus className="h-3 w-3" />
+              </button>
+              <span className="w-6 text-center font-label text-[11px] font-bold text-on-surface">
+                {safeQty}
+              </span>
+              <button
+                type="button"
+                onClick={() => setQuantity(Math.min(maxQty, safeQty + 1))}
+                disabled={safeQty >= maxQty || isOutOfStock}
+                aria-label="Increase quantity"
+                className="flex h-6 w-6 items-center justify-center rounded text-on-surface hover:bg-surface disabled:opacity-40"
+              >
+                <Plus className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
               onClick={handleAdd}
-              className={`btn-atelier-cta inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 font-label text-[11px] font-semibold ${
+              disabled={isOutOfStock}
+              className={`btn-atelier-cta inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-2 font-label text-[10px] font-semibold sm:text-[11px] disabled:opacity-45 ${
                 added ? 'btn-atelier-success' : ''
               }`}
             >
-              {added ? <><Check className="h-3.5 w-3.5" /> Added</> : <><ShoppingBag className="h-3.5 w-3.5" /> Add</>}
+              {added ? <><Check className="h-3.5 w-3.5" /> Added</> : <><ShoppingBag className="h-3.5 w-3.5" /> {isOutOfStock ? 'Sold Out' : 'Add to Cart'}</>}
+            </button>
+            <button
+              type="button"
+              onClick={handleBuyNow}
+              disabled={isOutOfStock || buyingNow}
+              aria-label={`Buy ${product.title} now`}
+              className="inline-flex items-center justify-center gap-1 rounded-xl border border-ink/80 bg-ink px-2.5 py-2 font-label text-[10px] font-semibold text-surface transition-all hover:bg-primary hover:border-primary active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed sm:text-[11px]"
+            >
+              <Zap className="h-3 w-3" />
+              <span>{buyingNow ? 'Opening…' : 'Buy Now'}</span>
             </button>
           </div>
+
+          {actionError && (
+            <p className="font-label text-[10px] text-error" role="alert">{actionError}</p>
+          )}
           {onQuickView && (
             <button
               type="button"
@@ -207,7 +287,9 @@ function CollectionPurchaseCard({ product, collection, onQuickView }) {
 }
 
 function BundlePurchaseBox({ collection }) {
-  const { addBundleToCart } = useCart();
+  const navigate = useNavigate();
+  const { isAuthenticated } = useAuth();
+  const { addBundleToCart, startBundleBuyNow } = useCart();
   const rawSizes = collection?.bundle_size_prices && typeof collection.bundle_size_prices === 'object'
     ? Object.entries(collection.bundle_size_prices)
         .filter(([, cfg]) => cfg && typeof cfg === 'object' && cfg.is_enabled !== false)
@@ -224,7 +306,10 @@ function BundlePurchaseBox({ collection }) {
   const allowUnframed = collection.allow_unframed !== false && activeSize?.allow_unframed !== false;
   const allowFramed = collection.allow_framed !== false && activeSize?.allow_framed !== false;
   const [isFramed, setIsFramed] = useState(() => (!allowUnframed && allowFramed));
+  const [quantity, setQuantity] = useState(1);
   const [added, setAdded] = useState(false);
+  const [buyingNow, setBuyingNow] = useState(false);
+  const [actionError, setActionError] = useState('');
 
   const fallbackPrice = Number(collection.bundle_price || collection.original_total_price || 0);
   const unitPrice = (() => {
@@ -237,25 +322,52 @@ function BundlePurchaseBox({ collection }) {
   const previewImgs = Array.isArray(collection.preview_images) && collection.preview_images.length > 0
     ? collection.preview_images.slice(0, 4)
     : (collection.items || []).map((i) => i.image).filter(Boolean).slice(0, 4);
-  const outOfStock = (collection.bundle_stock ?? 0) <= 0;
+  const maxStock = Math.max(0, Number(collection.bundle_stock ?? 0));
+  const outOfStock = maxStock <= 0;
+  const safeQty = outOfStock ? 1 : Math.max(1, Math.min(maxStock, quantity));
 
   if (!collection.is_bundle || unitPrice <= 0 || (collection.items || []).length === 0) {
     return null;
   }
 
+  const buildBundleOptions = () => ({
+    sizeId: activeSize?.code || 'A4',
+    dimensions: activeSize?.dimensions || '',
+    isFramed,
+    unitPrice,
+    includedProducts: collection.items || [],
+    quantity: safeQty,
+  });
+
   const handleAddBundle = () => {
+    if (outOfStock) return;
+    setActionError('');
     const res = addBundleToCart(collection, {
-      sizeId: activeSize?.code || 'A4',
-      dimensions: activeSize?.dimensions || '',
-      isFramed,
-      unitPrice,
-      includedProducts: collection.items || [],
-      quantity: 1,
+      ...buildBundleOptions(),
       openDrawer: true,
     });
     if (res?.success) {
       setAdded(true);
       setTimeout(() => setAdded(false), 1800);
+    } else if (res?.error) {
+      setActionError(res.error);
+    }
+  };
+
+  const handleBuyBundleNow = () => {
+    if (outOfStock || buyingNow) return;
+    setBuyingNow(true);
+    setActionError('');
+    const res = startBundleBuyNow(collection, buildBundleOptions());
+    if (!res?.success) {
+      setBuyingNow(false);
+      setActionError(res?.error || 'Could not start checkout for this bundle.');
+      return;
+    }
+    if (!isAuthenticated) {
+      navigate('/login?redirect=/checkout', { state: { from: '/checkout', buyNow: true } });
+    } else {
+      navigate('/checkout');
     }
   };
 
@@ -351,37 +463,78 @@ function BundlePurchaseBox({ collection }) {
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-4 border-t border-surface-container pt-4">
-            <div className="flex items-baseline gap-2.5">
-              <span className="font-headline text-3xl font-semibold text-on-surface">
-                {formatINRPrice(unitPrice)}
-              </span>
-              {origTotal > unitPrice && (
-                <span className="text-sm line-through text-on-surface-variant">
-                  {formatINRPrice(origTotal)}
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-baseline gap-2.5">
+                <span className="font-headline text-3xl font-semibold text-on-surface">
+                  {formatINRPrice(unitPrice * safeQty)}
                 </span>
+                {origTotal > unitPrice && (
+                  <span className="text-sm line-through text-on-surface-variant">
+                    {formatINRPrice(origTotal * safeQty)}
+                  </span>
+                )}
+                <span className="font-label text-[11px] text-on-surface-variant">
+                  for {safeQty} × {collection.items.length} posters
+                </span>
+              </div>
+
+              {!outOfStock && (
+                <div className="inline-flex items-center rounded-xl border border-surface-container bg-surface p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setQuantity(Math.max(1, safeQty - 1))}
+                    disabled={safeQty <= 1}
+                    aria-label="Decrease bundle quantity"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-on-surface hover:bg-surface-container disabled:opacity-40"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="w-8 text-center font-label text-xs font-bold text-on-surface">{safeQty}</span>
+                  <button
+                    type="button"
+                    onClick={() => setQuantity(Math.min(maxStock, safeQty + 1))}
+                    disabled={safeQty >= maxStock}
+                    aria-label="Increase bundle quantity"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-on-surface hover:bg-surface-container disabled:opacity-40"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               )}
-              <span className="font-label text-[11px] text-on-surface-variant">
-                for all {collection.items.length} posters
-              </span>
             </div>
 
-            <button
-              type="button"
-              disabled={outOfStock}
-              onClick={handleAddBundle}
-              className={`btn-atelier-cta inline-flex items-center gap-2 rounded-xl px-6 py-3 font-label text-xs font-bold tracking-wider disabled:opacity-50 ${
-                added ? 'btn-atelier-success' : ''
-              }`}
-            >
-              {outOfStock ? (
-                'Currently Out of Stock'
-              ) : added ? (
-                <><Check className="h-4 w-4" /> Bundle Added</>
-              ) : (
-                <><ShoppingBag className="h-4 w-4" /> Add Collection Bundle to Bag</>
-              )}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={outOfStock}
+                onClick={handleAddBundle}
+                className={`btn-atelier-cta inline-flex items-center gap-2 rounded-xl px-5 py-3 font-label text-xs font-bold tracking-wider disabled:opacity-50 ${
+                  added ? 'btn-atelier-success' : ''
+                }`}
+              >
+                {outOfStock ? (
+                  'Currently Out of Stock'
+                ) : added ? (
+                  <><Check className="h-4 w-4" /> Bundle Added</>
+                ) : (
+                  <><ShoppingBag className="h-4 w-4" /> Add Bundle to Bag</>
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled={outOfStock || buyingNow}
+                onClick={handleBuyBundleNow}
+                className="inline-flex items-center gap-2 rounded-xl border border-ink bg-ink px-5 py-3 font-label text-xs font-bold tracking-wider text-surface transition-all hover:bg-primary hover:border-primary active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Zap className="h-4 w-4" />
+                <span>{outOfStock ? 'Out of Stock' : buyingNow ? 'Opening Checkout…' : `Buy Now · ${formatINRPrice(unitPrice * safeQty)}`}</span>
+              </button>
+            </div>
           </div>
+          {actionError && (
+            <p className="font-label text-xs text-error" role="alert">{actionError}</p>
+          )}
         </div>
       </div>
     </section>
@@ -491,7 +644,7 @@ export default function CollectionDetail() {
         image={collection.heroImage}
         schemas={productSchema ? [breadcrumbSchema, productSchema] : [breadcrumbSchema]}
       />
-      <div className="mx-auto w-full max-w-7xl px-4 sm:px-8 lg:px-12">
+      <div className="atelier-container">
         <PromotionalBannerStrip location="COLLECTION_BANNER" className="mt-4" />
 
         <Link
@@ -562,7 +715,7 @@ export default function CollectionDetail() {
           </div>
 
           {collection.items && collection.items.length > 0 ? (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-6 lg:grid-cols-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-4 2xl:grid-cols-5">
               {collection.items.map((product) => (
                 <CollectionPurchaseCard
                   key={product.id}
@@ -588,7 +741,12 @@ export default function CollectionDetail() {
         </div>
       </div>
 
-      <QuickViewModal product={quickViewProduct} onClose={() => setQuickViewProduct(null)} />
+      <QuickViewModal
+        product={quickViewProduct}
+        collectionId={collection?.numericId || null}
+        collectionName={collection?.name || ''}
+        onClose={() => setQuickViewProduct(null)}
+      />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { AlertCircle, CheckCircle2, Download, Layers } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Clock, Download, Layers, Printer, RefreshCw } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import CelebrationOverlay from '../components/CelebrationOverlay';
 import OrderIdCopy from '../components/OrderIdCopy';
@@ -97,29 +97,88 @@ export default function OrderConfirmation() {
   }
 
   const status = getOrderStatusInfo(order.status);
+  const isCod = order.payment_method === 'COD';
+  const isPaid = ['PAID', 'CAPTURED', 'COLLECTED'].includes(order.payment_status);
+  const isFailed = order.payment_status === 'FAILED';
+  const isAwaitingWebhook = !isCod && !isPaid && !isFailed;
+  const paymentStatusLabel = isCod && !isPaid
+    ? 'Payment Pending – Pay on Delivery'
+    : isPaid
+      ? (isCod ? 'COD Collected' : 'Paid / Captured')
+      : isFailed
+        ? 'Payment Failed'
+        : (order.payment_status === 'AUTHORIZED'
+            ? 'Authorized – Awaiting Capture Confirmation'
+            : (order.payment_status_display || order.payment_status || 'Awaiting Confirmation'));
+
+  const handleManualRefresh = () => {
+    setResult((previous) => ({ ...previous, orderId: '' }));
+    setRetryVersion((version) => version + 1);
+  };
 
   return (
     <section className="relative min-h-[60vh] page-x mx-auto max-w-4xl py-12 sm:py-16">
-      <CelebrationOverlay triggerKey={celebrateKey} type="order" large />
+      {isPaid && <CelebrationOverlay triggerKey={celebrateKey} type="order" large />}
       <div className="text-center animate-hero-rise">
-        <CheckCircle2 size={54} className="mx-auto text-secondary animate-emoji-celebrate" />
-        <p className="mt-4 text-xs font-label uppercase tracking-widest text-primary font-bold">Order confirmed</p>
+        {isPaid || isCod ? (
+          <CheckCircle2 size={54} className="mx-auto text-secondary animate-emoji-celebrate" />
+        ) : isFailed ? (
+          <AlertCircle size={54} className="mx-auto text-error" />
+        ) : (
+          <Clock size={54} className="mx-auto text-amber-700" />
+        )}
+        <p className="mt-4 text-xs font-label uppercase tracking-widest text-primary font-bold">
+          {isPaid && !isCod
+            ? 'Verified Prepaid Order'
+            : isCod
+              ? 'Order confirmed'
+              : isFailed
+                ? 'Payment Not Completed'
+                : 'Awaiting Payment Webhook'}
+        </p>
         <h1 className="mt-2 font-headline text-3xl sm:text-5xl text-on-surface">
-          Your order has been placed successfully!
+          {isPaid && !isCod
+            ? 'Payment Successful – Order Confirmed'
+            : isCod
+              ? 'Your order has been placed successfully!'
+              : isFailed
+                ? 'Payment Failed — Order Not Paid'
+                : 'Processing Payment Confirmation'}
         </h1>
         <div className="mt-3 flex justify-center">
           <OrderIdCopy orderId={order.order_number || `PP-${order.id}`} size="lg" />
         </div>
         <p className="mt-2 text-sm text-on-surface-variant">
-          Thank you, {order.full_name}. No online payment has been collected or confirmed yet.
+          {isPaid && !isCod
+            ? `Thank you, ${order.full_name}. Your online payment has been verified securely.`
+            : isCod
+              ? `Thank you, ${order.full_name}. Payment Pending – Pay on Delivery.`
+              : isFailed
+                ? `No payment was captured for this order. Visit My Orders to retry payment.`
+                : `Thank you, ${order.full_name}. Waiting for Razorpay webhook confirmation (${paymentStatusLabel}).`}
         </p>
+        {isAwaitingWebhook && (
+          <div className="mt-4 flex justify-center">
+            <button
+              type="button"
+              onClick={handleManualRefresh}
+              className="btn-atelier-secondary inline-flex items-center gap-2 rounded-xl px-5 py-2.5 font-label text-xs font-semibold"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Refresh Payment Status</span>
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="mt-8 rounded-3xl border border-surface-container bg-surface-container-low p-5 shadow-atelier animate-cart-item-in sm:p-7">
         <div className="grid gap-4 sm:grid-cols-3 text-sm">
           <div><p className="text-xs text-on-surface-variant">Order ID</p><div className="mt-1"><OrderIdCopy orderId={order.order_number || `PP-${order.id}`} label="" /></div></div>
-          <div><p className="text-xs text-on-surface-variant">Created</p><p className="mt-1 font-medium">{formatOrderDate(order.created_at)}</p></div>
-          <div><p className="text-xs text-on-surface-variant">Status</p><p className="mt-1 font-medium">{status.label}</p></div>
+          <div><p className="text-xs text-on-surface-variant">Order Date &amp; Time</p><p className="mt-1 font-medium">{formatOrderDate(order.created_at)}</p></div>
+          <div><p className="text-xs text-on-surface-variant">Order Status</p><p className="mt-1 font-medium">{status.label}</p></div>
+          <div><p className="text-xs text-on-surface-variant">Payment Method</p><p className="mt-1 font-medium">{isCod ? 'Cash on Delivery (COD)' : 'Prepaid (Razorpay)'}</p></div>
+          <div><p className="text-xs text-on-surface-variant">Payment Status</p><p className={`mt-1 font-semibold ${isPaid ? 'text-emerald-700' : 'text-amber-800'}`}>{paymentStatusLabel}</p></div>
+          <div><p className="text-xs text-on-surface-variant">Payment ID</p><p className="mt-1 font-mono text-xs">{order.razorpay_payment_id || (isCod ? 'Pay on Delivery' : 'Pending')}</p></div>
         </div>
 
         <h2 className="mt-7 border-b border-surface-container pb-2 font-headline text-xl">Items</h2>
@@ -184,7 +243,10 @@ export default function OrderConfirmation() {
         <div className="mt-4 space-y-1 border-t border-surface-container pt-4 text-sm">
           <div className="flex justify-between"><span>Shipping</span><span>{formatOrderAmount(order.shipping_charge)}</span></div>
           {Number(order.discount_amount) > 0 && <div className="flex justify-between"><span>Discount{order.coupon_code ? ` (${order.coupon_code})` : ''}</span><span>-{formatOrderAmount(order.discount_amount)}</span></div>}
-          <div className="flex justify-between border-t border-surface-container pt-2 font-semibold"><span>Order total (unpaid)</span><span>{formatOrderAmount(order.total_amount)}</span></div>
+          <div className="flex justify-between border-t border-surface-container pt-2 font-semibold">
+            <span>{isPaid ? 'Total Amount Paid' : 'Total Amount Payable'}</span>
+            <span>{formatOrderAmount(order.total_amount)}</span>
+          </div>
         </div>
 
         <div className="mt-6 rounded-xl bg-surface p-4 text-xs text-on-surface-variant">
@@ -193,7 +255,15 @@ export default function OrderConfirmation() {
         </div>
       </div>
 
-      <div className="mt-8 flex flex-wrap justify-center gap-2.5">
+      <div className="mt-8 flex flex-wrap justify-center gap-2.5 print:hidden">
+        <button
+          type="button"
+          onClick={() => window.print()}
+          className="btn-atelier-secondary inline-flex items-center gap-2 px-5 py-3 rounded-xl text-sm font-semibold"
+        >
+          <Printer className="h-4 w-4" />
+          <span>Print Receipt</span>
+        </button>
         <button
           type="button"
           disabled={downloadingPdf}

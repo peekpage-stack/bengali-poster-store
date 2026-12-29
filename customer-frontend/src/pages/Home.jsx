@@ -143,17 +143,17 @@ export default function Home() {
 
   const heroCardPlacement = [
     {
-      wrapper: 'absolute left-0 top-6 z-10 w-36 sm:left-4 sm:top-10 sm:w-48 lg:w-56',
+      wrapper: 'absolute left-0 top-6 z-10 w-36 sm:left-4 sm:top-10 sm:w-48 lg:w-56 xl:w-64 2xl:w-72 3xl:w-80',
       motion: 'animate-poster-float-a',
       depth: -14,
     },
     {
-      wrapper: 'absolute bottom-4 right-0 z-10 w-36 sm:bottom-8 sm:right-4 sm:w-48 lg:w-56',
+      wrapper: 'absolute bottom-4 right-0 z-10 w-36 sm:bottom-8 sm:right-4 sm:w-48 lg:w-56 xl:w-64 2xl:w-72 3xl:w-80',
       motion: 'animate-poster-float-b',
       depth: 16,
     },
     {
-      wrapper: 'relative z-20 w-44 sm:w-56 lg:w-64',
+      wrapper: 'relative z-20 w-44 sm:w-56 lg:w-68 xl:w-76 2xl:w-[22rem] 3xl:w-[25rem]',
       motion: 'animate-hero-rise',
       depth: 8,
     },
@@ -169,7 +169,7 @@ export default function Home() {
       />
 
       {/* Dynamic Homepage Promotional Banners & Announcements */}
-      <div className="mx-auto w-full max-w-7xl px-4 sm:px-8 lg:px-12 pt-4 space-y-2">
+      <div className="atelier-container pt-4 space-y-2">
         <PromotionalBannerStrip location="HOME_BANNER" />
         <AnnouncementSection location="HOME_SECTION" />
       </div>
@@ -178,7 +178,7 @@ export default function Home() {
       <section
         onMouseMove={handleHeroMouseMove}
         onMouseLeave={handleHeroMouseLeave}
-        className="relative w-full overflow-hidden border-b border-surface-container bg-gradient-to-b from-surface via-surface-container-low/75 to-surface py-10 sm:py-14 lg:py-20"
+        className="relative w-full overflow-hidden border-b border-outline-variant/45 bg-gradient-to-b from-surface via-surface-container-low/80 to-surface py-8 sm:py-12 lg:py-14 xl:py-16"
       >
         {/* Archival paper texture & soft ambient radial glow */}
         <div className="pointer-events-none absolute inset-0 paper-grain opacity-80" aria-hidden="true" />
@@ -203,25 +203,25 @@ export default function Home() {
           বাংলা
         </span>
 
-        <div className="relative mx-auto w-full max-w-7xl px-4 sm:px-8 lg:px-12">
-          <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-10">
+        <div className="relative atelier-container">
+          <div className="grid grid-cols-1 items-center gap-8 lg:grid-cols-12 lg:gap-10 xl:gap-14">
             {/* Left Editorial Copy */}
-            <div className="space-y-5 text-left lg:col-span-6 sm:space-y-6 animate-hero-rise">
-              <div className="atelier-badge border border-gold/40 bg-surface/90 px-3.5 py-1.5 text-on-surface shadow-xs backdrop-blur-sm">
-                <span className="h-1.5 w-1.5 rounded-full bg-primary" />
+            <div className="space-y-5 text-left lg:col-span-6 xl:col-span-5 2xl:col-span-6 sm:space-y-6 animate-hero-rise">
+              <div className="atelier-badge border border-gold/55 bg-surface/95 px-4 py-1.5 text-on-surface shadow-xs backdrop-blur-sm">
+                <span className="h-2 w-2 rounded-full bg-primary" />
                 <span>Bengali Poster Atelier • West Bengal</span>
               </div>
 
               <div className="space-y-2.5 sm:space-y-3">
-                <span className="block font-bengali text-lg font-medium text-primary sm:text-2xl">
+                <span className="block font-bengali text-[clamp(1.125rem,1.45vw,1.65rem)] font-semibold text-primary">
                   বাংলার সাহিত্য, চলচ্চিত্র ও ঐতিহ্যের দুর্লভ চারুলিপি
                 </span>
-                <h1 className="font-headline text-4xl font-normal leading-[1.1] tracking-tight text-on-surface sm:text-5xl lg:text-6xl">
+                <h1 className="font-headline text-[clamp(2.35rem,4.1vw,4.65rem)] font-normal leading-[1.08] tracking-tight text-on-surface">
                   Bengal’s Poetics, Cinema &amp; Heritage on Your Walls
                 </h1>
               </div>
 
-              <p className="max-w-xl font-body text-sm leading-relaxed text-on-surface-variant sm:text-base">
+              <p className="max-w-2xl font-body text-[clamp(0.92rem,1.05vw,1.12rem)] leading-relaxed text-on-surface-variant">
                 Expressive Bengali typography, classic cinema nostalgia, and cultural poster prints curated in <strong className="text-on-surface">A5, A4 &amp; A3</strong> sizes. Mix and match standard designs to unlock automatic bulk pricing across India.
               </p>
 
@@ -229,42 +229,42 @@ export default function Home() {
               <div className="flex flex-wrap items-center gap-3 pt-1 sm:gap-4">
                 <Link
                   to="/shop"
-                  className="btn-atelier-cta flex w-full items-center justify-center gap-2 rounded-xl px-7 py-3.5 font-label text-xs font-semibold tracking-wider focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 sm:w-auto sm:text-sm"
+                  className="btn-atelier-cta flex w-full items-center justify-center gap-2 rounded-xl px-8 py-4 font-label text-xs font-bold tracking-wider focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 sm:w-auto sm:text-sm"
                 >
                   <span>Explore the Collection</span>
                   <ArrowRight className="h-4 w-4" />
                 </Link>
                 <Link
                   to="/collections"
-                  className="btn-atelier-secondary flex w-full items-center justify-center gap-2 rounded-xl px-6 py-3.5 font-label text-xs font-semibold tracking-wide focus:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:w-auto sm:text-sm"
+                  className="btn-atelier-secondary flex w-full items-center justify-center gap-2 rounded-xl px-7 py-4 font-label text-xs font-semibold tracking-wide focus:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:w-auto sm:text-sm"
                 >
                   <span>Discover Our Archives</span>
                 </Link>
               </div>
 
               {/* Real Store Trust Highlights */}
-              <div className="grid grid-cols-3 gap-3 border-t border-outline-variant/40 pt-5 font-label text-on-surface-variant sm:gap-5">
+              <div className="grid max-w-2xl grid-cols-3 gap-4 border-t border-outline-variant/60 pt-5 font-label text-on-surface-variant sm:gap-6">
                 <div>
-                  <span className="block text-xs font-bold text-on-surface sm:text-sm">A5 · A4 · A3</span>
-                  <span className="text-[11px] leading-tight">Mix &amp; Save Tiers</span>
+                  <span className="block text-sm font-bold text-on-surface sm:text-base">A5 · A4 · A3</span>
+                  <span className="text-xs leading-tight">Mix &amp; Save Tiers</span>
                 </div>
                 <div>
-                  <span className="block text-xs font-bold text-on-surface sm:text-sm">₹69 Flat</span>
-                  <span className="text-[11px] leading-tight">India-Wide Shipping</span>
+                  <span className="block text-sm font-bold text-on-surface sm:text-base">₹69 Flat</span>
+                  <span className="text-xs leading-tight">India-Wide Shipping</span>
                 </div>
                 <div>
-                  <span className="block text-xs font-bold text-on-surface sm:text-sm">24/7 Care</span>
-                  <span className="text-[11px] leading-tight">Email &amp; WhatsApp</span>
+                  <span className="block text-sm font-bold text-on-surface sm:text-base">24/7 Care</span>
+                  <span className="text-xs leading-tight">Email &amp; WhatsApp</span>
                 </div>
               </div>
             </div>
 
             {/* Right Asymmetric Layered Poster Triptych */}
-            <div className="relative mx-auto flex min-h-[370px] w-full max-w-[440px] items-center justify-center overflow-hidden py-6 sm:min-h-[470px] sm:max-w-none sm:overflow-visible lg:col-span-6 lg:min-h-[520px]">
+            <div className="relative mx-auto flex min-h-[370px] w-full max-w-[440px] items-center justify-center overflow-hidden py-6 sm:min-h-[470px] sm:max-w-none sm:overflow-visible lg:col-span-6 xl:col-span-7 2xl:col-span-6 lg:min-h-[520px] xl:min-h-[580px] 2xl:min-h-[640px]">
               {/* Subtle framed backdrop ring */}
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute h-64 w-64 rounded-full border border-gold/30 sm:h-80 sm:w-80 lg:h-96 lg:w-96"
+                className="pointer-events-none absolute h-64 w-64 rounded-full border border-gold/40 sm:h-80 sm:w-80 lg:h-[26rem] lg:w-[26rem] xl:h-[31rem] xl:w-[31rem]"
               />
 
               {loading ? (
@@ -316,8 +316,8 @@ export default function Home() {
       </section>
 
       {/* 2. CURATED COLLECTIONS ARCHIVES */}
-      <section className="w-full bg-surface py-14 sm:py-20 lg:py-24">
-        <div className="mx-auto w-full max-w-7xl px-4 sm:px-8 lg:px-12">
+      <section className="w-full bg-surface py-12 sm:py-16 lg:py-20">
+        <div className="atelier-container">
           <RevealOnScroll className="mb-9 flex flex-col justify-between gap-4 sm:mb-12 sm:flex-row sm:items-end">
             <div className="space-y-1.5">
               <span className="atelier-badge bg-primary/10 px-3 py-1 text-primary">
@@ -353,7 +353,7 @@ export default function Home() {
               ))}
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 sm:gap-6 lg:grid-cols-4">
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 sm:gap-6 lg:grid-cols-4 2xl:grid-cols-5">
               {collectionCards.map((item, idx) => {
                 const isDynamic = Boolean(item.slug && item.name_en);
                 const linkTo = isDynamic
@@ -428,8 +428,8 @@ export default function Home() {
       </section>
 
       {/* 2B. FEATURED COLLECTIONS (ADMIN-CURATED BUNDLES) */}
-      <section className="w-full border-t border-surface-container bg-surface py-12 sm:py-16 lg:py-20">
-        <div className="mx-auto w-full max-w-7xl px-4 sm:px-8 lg:px-12">
+      <section className="w-full border-t border-outline-variant/40 bg-surface py-10 sm:py-14 lg:py-16">
+        <div className="atelier-container">
           <RevealOnScroll className="mb-8 flex flex-col justify-between gap-4 sm:mb-10 sm:flex-row sm:items-end">
             <div className="space-y-1.5">
               <span className="atelier-badge bg-emerald-100 px-3 py-1 text-emerald-800">
@@ -455,8 +455,8 @@ export default function Home() {
           {loading ? (
             <ProductGridSkeleton count={4} />
           ) : featuredBundles.length > 0 ? (
-            <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-4">
-              {featuredBundles.slice(0, 8).map((col, idx) => (
+            <div className="grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4 2xl:grid-cols-5 3xl:grid-cols-6">
+              {featuredBundles.slice(0, 12).map((col, idx) => (
                 <RevealOnScroll key={col.id} delay={Math.min(idx * 60, 240)}>
                   <CollectionBundleCard collection={col} compact />
                 </RevealOnScroll>
@@ -483,8 +483,8 @@ export default function Home() {
       </section>
 
       {/* 3. FEATURED ARTWORKS WITH ANIMATED FILTER TABS */}
-      <section className="w-full border-y border-surface-container bg-surface-container-low/60 py-14 sm:py-20 lg:py-24">
-        <div className="mx-auto w-full max-w-7xl px-4 sm:px-8 lg:px-12">
+      <section className="w-full border-y border-outline-variant/45 bg-surface-container-low/75 py-12 sm:py-16 lg:py-20">
+        <div className="atelier-container">
           <RevealOnScroll className="mb-8 flex flex-col justify-between gap-5 md:flex-row md:items-end">
             <div className="space-y-1">
               <span className="font-label text-xs font-bold uppercase tracking-widest text-primary">
@@ -524,9 +524,9 @@ export default function Home() {
           ) : filteredArtworks.length > 0 ? (
             <div
               key={selectedFilter}
-              className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-4"
+              className="grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4 2xl:grid-cols-5 3xl:grid-cols-6"
             >
-              {filteredArtworks.slice(0, 8).map((product, idx) => (
+              {filteredArtworks.slice(0, 12).map((product, idx) => (
                 <div
                   key={product.id}
                   style={{ animationDelay: `${Math.min(idx * 45, 280)}ms` }}
@@ -563,8 +563,8 @@ export default function Home() {
       </section>
 
       {/* 4. INTERACTIVE POSTER SHOWCASE (Strictly Unframed Scale Preview) */}
-      <section className="w-full bg-surface py-14 sm:py-20 lg:py-24">
-        <div className="mx-auto w-full max-w-7xl px-4 sm:px-8 lg:px-12">
+      <section className="w-full bg-surface py-12 sm:py-16 lg:py-20">
+        <div className="atelier-container">
           <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-14">
             <RevealOnScroll className="space-y-5 lg:col-span-5">
               <span className="atelier-badge bg-secondary-container/80 px-3 py-1 text-on-surface">
@@ -636,7 +636,7 @@ export default function Home() {
       {/* 5. THE PEEKPAGE STANDARD (Honest Store Commitments) */}
       <section className="relative w-full overflow-hidden border-t border-surface-container-high bg-surface-container py-14 text-on-surface sm:py-20">
         <div className="pointer-events-none absolute inset-0 paper-grain opacity-60" aria-hidden="true" />
-        <div className="relative mx-auto w-full max-w-7xl px-4 text-center sm:px-8 lg:px-12">
+        <div className="relative atelier-container text-center">
           <RevealOnScroll className="mx-auto mb-10 max-w-2xl space-y-2 sm:mb-14">
             <span className="font-label text-xs font-bold uppercase tracking-widest text-primary">
               Thoughtful Bengali Design

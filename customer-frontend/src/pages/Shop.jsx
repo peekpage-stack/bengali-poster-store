@@ -248,7 +248,7 @@ export default function Shop() {
       {/* Editorial Header Band */}
       <section className="relative border-b border-surface-container bg-gradient-to-b from-surface-container-low/80 to-surface py-6 sm:py-9">
         <div className="pointer-events-none absolute inset-0 paper-grain opacity-60" aria-hidden="true" />
-        <div className="relative mx-auto w-full max-w-7xl px-4 sm:px-8 lg:px-12">
+        <div className="relative atelier-container">
           {/* Breadcrumbs */}
           <nav aria-label="Breadcrumb" className="mb-4 flex items-center gap-2 font-label text-xs uppercase tracking-wider text-on-surface-variant">
             <Link to="/" className="transition-colors hover:text-primary">Home</Link>
@@ -301,7 +301,7 @@ export default function Shop() {
 
       {/* Sticky Filter & Search Control Bar (sits cleanly beneath 104px/116px fixed header) */}
       <div className="sticky top-[104px] z-30 border-b border-surface-container bg-surface/96 py-3 backdrop-blur-md shadow-xs sm:top-[116px] sm:py-4">
-        <div className="mx-auto w-full max-w-7xl space-y-3 px-4 sm:px-8 lg:px-12">
+        <div className="atelier-container space-y-3">
           <div className="flex flex-col items-center justify-between gap-3 lg:flex-row">
             {/* Search Input Box */}
             <div className="relative w-full lg:w-[26rem]">
@@ -438,7 +438,7 @@ export default function Shop() {
       </div>
 
       {/* Product Grid Content */}
-      <div className="mx-auto w-full max-w-7xl px-4 pt-6 sm:px-8 sm:pt-8 lg:px-12">
+      <div className="atelier-container pt-6 sm:pt-8">
         {loading ? (
           <ProductGridSkeleton count={8} />
         ) : error ? (
@@ -458,7 +458,7 @@ export default function Shop() {
           </div>
         ) : (products.length > 0 || collections.length > 0) ? (
           <>
-            <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4 2xl:grid-cols-5 3xl:grid-cols-6">
               {collections.map((col, idx) => (
                 <div
                   key={`bundle-${col.id}`}

@@ -9,6 +9,7 @@ export default {
     extend: {
       screens: {
         xs: "420px",
+        "3xl": "1920px",
       },
       spacing: {
         "0.2": "0.05rem",
@@ -22,69 +23,69 @@ export default {
         "98": "0.98",
       },
       colors: {
-        // Primary Terracotta / Burnt Sienna Palette
+        // Primary Terracotta / Burnt Sienna Palette (slightly deepened for WCAG AA contrast)
         primary: {
-          DEFAULT: "#c2652a",
-          hover: "#a34e1c",
-          container: "#e08850",
-          fixed: "#fbe8d8",
-          "fixed-dim": "#f0a878",
-          dark: "#8a4518",
-          light: "#fdf3eb",
+          DEFAULT: "#ad5119",
+          hover: "#8b3d10",
+          container: "#d9773f",
+          fixed: "#fae3cf",
+          "fixed-dim": "#eb9c68",
+          dark: "#77350e",
+          light: "#fdf1e6",
         },
-        // Secondary Charcoal Warm Slate
+        // Secondary Charcoal Warm Slate (crisper muted copy)
         secondary: {
-          DEFAULT: "#78706a",
-          container: "#eae2da",
-          fixed: "#eae2da",
-          "fixed-dim": "#cec6be",
-          dark: "#504840",
-          light: "#f5f1ec",
+          DEFAULT: "#5f564f",
+          container: "#e5dcd2",
+          fixed: "#e5dcd2",
+          "fixed-dim": "#c5bbb1",
+          dark: "#423a33",
+          light: "#f4efe8",
         },
         // Tertiary Crimson / Rose Heritage Pigment
         tertiary: {
-          DEFAULT: "#8c3c3c",
-          container: "#d47070",
-          fixed: "#fce0e0",
-          "fixed-dim": "#e8a0a0",
-          dark: "#6e3030",
+          DEFAULT: "#7a2e2e",
+          container: "#c96262",
+          fixed: "#fadcdc",
+          "fixed-dim": "#e39494",
+          dark: "#5d2222",
         },
-        // Surface & Background Tones (Archival Museum Paper)
+        // Surface & Background Tones (Archival Museum Paper preserved)
         surface: {
           DEFAULT: "#faf5ee",
           bright: "#faf5ee",
-          dim: "#dcd6cc",
-          variant: "#ece6dc",
-          tint: "#c2652a",
+          dim: "#d6cec3",
+          variant: "#e8e0d4",
+          tint: "#ad5119",
           container: {
             lowest: "#ffffff",
-            low: "#f6f0e8",
-            DEFAULT: "#f2ece4",
-            high: "#ece6dc",
-            highest: "#e6e0d6",
+            low: "#f5eee5",
+            DEFAULT: "#f0e8de",
+            high: "#e7dfd3",
+            highest: "#ded5c8",
           },
         },
         background: "#faf5ee",
-        "on-surface": "#3a302a",
-        "on-surface-variant": "#605850",
-        "on-background": "#3a302a",
+        "on-surface": "#261e1a",
+        "on-surface-variant": "#4e453e",
+        "on-background": "#261e1a",
         "on-primary": "#ffffff",
         "on-secondary": "#ffffff",
         "on-tertiary": "#ffffff",
-        "inverse-surface": "#3a302a",
+        "inverse-surface": "#261e1a",
         "inverse-on-surface": "#faf5ee",
 
-        // Outlines & Borders
-        outline: "#9a9088",
-        "outline-variant": "#d8d0c8",
-        border: "#e8e2d8",
-        "border-subtle": "#f0ebe1",
+        // Outlines & Borders (stronger card & input definition)
+        outline: "#857a71",
+        "outline-variant": "#c9bfb4",
+        border: "#dbd2c6",
+        "border-subtle": "#e7dfd3",
 
         // Accent Colors
         gold: {
-          DEFAULT: "#c8a75d",
+          DEFAULT: "#b99546",
           light: "#faf5eb",
-          dark: "#9e803a",
+          dark: "#836522",
         },
         vermilion: "#d62828",
         ink: "#111111",

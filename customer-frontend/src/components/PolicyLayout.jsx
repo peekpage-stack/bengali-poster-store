@@ -41,7 +41,7 @@ export default function PolicyLayout({
         canonicalPath={pathname}
         schemas={[breadcrumbSchema]}
       />
-      <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 w-full">
+      <div className="atelier-container">
         {/* Breadcrumb */}
         <nav aria-label="Breadcrumb" className="pt-6 pb-4 flex items-center gap-1.5 text-xs font-label text-on-surface-variant">
           <Link to="/" className="hover:text-primary transition-colors">Home</Link>

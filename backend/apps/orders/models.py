@@ -86,8 +86,12 @@ class Order(models.Model):
 
     PAYMENT_STATUS_CHOICES = [
         ('PENDING', 'Payment Pending'),
+        ('AUTHORIZED', 'Authorized'),
+        ('CAPTURED', 'Captured'),
         ('PAID', 'Paid'),
+        ('COLLECTED', 'Collected'),
         ('FAILED', 'Failed'),
+        ('CANCELLED', 'Cancelled'),
         ('REFUNDED', 'Refunded'),
         ('PARTIALLY_REFUNDED', 'Partially Refunded'),
     ]
@@ -264,6 +268,26 @@ class Order(models.Model):
         blank=True,
         default='',
         help_text="Admin identity who requested order deletion."
+    )
+# Razorpay Payment Fields
+    razorpay_order_id = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        unique=True,
+        help_text="Razorpay order_id returned by Orders API",
+    )
+    razorpay_payment_id = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        help_text="Razorpay payment_id after successful payment",
+    )
+    razorpay_signature = models.CharField(
+        max_length=255,
+        blank=True,
+        null=True,
+        help_text="HMAC-SHA256 signature returned by Checkout",
     )
 
     # Timestamps[cite: 1]

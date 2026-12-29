@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowRight,
+  CheckSquare,
   ChevronDown,
   ChevronUp,
   Layers,
@@ -29,12 +30,23 @@ export default function Cart() {
   const { isAuthenticated } = useAuth();
   const {
     items,
-    sizeGroups,
+    selectedItems,
+    selectedSizeGroups,
+    selectedItemsCount,
+    selectedSubtotal,
+    selectedBulkSavings,
+    selectedDiscount,
+    selectedShipping,
+    selectedTotal,
+    allCartItemsSelected,
+    someCartItemsSelected,
+    isItemSelected,
+    toggleSelectItem,
+    selectAllItems,
+    deselectAllItems,
+    startSelectedCheckout,
     itemsCount,
     subtotal,
-    bulkSavings,
-    discount,
-    shipping,
     total,
     coupon,
     couponDiscountPercent,
@@ -54,8 +66,16 @@ export default function Cart() {
 
   const [inputCoupon, setInputCoupon] = useState('');
   const [sizeError, setSizeError] = useState('');
+  const [selectionNotice, setSelectionNotice] = useState('');
   const [removingIds, setRemovingIds] = useState(() => new Set());
   const [expandedBundles, setExpandedBundles] = useState(() => new Set());
+  const selectAllRef = useRef(null);
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someCartItemsSelected;
+    }
+  }, [someCartItemsSelected]);
 
   const toggleBundleExpand = (cartItemId) => {
     setExpandedBundles((prev) => {
@@ -92,6 +112,12 @@ export default function Cart() {
   };
 
   const handleCheckout = () => {
+    if (selectedItems.length === 0) {
+      setSelectionNotice('Select at least one item to proceed to checkout.');
+      return;
+    }
+    setSelectionNotice('');
+    startSelectedCheckout();
     if (!isAuthenticated) {
       navigate('/login?redirect=/checkout', { state: { from: '/checkout' } });
     } else {
@@ -99,8 +125,9 @@ export default function Cart() {
     }
   };
 
-  const specialItems = items.filter((it) => it.pricingMode === 'SPECIAL');
-  const orderedGroups = Object.values(sizeGroups || {}).sort((a, b) => {
+  const specialItems = selectedItems.filter((it) => it.pricingMode === 'SPECIAL');
+  const unselectedCount = Math.max(0, items.length - selectedItems.length);
+  const orderedGroups = Object.values(selectedSizeGroups || {}).sort((a, b) => {
     const ia = SIZE_ORDER.indexOf(a.size);
     const ib = SIZE_ORDER.indexOf(b.size);
     if (ia >= 0 && ib >= 0) return ia - ib;
@@ -147,7 +174,7 @@ export default function Cart() {
         type={celebration?.type || 'add'}
         message={celebration?.message || ''}
       />
-      <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12">
+      <div className="atelier-container">
         {/* Page Header */}
         <header className="py-6 sm:py-10 border-b border-surface-container flex flex-wrap items-end justify-between gap-4">
           <div>
@@ -161,7 +188,8 @@ export default function Cart() {
               </span>
             </h1>
             <p className="mt-1.5 text-xs sm:text-sm text-on-surface-variant">
-              {itemsCount} {itemsCount === 1 ? 'poster' : 'posters'} selected · Prices synced live with the atelier database.
+              {itemsCount} {itemsCount === 1 ? 'poster' : 'posters'} in cart ·{' '}
+              <strong className="text-primary">{selectedItemsCount} selected for checkout</strong> · Prices synced live.
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -199,12 +227,46 @@ export default function Cart() {
           </div>
         )}
 
-        <div className="mt-8 grid gap-8 lg:grid-cols-[1fr_390px] items-start">
+        <div className="mt-8 grid gap-6 lg:gap-8 lg:grid-cols-[1fr_390px] xl:grid-cols-[1fr_430px] items-start">
           {/* LEFT: Cart Items */}
           <div className="space-y-4">
-            <BulkDiscountProgress sizeGroups={sizeGroups} />
+            {/* Select All / Deselect All Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-surface-container bg-surface-container-low px-4 py-3">
+              <label className="inline-flex cursor-pointer items-center gap-2.5 select-none">
+                <input
+                  ref={selectAllRef}
+                  type="checkbox"
+                  checked={allCartItemsSelected}
+                  onChange={() => {
+                    setSelectionNotice('');
+                    if (allCartItemsSelected) deselectAllItems();
+                    else selectAllItems();
+                  }}
+                  aria-label={allCartItemsSelected ? 'Deselect all cart items' : 'Select all cart items'}
+                  className="h-4 w-4 rounded accent-[#c2652a] cursor-pointer"
+                />
+                <span className="font-label text-xs sm:text-sm font-semibold text-on-surface">
+                  {allCartItemsSelected ? 'Deselect All' : 'Select All'}
+                </span>
+              </label>
+
+              <div className="flex items-center gap-3 font-label text-xs">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-primary/10 px-2.5 py-1 font-bold text-primary">
+                  <CheckSquare className="h-3.5 w-3.5" />
+                  <span>{selectedItems.length} of {items.length} line{items.length === 1 ? '' : 's'} selected</span>
+                </span>
+                {selectedItemsCount > 0 && (
+                  <span className="hidden sm:inline font-semibold text-on-surface-variant">
+                    Selected: <strong className="text-on-surface">{formatINRPrice(selectedSubtotal)}</strong>
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {selectedItems.length > 0 && <BulkDiscountProgress sizeGroups={selectedSizeGroups} />}
             {items.map((item, idx) => {
               const isRemoving = removingIds.has(item.cartItemId);
+              const isSelected = isItemSelected(item.cartItemId);
               const isBundle = Boolean(item.isBundle);
               const isBundleOpen = expandedBundles.has(item.cartItemId);
               const bundleThumbList = isBundle && Array.isArray(item.previewImages) ? item.previewImages.slice(0, 4) : [];
@@ -216,12 +278,32 @@ export default function Cart() {
                 <article
                   key={item.cartItemId}
                   style={{ animationDelay: `${Math.min(idx * 45, 280)}ms` }}
-                  className={`flex flex-col sm:flex-row gap-4 sm:gap-5 rounded-2xl border bg-surface-container-lowest p-4 sm:p-5 shadow-subtle hover:shadow-atelier transition-all ${
-                    isBundle ? 'border-emerald-300/80' : 'border-surface-container'
+                  className={`flex flex-col sm:flex-row gap-4 sm:gap-5 rounded-2xl border p-4 sm:p-5 shadow-subtle hover:shadow-atelier transition-all ${
+                    isSelected
+                      ? (isBundle ? 'border-emerald-400 bg-surface-container-lowest ring-1 ring-emerald-200/70' : 'border-primary/45 bg-surface-container-lowest ring-1 ring-primary/15')
+                      : 'border-surface-container bg-surface-container-low/55 opacity-75'
                   } ${
                     isRemoving ? 'animate-cart-item-out' : 'animate-cart-item-in'
                   }`}
                 >
+                  {/* Selection Checkbox */}
+                  <div className="flex sm:items-center shrink-0">
+                    <label className="inline-flex cursor-pointer items-center gap-2 select-none" aria-label={`Select ${item.title} for checkout`}>
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => {
+                          setSelectionNotice('');
+                          toggleSelectItem(item.cartItemId);
+                        }}
+                        className="h-4 w-4 sm:h-5 sm:w-5 rounded accent-[#c2652a] cursor-pointer"
+                      />
+                      <span className="font-label text-[11px] font-semibold text-on-surface-variant sm:hidden">
+                        {isSelected ? 'Selected for checkout' : 'Excluded (stays in cart)'}
+                      </span>
+                    </label>
+                  </div>
+
                   {/* Thumbnail / Bundle Collage */}
                   <Link
                     to={isBundle ? `/collections/${item.collectionSlug || item.bundleCollectionId}` : `/product/${item.id}`}
@@ -510,43 +592,73 @@ export default function Cart() {
 
             {/* Totals */}
             <dl className="space-y-2 border-t border-surface-container pt-4 text-sm font-label">
-              <div className="flex justify-between">
-                <dt className="text-on-surface-variant">Subtotal</dt>
-                <dd className="font-semibold text-on-surface">{formatINRPrice(subtotal)}</dd>
+              <div className="flex justify-between text-xs text-on-surface-variant">
+                <dt>Cart Items (All)</dt>
+                <dd>{itemsCount} item{itemsCount === 1 ? '' : 's'} ({formatINRPrice(subtotal)})</dd>
               </div>
-              {bulkSavings > 0 && (
+              <div className="flex justify-between text-xs font-semibold text-on-surface">
+                <dt>Selected Items</dt>
+                <dd className="text-primary">{selectedItemsCount} item{selectedItemsCount === 1 ? '' : 's'}</dd>
+              </div>
+              <div className="flex justify-between pt-1 border-t border-surface-container/60">
+                <dt className="text-on-surface-variant">Selected Subtotal</dt>
+                <dd className="font-semibold text-on-surface">{formatINRPrice(selectedSubtotal)}</dd>
+              </div>
+              {selectedBulkSavings > 0 && (
                 <div className="flex justify-between text-emerald-700 font-semibold">
                   <dt>Bulk Discount Savings</dt>
-                  <dd>-{formatINRPrice(bulkSavings)}</dd>
+                  <dd>-{formatINRPrice(selectedBulkSavings)}</dd>
                 </div>
               )}
-              {discount > 0 && (
+              {selectedDiscount > 0 && (
                 <div className="flex justify-between text-tertiary">
                   <dt>Promo Discount ({coupon})</dt>
-                  <dd>-{formatINRPrice(discount)}</dd>
+                  <dd>-{formatINRPrice(selectedDiscount)}</dd>
                 </div>
               )}
               <div className="flex justify-between">
                 <dt className="text-on-surface-variant">Shipping</dt>
                 <dd className="font-semibold text-on-surface">
-                  {shipping === 0 ? <span className="text-secondary font-bold">FREE</span> : formatINRPrice(shipping)}
+                  {selectedItems.length === 0
+                    ? formatINRPrice(0)
+                    : selectedShipping === 0 ? <span className="text-secondary font-bold">FREE</span> : formatINRPrice(selectedShipping)}
                 </dd>
               </div>
               <div className="flex items-baseline justify-between border-t border-surface-container pt-3">
-                <dt className="font-headline text-xl font-semibold text-on-surface">Total</dt>
-                <dd key={`ctot-${total}`} className="font-headline text-3xl font-bold text-primary animate-price-pop">
-                  {formatINRPrice(total)}
+                <dt className="font-headline text-xl font-semibold text-on-surface">Selected Total</dt>
+                <dd key={`ctot-${selectedTotal}`} className="font-headline text-3xl font-bold text-primary animate-price-pop">
+                  {formatINRPrice(selectedTotal)}
                 </dd>
               </div>
             </dl>
 
+            {selectedItems.length === 0 && (
+              <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-label text-amber-900 flex items-start gap-2" role="status">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{selectionNotice || 'Select at least one item using the checkboxes to proceed to checkout.'}</span>
+              </div>
+            )}
+
+            {unselectedCount > 0 && selectedItems.length > 0 && (
+              <p className="rounded-xl border border-surface-container bg-surface-container-lowest px-3 py-2 text-[11px] font-label text-on-surface-variant text-center">
+                {unselectedCount} unselected item{unselectedCount === 1 ? '' : 's'} will remain safely in your cart ({formatINRPrice(total - selectedTotal)} deferred).
+              </p>
+            )}
+
             <button
               type="button"
               onClick={handleCheckout}
-              className="btn-atelier-cta w-full py-3.5 px-6 rounded-xl font-label text-xs sm:text-sm font-semibold tracking-wider flex items-center justify-center gap-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+              disabled={selectedItems.length === 0}
+              className="btn-atelier-cta w-full py-3.5 px-6 rounded-xl font-label text-xs sm:text-sm font-semibold tracking-wider flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
             >
               {!isAuthenticated && <Lock className="w-3.5 h-3.5 opacity-80" />}
-              <span>{isAuthenticated ? 'Proceed to Checkout' : 'Sign In & Proceed to Checkout'}</span>
+              <span>
+                {selectedItems.length === 0
+                  ? 'Select Items to Checkout'
+                  : isAuthenticated
+                    ? `Proceed to Checkout (${selectedItemsCount} ${selectedItemsCount === 1 ? 'Item' : 'Items'})`
+                    : `Sign In & Checkout (${selectedItemsCount} ${selectedItemsCount === 1 ? 'Item' : 'Items'})`}
+              </span>
               <ArrowRight className="w-4 h-4" />
             </button>
 

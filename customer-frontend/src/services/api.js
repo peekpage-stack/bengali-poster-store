@@ -824,4 +824,19 @@ export const siteContentApi = {
   },
 };
 
+export const paymentsApi = {
+  getConfiguration: async () => {
+    const response = await publicAuthClient.get('/payments/configuration/', { params: { _ts: Date.now() } });
+    return response.data;
+  },
+  getMyPayments: async (params = {}) => {
+    const response = await apiClient.get('/orders/payments/', { params });
+    return response.data;
+  },
+  getMyPayment: async (paymentId) => {
+    const response = await apiClient.get(`/orders/payments/${encodeURIComponent(paymentId)}/`);
+    return response.data;
+  },
+};
+
 export default apiClient;

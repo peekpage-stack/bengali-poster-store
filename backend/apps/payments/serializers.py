@@ -41,6 +41,7 @@ class RefundRequestSerializer(serializers.ModelSerializer):
             'requested_at',
             'processed_at',
             'refund_transaction_id',
+            'refund_speed',
         ]
         read_only_fields = fields
 
@@ -61,6 +62,9 @@ class PaymentTransactionSerializer(serializers.ModelSerializer):
     """Serializer for PaymentTransaction model."""
 
     order_id = serializers.IntegerField(source='order.id', read_only=True)
+    order_number = serializers.CharField(source='order.order_number', read_only=True)
+    order_status = serializers.CharField(source='order.status', read_only=True)
+    order_payment_status = serializers.CharField(source='order.payment_status', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
     payment_method_display = serializers.CharField(source='get_payment_method_display', read_only=True)
     customer_name = serializers.SerializerMethodField()
@@ -75,12 +79,24 @@ class PaymentTransactionSerializer(serializers.ModelSerializer):
             'id',
             'order',
             'order_id',
+            'order_number',
+            'order_status',
+            'order_payment_status',
             'transaction_id',
             'payment_method',
             'payment_method_display',
+            'payment_gateway',
+            'razorpay_order_id',
+            'razorpay_payment_id',
             'amount',
+            'currency',
             'status',
             'status_display',
+            'gateway_status',
+            'verification_status',
+            'failure_reason',
+            'cod_collected_by',
+            'cod_collected_at',
             'paid_at',
             'refunded_amount',
             'remaining_refundable',

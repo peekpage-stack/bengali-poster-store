@@ -98,19 +98,17 @@ function TrackingDetails({ id }) {
     };
   }, [customerId, orderId, reloadVersion, validOrderId]);
 
-  // Lightweight polling (20s while visible) + refresh on tab return; stops automatically on unmount
+  // Event-driven refresh: no continuous polling; refresh once when returning to this tab
   useEffect(() => {
     if (!validOrderId) return undefined;
-    const refreshIfVisible = () => {
+    const refreshOnReturn = () => {
       if (document.visibilityState === 'visible') {
         setReloadVersion((version) => version + 1);
       }
     };
-    const timer = setInterval(refreshIfVisible, 20000);
-    document.addEventListener('visibilitychange', refreshIfVisible);
+    document.addEventListener('visibilitychange', refreshOnReturn);
     return () => {
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', refreshIfVisible);
+      document.removeEventListener('visibilitychange', refreshOnReturn);
     };
   }, [validOrderId]);
 
@@ -128,7 +126,7 @@ function TrackingDetails({ id }) {
   };
 
   return (
-    <section className="min-h-[60vh] page-x mx-auto max-w-6xl py-10 sm:py-14">
+    <section className="min-h-[60vh] atelier-container py-10 sm:py-12">
       <Link to={`/my-orders/${orderId}`} className="inline-flex items-center gap-2 text-xs font-semibold text-primary hover:underline">
         <ArrowLeft className="h-4 w-4" /> Back to order details
       </Link>

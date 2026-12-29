@@ -19,6 +19,7 @@ import { useWishlist } from '../context/WishlistContext';
 import { addressesApi, ordersApi } from '../services/api';
 import { isValidEmail, isValidPhone } from '../utils/customerValidation';
 import { formatOrderAmount, formatOrderDate, getOrderStatusInfo } from '../utils/orderStatus';
+import CustomerPaymentHistory from '../components/CustomerPaymentHistory';
 
 function getOrdersResponse(data) {
   if (Array.isArray(data)) return data;
@@ -285,7 +286,7 @@ export default function Account() {
 
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-surface pb-16 sm:pb-20">
-      <div className="mx-auto w-full max-w-7xl px-4 sm:px-8 lg:px-12">
+      <div className="atelier-container">
         <div className="flex flex-col justify-between gap-4 border-b border-surface-container py-5 sm:flex-row sm:items-end sm:py-7">
           <div className="space-y-2">
             <div className="inline-flex items-center gap-2 rounded-full bg-secondary-container/70 px-3 py-1 text-[11px] font-bold uppercase tracking-widest text-on-surface sm:text-xs">
@@ -820,6 +821,8 @@ export default function Account() {
                 </div>
               )}
             </section>
+
+            <CustomerPaymentHistory />
 
             <section className="space-y-2.5 rounded-3xl border border-surface-container bg-secondary-container/60 p-5 sm:p-6">
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-primary">

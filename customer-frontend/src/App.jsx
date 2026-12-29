@@ -26,6 +26,7 @@ const OrderConfirmation = lazy(() => import('./pages/OrderConfirmation'));
 const OrderTracking = lazy(() => import('./pages/OrderTracking'));
 const MyOrders = lazy(() => import('./pages/MyOrders'));
 const OrderDetails = lazy(() => import('./pages/OrderDetails'));
+const PaymentHistory = lazy(() => import('./pages/PaymentHistory'));
 const Login = lazy(() => import('./pages/Login'));
 const Register = lazy(() => import('./pages/Register'));
 const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
@@ -107,6 +108,7 @@ export default function App() {
                     <Route path="/order-tracking/:id" element={<NoIndex title="Order Tracking"><OrderTracking /></NoIndex>} />
                     <Route path="/my-orders" element={<NoIndex title="My Orders"><CustomerRoute><MyOrders /></CustomerRoute></NoIndex>} />
                     <Route path="/my-orders/:id" element={<NoIndex title="Order Details"><OrderDetails /></NoIndex>} />
+                    <Route path="/payment-history" element={<NoIndex title="Payment History"><CustomerRoute><PaymentHistory /></CustomerRoute></NoIndex>} />
                     <Route path="/login" element={<NoIndex title="Sign In"><Login /></NoIndex>} />
                     <Route path="/register" element={<NoIndex title="Create Account"><Register /></NoIndex>} />
                     <Route path="/forgot-password" element={<NoIndex title="Forgot Password"><ForgotPassword /></NoIndex>} />

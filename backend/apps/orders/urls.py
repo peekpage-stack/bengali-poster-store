@@ -18,6 +18,7 @@ from .views import (
     AdminOrderUpdateDeliveryView,
 )
 from .dashboard_views import AdminDashboardStatsView
+from .razorpay_views import customer_payment_detail, customer_payment_history
 
 urlpatterns = [
     # -------------------------------------------------------------
@@ -30,6 +31,8 @@ urlpatterns = [
     path('my-orders/<str:pk>/', CustomerOrderDetailView.as_view(), name='customer_order_detail'),
     path('my-orders/<str:pk>/invoice/', CustomerOrderInvoiceView.as_view(), name='customer_order_invoice'),
     path('my-orders/<str:pk>/cancel/', CustomerOrderCancelView.as_view(), name='customer_order_cancel'),
+    path('payments/', customer_payment_history, name='customer_payment_history'),
+    path('payments/<int:pk>/', customer_payment_detail, name='customer_payment_detail'),
 
     # -------------------------------------------------------------
     # Admin Management & Analytics Routes[cite: 1]

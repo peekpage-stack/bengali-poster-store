@@ -5,6 +5,14 @@ from django.conf.urls.static import static
 from django.http import JsonResponse
 from . import health
 from apps.site_content import seo_views
+from apps.orders.razorpay_views import (
+    create_razorpay_order,
+    verify_razorpay_payment,
+    razorpay_webhook,
+    admin_razorpay_refund,
+    public_payment_configuration,
+)
+from apps.payments.views import PaymentSettingsAdminView
 
 
 def api_root(request):
@@ -41,6 +49,12 @@ urlpatterns = [
     # Order Fulfillment endpoints (Checkout, User history, Admin updates)
     path('api/orders/', include('apps.orders.urls')),
 
+    # Razorpay Standard Checkout & payment configuration endpoints
+    path('api/payments/configuration/', public_payment_configuration, name='payment-configuration'),
+    path('api/payments/razorpay/create-order/', create_razorpay_order, name='razorpay-create-order'),
+    path('api/payments/razorpay/verify/', verify_razorpay_payment, name='razorpay-verify'),
+    path('api/payments/razorpay/webhook/', razorpay_webhook, name='razorpay-webhook'),
+
     # Admin Panel Authentication endpoints (MongoDB login and logs)
     path('api/admin-portal/', include('apps.admin_auth.urls')),
 
@@ -51,7 +65,9 @@ urlpatterns = [
     # Admin Portal - Inventory Management
     path('api/admin-portal/inventory/', include('apps.inventory.urls')),
 
-    # Admin Portal - Payments and Refunds
+    # Admin Portal - Payments, Refunds and Payment Method Settings
+    path('api/admin-portal/payment-settings/', PaymentSettingsAdminView.as_view(), name='admin-payment-settings'),
+    path('api/admin-portal/payments/refund/', admin_razorpay_refund, name='admin-razorpay-refund'),
     path('api/admin-portal/payments/', include('apps.payments.urls')),
     path('api/admin-portal/refunds/', include('apps.payments.urls')),
 
