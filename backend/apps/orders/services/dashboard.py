@@ -19,8 +19,13 @@ from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.products.models import Poster
+from apps.merchandise.models import MerchandiseProduct
 from apps.orders.models import Order, OrderItem
 from apps.payments.models import PaymentMethod, PaymentTransaction, RefundRequest
+
+PAID_TX_STATUSES = ['SUCCESS', 'CAPTURED', 'COLLECTED', 'PARTIALLY_REFUNDED', 'REFUNDED']
+PAID_ORDER_STATUSES = ['PAID', 'CAPTURED', 'COLLECTED']
+PREPAID_PAYMENT_METHODS = ['RAZORPAY', 'UPI', 'DEBIT_CARD', 'CREDIT_CARD', 'NET_BANKING']
 
 
 STATUS_LABELS = dict(Order.STATUS_CHOICES)
@@ -235,11 +240,11 @@ def build_dashboard_analytics(*, start_date, end_date, request):
     payment_queryset = _apply_dates(PaymentTransaction.objects.all(), 'created_at', start_date, end_date)
     payment_summary = payment_queryset.aggregate(
         tx_count=Count('pk'),
-        paid_amount=Sum('amount', filter=Q(status__in=['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'])),
+        paid_amount=Sum('amount', filter=Q(status__in=PAID_TX_STATUSES)),
         refunded_amount_tx=Sum('refunded_amount', filter=Q(status__in=['PARTIALLY_REFUNDED', 'REFUNDED'])),
     )
     paid_orders_revenue = (
-        order_queryset.filter(payment_status='PAID').aggregate(total=Sum('total_amount'))['total']
+        order_queryset.filter(payment_status__in=PAID_ORDER_STATUSES).aggregate(total=Sum('total_amount'))['total']
         or ZERO_AMOUNT
     )
     has_payment_tx = (payment_summary['tx_count'] or 0) > 0
@@ -250,6 +255,28 @@ def build_dashboard_analytics(*, start_date, end_date, request):
         )
     else:
         verified_revenue = paid_orders_revenue
+
+    # Razorpay gateway breakdown (single aggregate query)
+    rzp_tx_summary = payment_queryset.filter(
+        Q(payment_gateway='RAZORPAY') | Q(payment_method__in=PREPAID_PAYMENT_METHODS)
+    ).aggregate(
+        total=Count('pk'),
+        captured=Count('pk', filter=Q(status__in=['CAPTURED', 'SUCCESS'])),
+        authorized=Count('pk', filter=Q(status='AUTHORIZED')),
+        failed=Count('pk', filter=Q(status='FAILED')),
+        refunded=Count('pk', filter=Q(status__in=['REFUNDED', 'PARTIALLY_REFUNDED'])),
+        captured_amount=Sum('amount', filter=Q(status__in=['CAPTURED', 'SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'])),
+    )
+    order_method_counts = order_queryset.aggregate(
+        prepaid_orders=Count('pk', filter=Q(payment_method__in=PREPAID_PAYMENT_METHODS)),
+        cod_orders=Count('pk', filter=Q(payment_method='COD')),
+    )
+
+    # Today's & current-month order counts in configured local timezone (Asia/Kolkata)
+    local_today = timezone.localdate()
+    today_orders_count = _apply_dates(Order.objects.all(), 'created_at', local_today, local_today).count()
+    month_start = local_today.replace(day=1)
+    monthly_orders_count = _apply_dates(Order.objects.all(), 'created_at', month_start, local_today).count()
 
     refund_queryset = _apply_dates(RefundRequest.objects.all(), 'requested_at', start_date, end_date)
     refund_summary = refund_queryset.aggregate(
@@ -329,7 +356,7 @@ def build_dashboard_analytics(*, start_date, end_date, request):
                 ),
                 paid_order_revenue=Sum(
                     'total_amount',
-                    filter=Q(payment_status='PAID'),
+                    filter=Q(payment_status__in=PAID_ORDER_STATUSES),
                 ),
             )
             .order_by('period')
@@ -343,7 +370,7 @@ def build_dashboard_analytics(*, start_date, end_date, request):
         if has_payment_tx:
             trend_payments = _apply_dates(
                 PaymentTransaction.objects.filter(
-                    status__in=['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED']
+                    status__in=PAID_TX_STATUSES
                 ),
                 'created_at',
                 trend_start,
@@ -476,26 +503,53 @@ def build_dashboard_analytics(*, start_date, end_date, request):
     )
     qualifying_items = OrderItem.objects.exclude(order__status='CANCELLED')
     qualifying_items = _apply_dates(qualifying_items, 'order__created_at', start_date, end_date)
+
+    # Separate Poster items (poster_id NOT NULL) from Merchandise items (poster_id IS NULL)
+    # Fixes TypeError: '<' not supported between instances of 'NoneType' and 'str' in category sorting
+    poster_items = qualifying_items.filter(poster__isnull=False)
+    merch_items = qualifying_items.filter(product_type='MERCHANDISE')
+
+    poster_sales_agg = poster_items.aggregate(
+        units=Sum('quantity'),
+        value=Sum(merchandise_value),
+    )
+    merch_sales_agg = merch_items.aggregate(
+        units=Sum('quantity'),
+        value=Sum(merchandise_value),
+        orders=Count('order_id', distinct=True),
+    )
+    merch_product_summary = MerchandiseProduct.objects.filter(is_archived=False).aggregate(
+        total=Count('pk'),
+        active=Count('pk', filter=Q(is_active=True)),
+    )
+
     category_sales = {
         item['poster__category']: item
-        for item in qualifying_items.order_by()
+        for item in poster_items.exclude(poster__category__isnull=True)
+        .exclude(poster__category='')
+        .order_by()
         .values('poster__category')
         .annotate(
             ordered_units=Sum('quantity'),
             distinct_orders=Count('order_id', distinct=True),
             non_cancelled_merchandise_value=Sum(merchandise_value),
         )
+        if item.get('poster__category')
     }
 
     category_labels = dict(Poster.CATEGORY_CHOICES)
-    all_categories = sorted(set(category_labels) | set(category_stats) | set(category_sales))
+    all_categories = sorted(
+        str(cat)
+        for cat in (set(category_labels) | set(category_stats) | set(category_sales))
+        if cat is not None and str(cat).strip() != ''
+    )
     category_performance = []
     for category in all_categories:
         products = category_stats.get(category, {})
         sales = category_sales.get(category, {})
         category_performance.append({
             'category': category,
-            'category_display': category_labels.get(category, f'Unrecognized: {category}'),
+            'category_display': category_labels.get(category, category),
             'total_products': products.get('total_products', 0),
             'active_products': products.get('active_products', 0),
             'current_stock': products.get('current_stock') or 0,
@@ -521,7 +575,7 @@ def build_dashboard_analytics(*, start_date, end_date, request):
     ).order_by('-order__created_at', '-pk').values('poster_title')[:1]
 
     bestselling_rows = (
-        qualifying_items.order_by()
+        poster_items.order_by()
         .values(
             'poster_id',
             'poster__title',
@@ -561,6 +615,7 @@ def build_dashboard_analytics(*, start_date, end_date, request):
         .values(
             'id',
             'user__full_name',
+            'full_name',
             'created_at',
             'total_amount',
             'status',
@@ -569,8 +624,8 @@ def build_dashboard_analytics(*, start_date, end_date, request):
     ):
         recent_orders.append({
             'id': item['id'],
-            'customer_name': item['user__full_name'],
-            'created_at': item['created_at'].isoformat(),
+            'customer_name': item['user__full_name'] or item['full_name'] or 'Customer',
+            'created_at': item['created_at'].isoformat() if item['created_at'] else None,
             'total_amount': _money(item['total_amount']),
             'status': item['status'],
             'status_display': STATUS_LABELS.get(
@@ -611,10 +666,32 @@ def build_dashboard_analytics(*, start_date, end_date, request):
         'active_available_stock': product_summary['active_available_stock'] or 0,
         'low_stock_products': product_summary['low_stock_products'],
         'out_of_stock_products': product_summary['out_of_stock_products'],
+        # Extended marketplace, order-period, and payment-method summary metrics
+        'today_orders': today_orders_count,
+        'monthly_orders': monthly_orders_count,
+        'prepaid_orders': order_method_counts['prepaid_orders'] or 0,
+        'cod_orders': order_method_counts['cod_orders'] or 0,
+        'poster_units_sold': poster_sales_agg['units'] or 0,
+        'poster_sales_value': _money(poster_sales_agg['value']),
+        'merchandise_units_sold': merch_sales_agg['units'] or 0,
+        'merchandise_sales_value': _money(merch_sales_agg['value']),
+        'merchandise_orders_count': merch_sales_agg['orders'] or 0,
+        'total_merchandise_products': merch_product_summary['total'] or 0,
+        'active_merchandise_products': merch_product_summary['active'] or 0,
+    }
+
+    razorpay_stats = {
+        'total_transactions': rzp_tx_summary['total'] or 0,
+        'captured_count': rzp_tx_summary['captured'] or 0,
+        'authorized_count': rzp_tx_summary['authorized'] or 0,
+        'failed_count': rzp_tx_summary['failed'] or 0,
+        'refunded_count': rzp_tx_summary['refunded'] or 0,
+        'captured_amount': _money(rzp_tx_summary['captured_amount']),
     }
 
     return {
         'summary': summary,
+        'razorpay_stats': razorpay_stats,
         'order_status_distribution': status_distribution,
         'payment_status_distribution': payment_status_distribution,
         'payment_method_distribution': payment_method_distribution,

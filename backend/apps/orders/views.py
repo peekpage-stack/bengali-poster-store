@@ -279,7 +279,10 @@ class CustomerOrderCreateView(APIView):
             'terms_accepted': True,
             'items': [
                 {
+                    'product_type': item.get('product_type', 'POSTER'),
                     'poster_id': item.get('poster_id'),
+                    'merchandise_product_id': item.get('merchandise_product_id'),
+                    'merchandise_variant_id': item.get('merchandise_variant_id'),
                     'bundle_collection_id': item.get('bundle_collection_id'),
                     'is_bundle': bool(item.get('is_bundle', False)),
                     'size': item['size'],
@@ -326,7 +329,22 @@ class CustomerOrderCreateView(APIView):
         try:
             with transaction.atomic():
                 from apps.products.models import Collection as BundleCollection
-                poster_ids_set = {int(item['poster_id']) for item in data['items'] if item.get('poster_id')}
+                from apps.merchandise.models import MerchandiseProduct, MerchandiseProductVariant, MerchandiseStockMovement
+                poster_ids_set = {
+                    int(item['poster_id'])
+                    for item in data['items']
+                    if item.get('poster_id') and str(item.get('product_type', 'POSTER')).upper() != 'MERCHANDISE'
+                }
+                merch_ids_set = {
+                    int(item['merchandise_product_id'])
+                    for item in data['items']
+                    if item.get('merchandise_product_id')
+                }
+                merch_var_ids_set = {
+                    int(item['merchandise_variant_id'])
+                    for item in data['items']
+                    if item.get('merchandise_variant_id')
+                }
                 bundle_col_ids = {
                     int(item.get('bundle_collection_id') or item.get('collection_id'))
                     for item in data['items']
@@ -340,11 +358,27 @@ class CustomerOrderCreateView(APIView):
                 locked_posters = list(
                     Poster.objects.select_for_update(of=('self',))
                     .select_related('pricing_profile')
-                    .prefetch_related('size_pricings__tiers', 'materials', 'custom_pricing_options')
+                    .prefetch_related('size_pricings__tiers', 'materials', 'custom_pricing_options', 'pricing_profile__sizes__tiers')
                     .filter(pk__in=poster_ids)
                     .order_by('pk')
-                )
+                ) if poster_ids else []
                 poster_map = {poster.pk: poster for poster in locked_posters}
+
+                locked_merch = list(
+                    MerchandiseProduct.objects.select_for_update()
+                    .prefetch_related('images', 'variants')
+                    .filter(pk__in=sorted(merch_ids_set))
+                    .order_by('pk')
+                ) if merch_ids_set else []
+                merch_map = {m.pk: m for m in locked_merch}
+
+                locked_vars = list(
+                    MerchandiseProductVariant.objects.select_for_update(of=('self',))
+                    .select_related('product')
+                    .filter(pk__in=sorted(merch_var_ids_set))
+                    .order_by('pk')
+                ) if merch_var_ids_set else []
+                variant_map = {v.pk: v for v in locked_vars}
 
                 existing = Order.objects.filter(
                     user=request.user,
@@ -358,6 +392,8 @@ class CustomerOrderCreateView(APIView):
                     data['coupon_code'],
                     posters=poster_map,
                     user=request.user,
+                    merch_products=merch_map,
+                    merch_variants=variant_map,
                 )
                 if data['expected_total'] != quote['total_amount']:
                     raise CheckoutPricingError(
@@ -495,9 +531,42 @@ class CustomerOrderCreateView(APIView):
                 )
 
                 for item in quote['items']:
+                    if item.get('product_type') == 'MERCHANDISE':
+                        mp = merch_map[item['merchandise_product_id']]
+                        mv = variant_map.get(item['merchandise_variant_id']) if item.get('merchandise_variant_id') else None
+                        OrderItem.objects.create(
+                            order=order,
+                            product_type=OrderItem.PRODUCT_TYPE_MERCHANDISE,
+                            poster=None,
+                            merchandise_product=mp,
+                            merchandise_variant=mv,
+                            merchandise_variant_snapshot=item.get('merchandise_variant_snapshot') or {},
+                            merchandise_sku=item.get('merchandise_sku', mp.sku),
+                            poster_title=item.get('poster_title') or mp.title,
+                            size=(item.get('size') or 'Standard')[:20],
+                            dimensions='',
+                            is_framed=False,
+                            frame_type='None',
+                            frame_price=0,
+                            custom_option_name=item.get('custom_option_name', '')[:100],
+                            pricing_source='MERCHANDISE',
+                            selected_image_url=item.get('selected_image_url', ''),
+                            pricing_mode='MERCHANDISE',
+                            regular_unit_price=item.get('regular_unit_price', item['unit_price']),
+                            price=item['unit_price'],
+                            applied_tier_label=item.get('applied_tier_label', 'Fixed Price')[:100],
+                            discount_amount=item.get('bulk_savings', 0),
+                            total_price=item['subtotal'],
+                            quantity=item['quantity'],
+                        )
+                        continue
+
                     poster = poster_map[item['poster_id']]
                     OrderItem.objects.create(
                         order=order,
+                        product_type=(
+                            OrderItem.PRODUCT_TYPE_COLLECTION if item.get('is_bundle') else OrderItem.PRODUCT_TYPE_POSTER
+                        ),
                         poster=poster,
                         poster_title=item.get('poster_title') or poster.title,
                         size=item['size'],
@@ -528,6 +597,35 @@ class CustomerOrderCreateView(APIView):
                         total_price=item['subtotal'],
                         quantity=item['quantity'],
                     )
+
+                for (mpid, mvid), quantity in quote.get('merch_aggregate_quantities', {}).items():
+                    mp = merch_map[mpid]
+                    if mvid:
+                        mv = variant_map[mvid]
+                        mv.stock_quantity -= quantity
+                        mv.save(update_fields=['stock_quantity', 'updated_at'])
+                        MerchandiseStockMovement.objects.create(
+                            product=mp,
+                            variant=mv,
+                            movement_type='SALE',
+                            quantity_change=-quantity,
+                            running_balance=mv.stock_quantity,
+                            reason=f"Order #{order.pk} checkout",
+                            admin='SYSTEM',
+                            order=order,
+                        )
+                    else:
+                        mp.stock_quantity -= quantity
+                        mp.save(update_fields=['stock_quantity', 'updated_at'])
+                        MerchandiseStockMovement.objects.create(
+                            product=mp,
+                            movement_type='SALE',
+                            quantity_change=-quantity,
+                            running_balance=mp.stock_quantity,
+                            reason=f"Order #{order.pk} checkout",
+                            admin='SYSTEM',
+                            order=order,
+                        )
 
                 for poster_id, quantity in quote['aggregate_quantities'].items():
                     poster = poster_map[poster_id]

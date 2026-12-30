@@ -19,6 +19,9 @@ import {
   Percent,
   Trash2,
   Activity,
+  ShoppingBag,
+  FolderTree,
+  Home,
   X,
 } from 'lucide-react';
 import { useAdminAuth } from '../context/AdminAuthContext';
@@ -26,7 +29,10 @@ import { useAdminAuth } from '../context/AdminAuthContext';
 // Icon mapping for new modules - using standard icons that fit the design
 const NavigationItems = [
   ['/', LayoutGrid, 'Dashboard', 'orders'],
-  ['/products', Palette, 'Products', 'products'],
+  ['/products', Palette, 'Poster Products', 'products'],
+  ['/merchandise', ShoppingBag, 'Merchandise', 'products'],
+  ['/merchandise-categories', FolderTree, 'Merch Categories', 'products'],
+  ['/homepage-manager', Home, 'Homepage', 'products'],
   ['/inventory', Box, 'Inventory', 'inventory'],
   ['/categories', Tag, 'Categories', 'products'],
   ['/orders', Truck, 'Orders', 'orders'],

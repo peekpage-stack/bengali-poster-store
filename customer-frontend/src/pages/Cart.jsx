@@ -306,7 +306,11 @@ export default function Cart() {
 
                   {/* Thumbnail / Bundle Collage */}
                   <Link
-                    to={isBundle ? `/collections/${item.collectionSlug || item.bundleCollectionId}` : `/product/${item.id}`}
+                    to={
+                      item.productType === 'MERCHANDISE'
+                        ? `/merchandise/${encodeURIComponent(item.slug || item.merchandiseProductId)}`
+                        : (isBundle ? `/collections/${item.collectionSlug || item.bundleCollectionId}` : `/product/${item.id}`)
+                    }
                     className="relative w-24 h-32 sm:w-28 sm:h-36 shrink-0 overflow-hidden rounded-xl border border-surface-container bg-surface-container self-start"
                   >
                     {isBundle && bundleThumbList.length >= 2 ? (
@@ -322,8 +326,12 @@ export default function Cart() {
                         className="h-full w-full object-cover transition-transform duration-500 hover:scale-105"
                       />
                     )}
-                    <span className={`absolute bottom-1.5 left-1.5 rounded px-1.5 py-0.5 font-label text-[9px] font-bold uppercase text-white ${isBundle ? 'bg-emerald-700/90' : 'bg-black/75'}`}>
-                      {isBundle ? 'Bundle' : currentSizeId}
+                    <span className={`absolute bottom-1.5 left-1.5 rounded px-1.5 py-0.5 font-label text-[9px] font-bold uppercase text-white ${
+                      item.productType === 'MERCHANDISE'
+                        ? 'bg-ink/88'
+                        : isBundle ? 'bg-emerald-700/90' : 'bg-black/75'
+                    }`}>
+                      {item.productType === 'MERCHANDISE' ? 'Merch' : (isBundle ? 'Bundle' : currentSizeId)}
                     </span>
                   </Link>
 
@@ -337,13 +345,21 @@ export default function Cart() {
                           </p>
                         )}
                         <Link
-                          to={isBundle ? `/collections/${item.collectionSlug || item.bundleCollectionId}` : `/product/${item.id}`}
+                          to={
+                            item.productType === 'MERCHANDISE'
+                              ? `/merchandise/${encodeURIComponent(item.slug || item.merchandiseProductId)}`
+                              : (isBundle ? `/collections/${item.collectionSlug || item.bundleCollectionId}` : `/product/${item.id}`)
+                          }
                           className="font-headline text-lg sm:text-2xl text-on-surface hover:text-primary transition-colors leading-tight block truncate"
                         >
                           {item.title}
                         </Link>
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                          {isBundle ? (
+                          {item.productType === 'MERCHANDISE' ? (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-ink/10 px-2 py-0.5 font-label text-[10px] font-bold text-ink">
+                              MERCHANDISE{item.variantLabel ? ` · ${item.variantLabel}` : ''}{item.sku ? ` · ${item.sku}` : ''}
+                            </span>
+                          ) : isBundle ? (
                             <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 font-label text-[10px] font-bold text-emerald-900">
                               <Layers className="w-3 h-3" /> Collection Bundle · {item.bundleProducts?.length || item.bundleItemCount || 0} Posters
                             </span>
@@ -411,8 +427,12 @@ export default function Cart() {
                     {/* Controls row */}
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-surface-container">
                       <div className="flex flex-wrap items-center gap-3">
-                        {/* Edit Size */}
-                        {sizeOptions.length > 1 ? (
+                        {/* Edit Size (Posters only — Merchandise uses fixed selected variation) */}
+                        {item.productType === 'MERCHANDISE' ? (
+                          <span className="font-label text-[11px] text-on-surface-variant">
+                            {item.variantLabel || 'Standard Merchandise'}
+                          </span>
+                        ) : sizeOptions.length > 1 ? (
                           <div className="inline-flex items-center gap-1.5" role="group" aria-label={`Select size for ${item.title}`}>
                             <span className="font-label text-[11px] text-on-surface-variant">Size:</span>
                             {sizeOptions.map((opt) => {

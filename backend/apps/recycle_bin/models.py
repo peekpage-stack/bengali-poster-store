@@ -21,6 +21,8 @@ class RecycleBinEntry(models.Model):
         ('ANNOUNCEMENT', 'Announcement'),
         ('BANNER', 'Promotional Banner'),
         ('INVENTORY', 'Inventory Record'),
+        ('MERCHANDISE_CATEGORY', 'Merchandise Category'),
+        ('MERCHANDISE_PRODUCT', 'Merchandise Product'),
     ]
 
     item_type = models.CharField(max_length=30, choices=ITEM_TYPE_CHOICES, db_index=True)

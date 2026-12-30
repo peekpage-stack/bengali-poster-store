@@ -429,14 +429,29 @@ export const productsApi = {
   },
 
   /**
-   * Requests an authoritative server-side dynamic price quote for a poster, size, and quantity.
+   * Requests an authoritative server-side dynamic price quote for a poster, size, frame, and quantity.
    */
-  calculatePrice: async ({ posterId, size, quantity, cartSizeQuantity = 0 }) => {
+  calculatePrice: async ({
+    posterId,
+    size,
+    quantity,
+    cartSizeQuantity = 0,
+    isFramed = false,
+    frameType = 'None',
+    customOptionId = null,
+    collectionId = null,
+    collectionOptionName = '',
+  }) => {
     const response = await apiClient.post('/products/calculate-price/', {
       poster_id: Number(posterId),
       size,
       quantity: Number(quantity),
       cart_size_quantity: Math.max(0, Number(cartSizeQuantity) || 0),
+      is_framed: Boolean(isFramed),
+      frame_type: frameType || 'None',
+      custom_option_id: customOptionId || null,
+      collection_id: collectionId || null,
+      collection_option_name: collectionOptionName || '',
     });
     return response.data;
   },
@@ -836,6 +851,329 @@ export const paymentsApi = {
   getMyPayment: async (paymentId) => {
     const response = await apiClient.get(`/orders/payments/${encodeURIComponent(paymentId)}/`);
     return response.data;
+  },
+};
+
+export const pricingApi = {
+  calculate: async (payload) => {
+    const response = await apiClient.post('/pricing/calculate/', payload);
+    return response.data;
+  },
+};
+
+export function adaptMerchandise(m) {
+  if (!m) return null;
+  const sellingPrice = parseFloat(m.selling_price) || 0;
+  const originalPrice = m.original_price !== null && m.original_price !== undefined ? parseFloat(m.original_price) : null;
+  return {
+    id: Number(m.id),
+    productType: 'MERCHANDISE',
+    title: m.title || '',
+    slug: m.slug || String(m.id),
+    description: m.description || '',
+    sku: m.sku || '',
+    category: m.category || null,
+    categories: Array.isArray(m.categories) ? m.categories : [],
+    categoryDetails: Array.isArray(m.category_details) ? m.category_details : [],
+    sellingPrice,
+    price: sellingPrice,
+    originalPrice,
+    discountPct: m.discount_pct ?? null,
+    priceRange: m.price_range || { min: sellingPrice.toFixed(2), max: sellingPrice.toFixed(2) },
+    stockQuantity: Number(m.stock_quantity ?? 0),
+    effectiveStock: Number(m.effective_stock ?? m.stock_quantity ?? 0),
+    inStock: Boolean(m.in_stock),
+    hasVariants: Boolean(m.has_variants),
+    variantOptionsSchema: Array.isArray(m.variant_options_schema) ? m.variant_options_schema : [],
+    variants: Array.isArray(m.variants) ? m.variants : [],
+    image: m.primary_image_url || (Array.isArray(m.images) && m.images[0]?.image_url) || null,
+    images: Array.isArray(m.images) ? m.images : [],
+    isFeatured: Boolean(m.is_featured),
+    isNewArrival: Boolean(m.is_new_arrival),
+    isBestSeller: Boolean(m.is_best_seller),
+    isPromotional: Boolean(m.is_promotional),
+    badges: Array.isArray(m.badges) ? m.badges : [],
+    seoTitle: m.seo_title || '',
+    seoDescription: m.seo_description || '',
+    relatedProducts: Array.isArray(m.related_products) ? m.related_products.map(adaptMerchandise).filter(Boolean) : [],
+  };
+}
+
+export const merchandiseApi = {
+  getCategories: async (params = {}) => {
+    const response = await apiClient.get('/merchandise/categories/', {
+      params: { ...params, _ts: Date.now() },
+    });
+    return Array.isArray(response.data) ? response.data : (response.data?.results || []);
+  },
+  getCategory: async (slug) => {
+    const response = await apiClient.get(`/merchandise/categories/${encodeURIComponent(slug)}/`, {
+      params: { _ts: Date.now() },
+    });
+    return response.data;
+  },
+  getProducts: async (params = {}) => {
+    const apiParams = { _ts: Date.now() };
+    if (params.category && params.category !== 'all') apiParams.category = params.category;
+    if (params.search && params.search.trim()) apiParams.search = params.search.trim();
+    if (params.ordering) apiParams.ordering = params.ordering;
+    if (params.page && Number(params.page) > 1) apiParams.page = Number(params.page);
+    if (params.pageSize) apiParams.page_size = Number(params.pageSize);
+    if (params.featured) apiParams.featured = 'true';
+    if (params.newArrival) apiParams.new_arrival = 'true';
+    if (params.bestSeller) apiParams.best_seller = 'true';
+    if (params.promotional) apiParams.promotional = 'true';
+    const response = await apiClient.get('/merchandise/products/', { params: apiParams });
+    const data = response.data;
+    const rawList = Array.isArray(data) ? data : (data?.results || []);
+    return {
+      count: typeof data?.count === 'number' ? data.count : rawList.length,
+      next: data?.next || null,
+      previous: data?.previous || null,
+      results: rawList.map(adaptMerchandise).filter(Boolean),
+    };
+  },
+  getBySlug: async (slug) => {
+    const response = await apiClient.get(`/merchandise/products/${encodeURIComponent(slug)}/`, {
+      params: { _ts: Date.now() },
+    });
+    return adaptMerchandise(response.data);
+  },
+  getByIds: async (ids = []) => {
+    const uniqueIds = [...new Set((ids || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (!uniqueIds.length) return [];
+    const response = await apiClient.get('/merchandise/products/', {
+      params: { ids: uniqueIds.join(','), page_size: Math.min(60, Math.max(uniqueIds.length, 12)), _ts: Date.now() },
+    });
+    const rawList = Array.isArray(response.data) ? response.data : (response.data?.results || []);
+    return rawList.map(adaptMerchandise).filter(Boolean);
+  },
+  calculatePrice: async ({ merchandiseProductId, merchandiseVariantId = null, quantity = 1 }) => {
+    const response = await apiClient.post('/merchandise/calculate-price/', {
+      merchandise_product_id: Number(merchandiseProductId),
+      merchandise_variant_id: merchandiseVariantId ? Number(merchandiseVariantId) : null,
+      quantity: Number(quantity),
+    });
+    return response.data;
+  },
+};
+
+export function adaptUnifiedItem(item) {
+  if (!item) return null;
+  const pType = String(item.product_type || '').toLowerCase() === 'merchandise' ? 'merchandise' : 'poster';
+  const spec = item.product_specific_data || {};
+  if (pType === 'merchandise') {
+    const minPrice = Number(spec.price_range?.min ?? item.price) || 0;
+    const orig = item.original_price !== null && item.original_price !== undefined ? Number(item.original_price) : null;
+    return {
+      id: item.id,
+      productType: 'MERCHANDISE',
+      product_type: 'merchandise',
+      title: item.name || item.title || '',
+      name: item.name || item.title || '',
+      slug: item.slug || String(item.id),
+      image: item.image || item.image_url || null,
+      images: Array.isArray(spec.images) ? spec.images : [],
+      price: minPrice,
+      sellingPrice: Number(item.price) || minPrice,
+      originalPrice: orig,
+      discountPct: Number(item.discount_percentage) || 0,
+      priceRange: spec.price_range || { min: minPrice.toFixed(2), max: minPrice.toFixed(2) },
+      inStock: Boolean(item.in_stock ?? item.is_available),
+      effectiveStock: Number(item.stock ?? 0),
+      stockQuantity: Number(item.stock ?? 0),
+      hasVariants: Boolean(spec.has_variants),
+      variants: Array.isArray(spec.available_variants) ? spec.available_variants : [],
+      variantOptionsSchema: Array.isArray(spec.variant_options_schema) ? spec.variant_options_schema : [],
+      categoryDetails: Array.isArray(item.category_details) ? item.category_details : (item.category ? [{ name: item.category }] : []),
+      badges: Array.isArray(item.badges) ? item.badges : [],
+      isFeatured: Boolean(item.is_featured),
+      isNewArrival: Boolean(item.is_new_arrival),
+      isBestSeller: Boolean(item.is_best_seller),
+      sku: spec.sku || '',
+    };
+  }
+  const sizePricings = Array.isArray(spec.size_pricings) ? spec.size_pricings : [];
+  const availableSizes = Array.isArray(spec.available_sizes) && spec.available_sizes.length > 0 ? spec.available_sizes : ['A4'];
+  const orig = item.original_price !== null && item.original_price !== undefined ? Number(item.original_price) : null;
+  return {
+    id: item.id,
+    productType: 'POSTER',
+    product_type: 'poster',
+    title: item.name || item.title || '',
+    name: item.name || item.title || '',
+    bengaliTitle: item.bengali_title || '',
+    slug: item.slug || String(item.id),
+    image: item.image || item.image_url || null,
+    framedImage: item.framed_image_url || null,
+    price: Number(item.price) || 0,
+    startingPrice: Number(item.price) || 0,
+    mrp: orig,
+    discountPct: Number(item.discount_percentage) || 0,
+    stock: Number(item.stock ?? 0),
+    isActive: Boolean(item.is_available ?? true),
+    category: item.category || 'Posters',
+    categoryDisplay: item.category || 'Posters',
+    categoryDetails: Array.isArray(item.category_details) ? item.category_details : [],
+    badges: Array.isArray(item.badges) ? item.badges : [],
+    pricingMode: spec.pricing_mode || 'STANDARD',
+    pricingProfileId: spec.pricing_profile_id ?? null,
+    pricingProfileName: spec.pricing_profile_name || '',
+    allowFramed: spec.frame_options !== false,
+    allowUnframed: spec.unframed_options !== false,
+    bulkDiscountEnabled: spec.bulk_discount_enabled !== false,
+    allowBulkPurchase: spec.allow_bulk_purchase !== false,
+    allowIndividualPurchase: spec.allow_individual_purchase !== false,
+    sizePricings,
+    availableSizes,
+    isFeatured: Boolean(item.is_featured),
+    isNewArrival: Boolean(item.is_new_arrival),
+    isBestSeller: Boolean(item.is_best_seller),
+    sku: spec.sku || '',
+  };
+}
+
+export const unifiedProductsApi = {
+  list: async (params = {}, config = {}) => {
+    const apiParams = {};
+    if (params.productType && params.productType !== 'all') apiParams.product_type = params.productType;
+    if (params.category && params.category !== 'all') apiParams.category = params.category;
+    if (params.search && params.search.trim()) apiParams.search = params.search.trim();
+    if (params.featured) apiParams.featured = 'true';
+    if (params.inStock) apiParams.in_stock = 'true';
+    if (params.ordering) apiParams.ordering = params.ordering;
+    if (params.page) apiParams.page = Number(params.page);
+    if (params.pageSize) apiParams.page_size = Number(params.pageSize);
+    const response = await apiClient.get('/products/unified/', {
+      params: apiParams,
+      signal: config.signal,
+    });
+    const d = response.data || {};
+    return {
+      count: typeof d.count === 'number' ? d.count : (d.results?.length || 0),
+      page: Number(d.page || 1),
+      pageSize: Number(d.page_size || params.pageSize || 12),
+      totalPages: Number(d.total_pages || 1),
+      next: d.next || null,
+      previous: d.previous || null,
+      catalogVersion: d.catalog_version || null,
+      pricingVersion: d.pricing_version || null,
+      results: (d.results || []).map(adaptUnifiedItem).filter(Boolean),
+    };
+  },
+};
+
+export const wishlistApi = {
+  getAll: async () => {
+    const response = await apiClient.get('/auth/wishlist/', {
+      params: { _ts: Date.now() },
+    });
+    const rows = Array.isArray(response.data?.results) ? response.data.results : [];
+    return rows.map((row) => {
+      const pType = String(row.product_type || 'poster').toLowerCase() === 'merchandise' ? 'merchandise' : 'poster';
+      const adapted = pType === 'merchandise'
+        ? adaptMerchandise(row.product)
+        : adaptProduct(row.product);
+      if (!adapted) return null;
+      return {
+        ...adapted,
+        productType: pType.toUpperCase(),
+        product_type: pType,
+        wishlistId: row.wishlist_id,
+        addedAt: row.added_at,
+      };
+    }).filter(Boolean);
+  },
+  add: async (productType, productId) => {
+    const response = await apiClient.post('/auth/wishlist/', {
+      product_type: String(productType || 'poster').toLowerCase(),
+      product_id: Number(productId),
+    });
+    return response.data;
+  },
+  remove: async (productType, productId) => {
+    const response = await apiClient.delete(
+      `/auth/wishlist/${encodeURIComponent(String(productType || 'poster').toLowerCase())}/${Number(productId)}/`
+    );
+    return response.data;
+  },
+  sync: async (items = []) => {
+    const payload = (items || [])
+      .filter((item) => item && item.id !== undefined && item.id !== null)
+      .map((item) => ({
+        product_type: String(item.product_type || item.productType || 'poster').toLowerCase() === 'merchandise'
+          ? 'merchandise'
+          : 'poster',
+        product_id: Number(item.id),
+      }))
+      .filter((entry) => Number.isInteger(entry.product_id) && entry.product_id > 0);
+    const response = await apiClient.post('/auth/wishlist/sync/', { items: payload });
+    const rows = Array.isArray(response.data?.results) ? response.data.results : [];
+    return {
+      synced: Boolean(response.data?.synced),
+      addedCount: Number(response.data?.added_count || 0),
+      count: Number(response.data?.count || rows.length),
+      results: rows.map((row) => {
+        const pType = String(row.product_type || 'poster').toLowerCase() === 'merchandise' ? 'merchandise' : 'poster';
+        const adapted = pType === 'merchandise'
+          ? adaptMerchandise(row.product)
+          : adaptProduct(row.product);
+        if (!adapted) return null;
+        return {
+          ...adapted,
+          productType: pType.toUpperCase(),
+          product_type: pType,
+          wishlistId: row.wishlist_id,
+          addedAt: row.added_at,
+        };
+      }).filter(Boolean),
+    };
+  },
+  status: async (productType, productId) => {
+    const response = await apiClient.get('/auth/wishlist/status/', {
+      params: {
+        product_type: String(productType || 'poster').toLowerCase(),
+        product_id: Number(productId),
+      },
+    });
+    return response.data;
+  },
+};
+
+export const homepageApi = {
+  getUnifiedProducts: async (limit = 8, config = {}) => {
+    const response = await apiClient.get('/homepage/products/', {
+      params: { limit },
+      signal: config.signal,
+    });
+    const d = response.data || {};
+    return {
+      catalogVersion: d.catalog_version || null,
+      pricingVersion: d.pricing_version || null,
+      featuredProducts: (d.featured_products || []).map(adaptUnifiedItem).filter(Boolean),
+      featuredPosters: (d.featured_posters || []).map(adaptProduct).filter(Boolean),
+      latestPosters: (d.latest_posters || []).map(adaptProduct).filter(Boolean),
+      featuredMerchandise: (d.featured_merchandise || []).map(adaptMerchandise).filter(Boolean),
+      newArrivals: (d.new_arrivals || []).map((item) => (
+        String(item?.product_type || '').toUpperCase() === 'MERCHANDISE'
+          ? adaptMerchandise(item)
+          : { ...adaptProduct(item), productType: 'POSTER', product_type: 'poster' }
+      )).filter(Boolean),
+      bestSellers: (d.best_sellers || []).map((item) => (
+        String(item?.product_type || '').toUpperCase() === 'MERCHANDISE'
+          ? adaptMerchandise(item)
+          : { ...adaptProduct(item), productType: 'POSTER', product_type: 'poster' }
+      )).filter(Boolean),
+      popularCategories: Array.isArray(d.popular_categories) ? d.popular_categories : [],
+      posterCategories: Array.isArray(d.poster_categories) ? d.poster_categories : [],
+      merchandiseCategories: Array.isArray(d.merchandise_categories) ? d.merchandise_categories : [],
+      featuredCollections: Array.isArray(d.featured_collections) ? d.featured_collections : [],
+      recommendedProducts: (d.recommended_products || []).map((item) => (
+        String(item?.product_type || '').toUpperCase() === 'MERCHANDISE'
+          ? adaptMerchandise(item)
+          : { ...adaptProduct(item), productType: 'POSTER', product_type: 'poster' }
+      )).filter(Boolean),
+    };
   },
 };
 

@@ -19,6 +19,8 @@ import ProductDetail from './pages/ProductDetail';
 
 // Route-based code splitting for secondary and private pages
 const Cart = lazy(() => import('./pages/Cart'));
+const Merchandise = lazy(() => import('./pages/Merchandise'));
+const MerchandiseDetail = lazy(() => import('./pages/MerchandiseDetail'));
 const Collections = lazy(() => import('./pages/Collections'));
 const CollectionDetail = lazy(() => import('./pages/CollectionDetail'));
 const Checkout = lazy(() => import('./pages/Checkout'));
@@ -90,6 +92,9 @@ export default function App() {
                     <Route path="/product/:id" element={<ProductDetail />} />
                     <Route path="/collections" element={<Collections />} />
                     <Route path="/collections/:id" element={<CollectionDetail />} />
+                    <Route path="/merchandise" element={<Merchandise />} />
+                    <Route path="/merchandise/category/:slug" element={<Merchandise />} />
+                    <Route path="/merchandise/:slug" element={<MerchandiseDetail />} />
                     <Route path="/privacy-policy" element={<PrivacyPolicy />} />
                     <Route path="/terms-and-conditions" element={<TermsConditions />} />
                     <Route path="/return-refund-policy" element={<ReturnRefundPolicy />} />

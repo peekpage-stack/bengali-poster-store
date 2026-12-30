@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from django.db import transaction
 
 from .models import GlobalPosterPricingTier, Poster, PosterPricingTier, PosterSizePricing
+from .pricing_version import bump_pricing_version, get_pricing_version
 
 CENT = Decimal('0.01')
 SUPPORTED_POSTER_SIZES = ('A5', 'A4', 'A3')
@@ -270,7 +271,21 @@ def _validate_tiers_for_size(
 # ============================================================================
 
 def _load_global_tiers_by_size(*, include_inactive: bool = False) -> Dict[str, List[Dict[str, Any]]]:
-    """Loads global pricing tiers from DB grouped by size (falls back to DEFAULT_POSTER_PRICING if empty)."""
+    """
+    Loads global pricing tiers grouped by size.
+    Authoritative priority:
+    1) Default active GlobalPricingProfile (GlobalPricingSize + GlobalPricingProfileTier)
+    2) Legacy GlobalPosterPricingTier table (fallback when no default profile exists)
+    3) DEFAULT_POSTER_PRICING (unseeded test DB fallback)
+    """
+    from .pricing_profiles_service import get_default_profile, get_profile_tiers_by_size
+
+    default_profile = get_default_profile()
+    if default_profile is not None:
+        profile_tiers = get_profile_tiers_by_size(default_profile, include_inactive=include_inactive)
+        if profile_tiers:
+            return profile_tiers
+
     qs = GlobalPosterPricingTier.objects.all()
     if not include_inactive:
         qs = qs.filter(is_active=True)
@@ -433,12 +448,46 @@ def update_global_pricing_table(
     if to_update:
         Poster.objects.bulk_update(to_update, ['base_price'])
 
-    # Clear Django default cache keys if any exist for pricing
+    # Also keep default GlobalPricingProfile synchronized when legacy global endpoint updates tiers
     try:
-        from django.core.cache import cache
-        cache.delete('global_poster_pricing_table')
+        from .models import GlobalPricingProfileTier, GlobalPricingSize
+        from .pricing_profiles_service import get_default_profile
+        default_profile = get_default_profile()
+        if default_profile is not None:
+            for size, tiers in validated_by_size.items():
+                gsize = GlobalPricingSize.objects.filter(profile=default_profile, size_code=size).first()
+                if gsize is not None:
+                    active_only = [t for t in tiers if t['is_active']]
+                    reg_p = _global_regular_price(
+                        [
+                            {
+                                'min_quantity': t['min_quantity'],
+                                'max_quantity': t['max_quantity'],
+                                'price_per_poster': f"{t['tier_price']:.2f}",
+                                'is_active': t['is_active'],
+                            }
+                            for t in active_only
+                        ],
+                        size,
+                    )
+                    gsize.base_price = reg_p
+                    gsize.save(update_fields=['base_price', 'updated_at'])
+                    gsize.tiers.all().delete()
+                    GlobalPricingProfileTier.objects.bulk_create([
+                        GlobalPricingProfileTier(
+                            pricing_size=gsize,
+                            min_quantity=t['min_quantity'],
+                            max_quantity=t['max_quantity'],
+                            price_per_poster=t['tier_price'],
+                            is_active=t['is_active'],
+                        )
+                        for t in tiers
+                    ])
     except Exception:
         pass
+
+    # Bump centralized pricing version & invalidate cache
+    bump_pricing_version()
 
     return get_global_pricing_table(include_inactive=True), all_warnings
 
@@ -698,6 +747,7 @@ def sync_poster_pricing(
             PosterPricingTier.objects.bulk_create(tier_objs)
         saved_configs.append(sp)
 
+    bump_pricing_version()
     return saved_configs, warnings
 
 
@@ -762,11 +812,13 @@ def serialize_size_pricings(
     *,
     include_disabled: bool = False,
     global_grouped: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    profile_cache: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Returns ordered JSON-ready pricing configs for a poster.
     - For STANDARD products: exposes global table tiers & global regular prices (single source of truth).
     - For SPECIAL products: exposes fixed individual DB prices with NO global tiers.
+    - When `profile_cache` is supplied (list/homepage endpoints), avoids per-poster DB lookups.
     """
     if hasattr(poster, '_prefetched_objects_cache') and 'size_pricings' in poster._prefetched_objects_cache:
         configs = list(poster.size_pricings.all())
@@ -775,32 +827,89 @@ def serialize_size_pricings(
 
     configs.sort(key=lambda sp: PosterSizePricing.SIZE_ORDER.get(sp.size, 99))
     pricing_mode = getattr(poster, 'pricing_mode', PRICING_MODE_STANDARD)
-    if pricing_mode == PRICING_MODE_STANDARD and global_grouped is None:
-        global_grouped = _load_global_tiers_by_size(include_inactive=False)
+    # Resolve poster's assigned pricing profile (or default active profile)
+    from .pricing_profiles_service import (
+        compute_framed_price,
+        get_effective_frame_mode,
+        get_effective_profile_for_poster,
+        get_profile_tiers_by_size,
+    )
+
+    eff_profile = None
+    profile_tiers = None
+    profile_sizes_map = {}
+
+    if profile_cache is not None:
+        by_id = profile_cache.get('by_id') or {}
+        pid = getattr(poster, 'pricing_profile_id', None)
+        entry = by_id.get(pid) if pid else None
+        if entry is None:
+            entry = profile_cache.get('default')
+        if entry is not None:
+            eff_profile = entry['profile']
+            if pricing_mode == PRICING_MODE_STANDARD:
+                profile_sizes_map = entry['sizes_map']
+                profile_tiers = entry['tiers_map']
+    else:
+        eff_profile = get_effective_profile_for_poster(poster)
+        if pricing_mode == PRICING_MODE_STANDARD and eff_profile is not None:
+            profile_sizes_map = {
+                gs.size_code: gs
+                for gs in eff_profile.sizes.prefetch_related('tiers').all()
+            }
+            profile_tiers = get_profile_tiers_by_size(eff_profile, include_inactive=False)
+
+    eff_frame_mode = get_effective_frame_mode(poster, eff_profile)
+    if pricing_mode == PRICING_MODE_STANDARD and not profile_tiers:
+        if global_grouped is None:
+            global_grouped = _load_global_tiers_by_size(include_inactive=False)
+        profile_tiers = global_grouped
 
     result = []
     for sp in configs:
         if not include_disabled and not sp.is_enabled:
             continue
         meta = SIZE_METADATA.get(sp.size, {'id': sp.size, 'name': sp.size, 'dimensions': '', 'is_popular': False})
+        gsize = profile_sizes_map.get(sp.size)
+        resolved_frame_price = (
+            money(sp.frame_price)
+            if sp.frame_price is not None
+            else (money(gsize.frame_price) if gsize is not None else Decimal('0.00'))
+        )
 
         if pricing_mode == PRICING_MODE_STANDARD:
-            global_tiers = (global_grouped or {}).get(sp.size, [])
-            effective_base = _global_regular_price(global_tiers, sp.size)
-            effective_bulk = bool(poster.bulk_discount_enabled and sp.bulk_discount_enabled and poster.allow_bulk_purchase)
+            global_tiers = (profile_tiers or {}).get(sp.size, [])
+            if not global_tiers and global_grouped:
+                global_tiers = global_grouped.get(sp.size, [])
+            effective_base = (
+                _global_regular_price(global_tiers, sp.size)
+                if global_tiers
+                else (money(gsize.base_price) if gsize is not None else money(sp.base_price))
+            )
+            framed_preview, _ = compute_framed_price(effective_base, resolved_frame_price, eff_frame_mode)
+            effective_bulk = bool(
+                poster.bulk_discount_enabled
+                and sp.bulk_discount_enabled
+                and (gsize.bulk_discount_enabled if gsize is not None else True)
+                and poster.allow_bulk_purchase
+            )
             serialized_tiers = global_tiers if (include_disabled or effective_bulk) else []
             result.append({
                 'id': sp.id,
                 'size': sp.size,
-                'name': sp.name or meta['name'],
-                'dimensions': sp.dimensions or meta['dimensions'],
-                'is_popular': meta['is_popular'],
+                'name': sp.name or (gsize.name if gsize and gsize.name else meta['name']),
+                'dimensions': sp.dimensions or (gsize.dimensions if gsize and gsize.dimensions else meta['dimensions']),
+                'is_popular': bool(gsize.is_popular if gsize is not None else meta['is_popular']),
                 'pricing_mode': PRICING_MODE_STANDARD,
+                'pricing_profile_id': eff_profile.id if eff_profile else None,
+                'pricing_profile_name': eff_profile.name if eff_profile else '',
                 'base_price': f'{effective_base:.2f}',
                 'stored_base_price': f'{money(sp.base_price):.2f}',
-                'frame_price': f'{money(sp.frame_price):.2f}' if sp.frame_price is not None else None,
-                'allow_framed': sp.allow_framed,
-                'allow_unframed': sp.allow_unframed,
+                'frame_price': f'{resolved_frame_price:.2f}',
+                'framed_price': f'{framed_preview:.2f}',
+                'frame_pricing_mode': eff_frame_mode,
+                'allow_framed': sp.allow_framed if sp.allow_framed is not None else (gsize.allow_framed if gsize is not None else poster.allow_framed),
+                'allow_unframed': sp.allow_unframed if sp.allow_unframed is not None else (gsize.allow_unframed if gsize is not None else poster.allow_unframed),
                 'is_enabled': sp.is_enabled,
                 'bulk_discount_enabled': sp.bulk_discount_enabled,
                 'effective_bulk_discount': effective_bulk,
@@ -810,6 +919,8 @@ def serialize_size_pricings(
             })
         else:
             # SPECIAL admin-controlled pricing: fixed individual price, excluded from global tiers
+            fixed_base = money(sp.base_price)
+            framed_preview, _ = compute_framed_price(fixed_base, resolved_frame_price, eff_frame_mode)
             result.append({
                 'id': sp.id,
                 'size': sp.size,
@@ -817,10 +928,14 @@ def serialize_size_pricings(
                 'dimensions': sp.dimensions or meta['dimensions'],
                 'is_popular': meta['is_popular'],
                 'pricing_mode': PRICING_MODE_SPECIAL,
-                'base_price': f'{money(sp.base_price):.2f}',
-                'frame_price': f'{money(sp.frame_price):.2f}' if sp.frame_price is not None else None,
-                'allow_framed': sp.allow_framed,
-                'allow_unframed': sp.allow_unframed,
+                'pricing_profile_id': eff_profile.id if eff_profile else None,
+                'pricing_profile_name': eff_profile.name if eff_profile else '',
+                'base_price': f'{fixed_base:.2f}',
+                'frame_price': f'{resolved_frame_price:.2f}',
+                'framed_price': f'{framed_preview:.2f}',
+                'frame_pricing_mode': eff_frame_mode,
+                'allow_framed': sp.allow_framed if sp.allow_framed is not None else poster.allow_framed,
+                'allow_unframed': sp.allow_unframed if sp.allow_unframed is not None else poster.allow_unframed,
                 'is_enabled': sp.is_enabled,
                 'bulk_discount_enabled': False,
                 'effective_bulk_discount': False,
@@ -859,18 +974,28 @@ def calculate_cart_pricing(
     enforce_active: bool = True,
 ) -> Dict[str, Any]:
     """
-    Centralised pricing engine for carts and checkout.
+    Centralised pricing engine for carts, product detail quotes, and checkout.
 
     Algorithm:
-    1. Load all referenced posters & active GlobalPosterPricingTier table once.
-    2. Validate product IDs, enabled poster sizes, quantities, and purchase modes.
-    3. Separate STANDARD (global) vs SPECIAL (admin-controlled fixed price) items.
-    4. Group eligible STANDARD items by size (A5, A4, A3 independently) and sum
-       combined quantities across DIFFERENT poster designs.
-    5. Apply the matching global tier to every eligible STANDARD poster in each size group.
+    1. Load all referenced posters, their effective GlobalPricingProfile, and fallback GlobalPosterPricingTier once.
+    2. Validate product IDs, enabled sizes (including custom sizes), quantities, and purchase modes.
+    3. Separate STANDARD (profile-pooled) vs SPECIAL (admin-controlled fixed price) items.
+    4. Group eligible STANDARD items by (effective_profile_id, size) independently across DIFFERENT
+       poster designs so products on DIFFERENT pricing profiles NEVER pollute each other's pools.
+    5. Apply the matching profile/global tier to every eligible STANDARD poster in that pool.
     6. Apply fixed per-product DB size price to SPECIAL items (never contributing to global totals).
-    7. Return complete Decimal breakdown with size_groups and next-tier unlock hints.
+    7. If `is_framed` is requested on a line, compute the framed unit price using the effective
+       `frame_pricing_mode` (ADDITIONAL = poster_tier_price + frame_price; TOTAL = frame_price).
+    8. Return complete Decimal breakdown with size_groups, pricing_version, and next-tier unlock hints.
     """
+    from .pricing_profiles_service import (
+        compute_framed_price,
+        get_effective_frame_mode,
+        get_effective_profile_for_poster,
+        get_profile_tiers_by_size,
+    )
+
+    current_version = get_pricing_version()
     if not items:
         return {
             'items': [],
@@ -878,6 +1003,7 @@ def calculate_cart_pricing(
             'regular_subtotal': Decimal('0.00'),
             'bulk_savings': Decimal('0.00'),
             'subtotal': Decimal('0.00'),
+            'pricing_version': current_version,
             'currency': 'INR',
         }
 
@@ -890,9 +1016,9 @@ def calculate_cart_pricing(
         except (TypeError, ValueError):
             raise PricingCalculationError('Invalid product ID.', code='invalid_product_id', status_code=400)
         size = str(raw.get('size', '')).strip().upper()
-        if size not in SUPPORTED_POSTER_SIZE_SET:
+        if not size or len(size) > 20:
             raise PricingCalculationError(
-                f"Size '{raw.get('size')}' is not valid. Supported sizes are A5, A4, and A3.",
+                f"Size '{raw.get('size')}' is not valid.",
                 code='unsupported_variant',
                 status_code=400,
             )
@@ -906,13 +1032,26 @@ def calculate_cart_pricing(
         if qty < 1:
             raise PricingCalculationError('Quantity must be at least 1.', code='invalid_quantity')
         poster_ids.add(pid)
-        parsed_entries.append({**raw, 'poster_id': pid, 'size': size, 'quantity': qty})
+        raw_frame_type = str(raw.get('frame_type') or 'None').strip()
+        wants_frame = bool(
+            raw.get('is_framed')
+            or raw_frame_type.lower() not in ('', 'none', 'unframed')
+        )
+        parsed_entries.append({
+            **raw,
+            'poster_id': pid,
+            'size': size,
+            'quantity': qty,
+            'is_framed': wants_frame,
+            'frame_type': raw_frame_type,
+        })
 
     if posters is not None:
         poster_map = posters
     else:
         poster_map = (
-            Poster.objects.prefetch_related('size_pricings__tiers')
+            Poster.objects.select_related('pricing_profile')
+            .prefetch_related('size_pricings__tiers', 'pricing_profile__sizes__tiers')
             .in_bulk(poster_ids)
         )
 
@@ -924,11 +1063,27 @@ def calculate_cart_pricing(
             status_code=404,
         )
 
-    global_grouped = _load_global_tiers_by_size(include_inactive=False)
+    fallback_global_grouped = _load_global_tiers_by_size(include_inactive=False)
+    profile_tiers_cache: Dict[Optional[int], Dict[str, List[Dict[str, Any]]]] = {}
+    profile_sizes_cache: Dict[Optional[int], Dict[str, Any]] = {}
 
-    # First pass: validate availability/size/purchase mode and sum eligible STANDARD quantities per size
+    def _get_tiers_for_profile(prof):
+        prof_key = prof.id if prof is not None else None
+        if prof_key not in profile_tiers_cache:
+            if prof is not None:
+                profile_sizes_cache[prof_key] = {
+                    gs.size_code: gs for gs in prof.sizes.prefetch_related('tiers').all()
+                }
+                profile_tiers_cache[prof_key] = get_profile_tiers_by_size(prof, include_inactive=False)
+            else:
+                profile_sizes_cache[prof_key] = {}
+                profile_tiers_cache[prof_key] = fallback_global_grouped
+        return profile_tiers_cache[prof_key], profile_sizes_cache[prof_key]
+
+    # First pass: validate availability/size/purchase mode and sum eligible STANDARD quantities per (profile_id, size)
     resolved_lines: List[Dict[str, Any]] = []
-    global_qty_by_size: Dict[str, int] = {size: 0 for size in SUPPORTED_POSTER_SIZES}
+    pool_qty_by_key: Dict[Tuple[Optional[int], str], int] = {}
+    pool_meta_by_key: Dict[Tuple[Optional[int], str], Dict[str, Any]] = {}
 
     for entry in parsed_entries:
         poster = poster_map[entry['poster_id']]
@@ -947,8 +1102,36 @@ def calculate_cart_pricing(
         else:
             all_configs = list(poster.size_pricings.prefetch_related('tiers').all())
 
-        # Legacy fallback for posters without PosterSizePricing rows (only A4, excluded from global pool)
+        eff_profile = get_effective_profile_for_poster(poster)
+        prof_id = eff_profile.id if eff_profile is not None else None
+        prof_tiers_map, prof_sizes_map = _get_tiers_for_profile(eff_profile)
+        gsize = prof_sizes_map.get(size)
+
+        # Allow legacy posters without PosterSizePricing rows if size exists on profile or is A4
         if not all_configs:
+            if gsize is not None and gsize.is_enabled:
+                pricing_mode = getattr(poster, 'pricing_mode', PRICING_MODE_STANDARD)
+                is_global_eligible = (
+                    pricing_mode == PRICING_MODE_STANDARD
+                    and getattr(poster, 'bulk_discount_enabled', True)
+                    and gsize.bulk_discount_enabled
+                    and getattr(poster, 'allow_bulk_purchase', True)
+                )
+                pool_key = (prof_id, size)
+                if pricing_mode == PRICING_MODE_STANDARD and is_global_eligible:
+                    pool_qty_by_key[pool_key] = pool_qty_by_key.get(pool_key, 0) + qty
+                    pool_meta_by_key[pool_key] = {'profile': eff_profile, 'tiers': prof_tiers_map.get(size, [])}
+                resolved_lines.append({
+                    'entry': entry,
+                    'poster': poster,
+                    'size_pricing': None,
+                    'profile': eff_profile,
+                    'gsize': gsize,
+                    'kind': pricing_mode,
+                    'eligible_for_global': is_global_eligible,
+                    'pool_key': pool_key,
+                })
+                continue
             if size != 'A4':
                 raise PricingCalculationError(
                     f"Size '{size}' is not currently supported for checkout.",
@@ -959,13 +1142,28 @@ def calculate_cart_pricing(
                 'entry': entry,
                 'poster': poster,
                 'size_pricing': None,
+                'profile': eff_profile,
+                'gsize': None,
                 'kind': 'LEGACY',
                 'eligible_for_global': False,
+                'pool_key': (prof_id, size),
             })
             continue
 
         size_pricing = next((sp for sp in all_configs if sp.size == size), None)
-        if not size_pricing or not size_pricing.is_enabled:
+        if not size_pricing and gsize is None:
+            raise PricingCalculationError(
+                f"Size '{size}' is not available for '{poster.title}'.",
+                code='unsupported_variant',
+                status_code=400,
+            )
+        if size_pricing and not size_pricing.is_enabled:
+            raise PricingCalculationError(
+                f"Size '{size}' is not available for '{poster.title}'.",
+                code='unsupported_variant',
+                status_code=400,
+            )
+        if not size_pricing and gsize is not None and not gsize.is_enabled:
             raise PricingCalculationError(
                 f"Size '{size}' is not available for '{poster.title}'.",
                 code='unsupported_variant',
@@ -981,7 +1179,7 @@ def calculate_cart_pricing(
                 status_code=409,
             )
         if not allow_individual and allow_bulk:
-            min_bulk = get_poster_min_bulk_quantity(poster, size_pricing, global_grouped)
+            min_bulk = get_poster_min_bulk_quantity(poster, size_pricing, prof_tiers_map or fallback_global_grouped)
             if qty < min_bulk:
                 raise PricingCalculationError(
                     f"'{poster.title}' is available for bulk purchase only (minimum quantity: {min_bulk}).",
@@ -993,43 +1191,59 @@ def calculate_cart_pricing(
         is_global_eligible = (
             pricing_mode == PRICING_MODE_STANDARD
             and getattr(poster, 'bulk_discount_enabled', True)
-            and size_pricing.bulk_discount_enabled
+            and (size_pricing.bulk_discount_enabled if size_pricing is not None else True)
+            and (gsize.bulk_discount_enabled if gsize is not None else True)
             and allow_bulk
         )
 
+        pool_key = (prof_id, size)
         if pricing_mode == PRICING_MODE_STANDARD and is_global_eligible:
-            global_qty_by_size[size] = global_qty_by_size.get(size, 0) + qty
+            pool_qty_by_key[pool_key] = pool_qty_by_key.get(pool_key, 0) + qty
+            active_tiers = prof_tiers_map.get(size) or fallback_global_grouped.get(size, [])
+            pool_meta_by_key[pool_key] = {'profile': eff_profile, 'tiers': active_tiers}
 
         resolved_lines.append({
             'entry': entry,
             'poster': poster,
             'size_pricing': size_pricing,
+            'profile': eff_profile,
+            'gsize': gsize,
             'kind': pricing_mode,
             'eligible_for_global': is_global_eligible,
+            'pool_key': pool_key,
         })
 
     # Second pass: compute authoritative Decimal line prices
     size_groups_summary: Dict[str, Dict[str, Any]] = {}
-    for size in SUPPORTED_POSTER_SIZES:
-        combined_qty = global_qty_by_size.get(size, 0)
-        if combined_qty > 0:
-            active_global_tiers = global_grouped.get(size, [])
-            reg_price = _global_regular_price(active_global_tiers, size)
-            tier_unit, applied_t, next_t = _match_tier_for_quantity(active_global_tiers, combined_qty, reg_price)
-            size_groups_summary[size] = {
-                'size': size,
-                'combined_quantity': combined_qty,
-                'regular_unit_price': f'{reg_price:.2f}',
-                'applied_unit_price': f'{tier_unit:.2f}',
-                'applied_tier_label': (
-                    format_tier_label(applied_t['min_quantity'], applied_t.get('max_quantity'))
-                    if applied_t is not None
-                    else 'Regular price'
-                ),
-                'applied_tier_min_qty': applied_t['min_quantity'] if applied_t is not None else None,
-                'applied_tier_max_qty': applied_t.get('max_quantity') if applied_t is not None else None,
-                'next_tier': next_t,
-            }
+    for (prof_id, size), combined_qty in pool_qty_by_key.items():
+        if combined_qty <= 0:
+            continue
+        meta = pool_meta_by_key[(prof_id, size)]
+        prof = meta['profile']
+        active_tiers = meta['tiers']
+        reg_price = _global_regular_price(active_tiers, size)
+        tier_unit, applied_t, next_t = _match_tier_for_quantity(active_tiers, combined_qty, reg_price)
+        summary_entry = {
+            'size': size,
+            'pricing_profile_id': prof.id if prof else None,
+            'pricing_profile_name': prof.name if prof else '',
+            'combined_quantity': combined_qty,
+            'regular_unit_price': f'{reg_price:.2f}',
+            'applied_unit_price': f'{tier_unit:.2f}',
+            'applied_tier_label': (
+                format_tier_label(applied_t['min_quantity'], applied_t.get('max_quantity'))
+                if applied_t is not None
+                else 'Regular price'
+            ),
+            'applied_tier_min_qty': applied_t['min_quantity'] if applied_t is not None else None,
+            'applied_tier_max_qty': applied_t.get('max_quantity') if applied_t is not None else None,
+            'next_tier': next_t,
+        }
+        # Keep backward-compatible key by `size` when not already taken by a different profile
+        if size not in size_groups_summary or (prof and prof.is_default):
+            size_groups_summary[size] = summary_entry
+        else:
+            size_groups_summary[f"{prof_id}:{size}"] = summary_entry
 
     priced_items: List[Dict[str, Any]] = []
     regular_subtotal = Decimal('0.00')
@@ -1040,39 +1254,63 @@ def calculate_cart_pricing(
         entry = info['entry']
         poster = info['poster']
         sp = info['size_pricing']
+        eff_profile = info['profile']
+        gsize = info['gsize']
         size = entry['size']
         qty = entry['quantity']
         kind = info['kind']
+        pool_key = info['pool_key']
+        wants_frame = bool(entry.get('is_framed', False))
+        frame_mode = get_effective_frame_mode(poster, eff_profile)
+
+        # Resolve per-size frame price
+        if sp is not None and sp.frame_price is not None:
+            resolved_frame_price = money(sp.frame_price)
+        elif gsize is not None:
+            resolved_frame_price = money(gsize.frame_price)
+        else:
+            resolved_frame_price = Decimal('0.00')
 
         if kind == 'LEGACY':
-            reg_unit = money(poster.base_price)
-            unit_price = reg_unit
+            reg_poster_unit = money(poster.base_price)
+            poster_unit = reg_poster_unit
             applied_label = 'Regular price'
             applied_min = None
             applied_max = None
             next_tier_data = None
             group_qty = qty
             out_mode = PRICING_MODE_SPECIAL
+            pricing_source = 'DEFAULT_FALLBACK'
         elif kind == PRICING_MODE_SPECIAL:
             # SPECIAL admin-controlled product: strictly fixed DB price, NO global discounts
-            reg_unit = money(sp.base_price)
-            unit_price = reg_unit
+            reg_poster_unit = money(sp.base_price if sp is not None else poster.base_price)
+            poster_unit = reg_poster_unit
             applied_label = 'Special fixed price'
             applied_min = None
             applied_max = None
             next_tier_data = None
             group_qty = qty
             out_mode = PRICING_MODE_SPECIAL
+            pricing_source = 'PRODUCT_OVERRIDE'
         else:
-            # STANDARD global product
-            active_global_tiers = global_grouped.get(size, [])
-            reg_unit = _global_regular_price(active_global_tiers, size)
-            if info['eligible_for_global']:
-                group_qty = global_qty_by_size.get(size, qty)
-                unit_price, applied_t, next_tier_data = _match_tier_for_quantity(
-                    active_global_tiers,
+            # STANDARD profile-pooled product
+            prof_tiers_map, _ = _get_tiers_for_profile(eff_profile)
+            active_tiers = prof_tiers_map.get(size) or fallback_global_grouped.get(size, [])
+            if active_tiers:
+                reg_poster_unit = _global_regular_price(active_tiers, size)
+            elif gsize is not None:
+                reg_poster_unit = money(gsize.base_price)
+            elif sp is not None:
+                reg_poster_unit = money(sp.base_price)
+            else:
+                reg_poster_unit = money(poster.base_price)
+
+            if info['eligible_for_global'] and active_tiers:
+                group_qty = pool_qty_by_key.get(pool_key, qty)
+                poster_unit, applied_t, next_tier_data = _match_tier_for_quantity(
+                    active_tiers,
                     group_qty,
-                    reg_unit,
+                    reg_poster_unit,
                 )
                 applied_label = (
                     format_tier_label(applied_t['min_quantity'], applied_t.get('max_quantity'))
@@ -1082,14 +1320,28 @@ def calculate_cart_pricing(
                 applied_min = applied_t['min_quantity'] if applied_t is not None else None
                 applied_max = applied_t.get('max_quantity') if applied_t is not None else None
             else:
-                # Standard product with bulk discounts explicitly disabled
                 group_qty = qty
-                unit_price = reg_unit
+                poster_unit = reg_poster_unit
                 applied_label = 'Regular price'
                 applied_min = None
                 applied_max = None
                 next_tier_data = None
             out_mode = PRICING_MODE_STANDARD
+            pricing_source = 'GLOBAL_PROFILE' if eff_profile is not None else 'DEFAULT_FALLBACK'
+
+        if wants_frame:
+            reg_unit, frame_comp = compute_framed_price(reg_poster_unit, resolved_frame_price, frame_mode)
+            unit_price, _ = compute_framed_price(poster_unit, resolved_frame_price, frame_mode)
+            # In TOTAL frame pricing mode, frame_price is the complete fixed framed price
+            if frame_mode == 'TOTAL':
+                applied_label = 'Framed package price'
+                next_tier_data = None
+                applied_min = None
+                applied_max = None
+        else:
+            reg_unit = reg_poster_unit
+            unit_price = poster_unit
+            frame_comp = Decimal('0.00')
 
         line_regular_total = money(reg_unit * qty)
         line_total = money(unit_price * qty)
@@ -1109,13 +1361,23 @@ def calculate_cart_pricing(
             'poster_title': poster.title,
             'title': poster.title,
             'size': size,
+            'is_framed': wants_frame,
             'frame_type': entry.get('frame_type', 'None'),
+            'frame_price': frame_comp,
+            'frame_pricing_mode': frame_mode,
             'quantity': qty,
             'pricing_mode': out_mode,
+            'pricing_source': pricing_source,
+            'pricing_profile_id': eff_profile.id if eff_profile else None,
+            'pricing_profile_name': eff_profile.name if eff_profile else '',
             'global_group_quantity': group_qty if out_mode == PRICING_MODE_STANDARD else None,
+            'regular_poster_unit_price': reg_poster_unit,
+            'poster_unit_price': poster_unit,
             'regular_unit_price': reg_unit,
             'unit_price': unit_price,
             'regular_total': line_regular_total,
+            'poster_subtotal': money(poster_unit * qty) if (not wants_frame or frame_mode == 'ADDITIONAL') else line_total,
+            'frame_subtotal': money(frame_comp * qty) if (wants_frame and frame_mode == 'ADDITIONAL') else Decimal('0.00'),
             'total_price': line_total,
             'subtotal': line_total,
             'savings': line_savings,
@@ -1126,6 +1388,7 @@ def calculate_cart_pricing(
             'applied_tier_min_qty': applied_min,
             'applied_tier_max_qty': applied_max,
             'next_tier': next_tier_data,
+            'pricing_version': current_version,
             'currency': 'INR',
         })
 
@@ -1135,6 +1398,7 @@ def calculate_cart_pricing(
         'regular_subtotal': money(regular_subtotal),
         'bulk_savings': money(bulk_savings),
         'subtotal': money(subtotal),
+        'pricing_version': current_version,
         'currency': 'INR',
     }
 
@@ -1145,13 +1409,31 @@ def calculate_poster_price(
     quantity: int,
     *,
     existing_cart_qty_for_size: int = 0,
+    is_framed: bool = False,
+    frame_type: str = 'None',
+    custom_option_id: Optional[int] = None,
+    collection_id: Optional[int] = None,
+    collection_option_name: Optional[str] = None,
     enforce_active: bool = True,
 ) -> Dict[str, Any]:
     """
-    Single-poster convenience wrapper delegating straight to `calculate_cart_pricing()`.
-    Optional `existing_cart_qty_for_size` adds other eligible STANDARD posters of the same
-    size already in the customer's cart so the Product Detail preview is accurate.
+    Single-poster convenience wrapper delegating straight to the centralised pricing engine.
+    Supports:
+    - Assigned GlobalPricingProfile + quantity tiers
+    - Framed and Unframed pricing (both ADDITIONAL and TOTAL frame pricing modes)
+    - Product-specific custom pricing options
+    - Valid collection context pricing overrides
+    - `existing_cart_qty_for_size` for accurate mixed-design cart previews
     """
+    from .pricing_profiles_service import (
+        ProfilePricingError,
+        compute_framed_price,
+        get_effective_frame_mode,
+        get_effective_profile_for_poster,
+        get_profile_tiers_by_size,
+        resolve_single_line_price,
+    )
+
     if isinstance(poster_or_id, Poster):
         poster = poster_or_id
         posters_map = {poster.id: poster}
@@ -1162,7 +1444,8 @@ def calculate_poster_price(
         except (TypeError, ValueError):
             raise PricingCalculationError('Invalid product ID.', code='invalid_product_id', status_code=400)
         poster = (
-            Poster.objects.prefetch_related('size_pricings__tiers')
+            Poster.objects.select_related('pricing_profile')
+            .prefetch_related('size_pricings__tiers', 'pricing_profile__sizes__tiers', 'custom_pricing_options', 'materials')
             .filter(pk=pid)
             .first()
         )
@@ -1186,55 +1469,139 @@ def calculate_poster_price(
     if requested_qty < 1:
         raise PricingCalculationError('Quantity must be at least 1.', code='invalid_quantity')
 
+    wants_frame = bool(is_framed or (frame_type and str(frame_type).strip().lower() not in ('', 'none', 'unframed')))
+    norm_size = str(size or 'A4').strip().upper()
+    current_version = get_pricing_version()
+
+    # Handle custom option or collection override directly via resolve_single_line_price
+    if custom_option_id or collection_id:
+        try:
+            resolved = resolve_single_line_price(
+                poster,
+                size=norm_size,
+                is_framed=wants_frame,
+                frame_type=frame_type,
+                custom_option_id=custom_option_id,
+                collection_id=collection_id,
+                collection_option_name=collection_option_name,
+            )
+        except ProfilePricingError as exc:
+            raise PricingCalculationError(exc.detail, code=exc.code, status_code=exc.status_code) from exc
+
+        if custom_option_id or resolved['pricing_source'] == 'COLLECTION':
+            unit_p = money(resolved['unit_price'])
+            frame_comp = money(resolved['frame_price'])
+            line_total = money(unit_p * requested_qty)
+            return {
+                'poster_id': poster.id,
+                'poster_title': poster.title,
+                'title': poster.title,
+                'size': norm_size,
+                'is_framed': bool(resolved['is_framed']),
+                'frame_type': resolved['frame_type'],
+                'frame_price': frame_comp,
+                'frame_pricing_mode': resolved.get('frame_pricing_mode', 'ADDITIONAL'),
+                'quantity': requested_qty,
+                'pricing_mode': getattr(poster, 'pricing_mode', PRICING_MODE_STANDARD),
+                'pricing_source': resolved['pricing_source'],
+                'pricing_profile_id': resolved.get('pricing_profile_id'),
+                'pricing_profile_name': resolved.get('pricing_profile_name', ''),
+                'global_group_quantity': None,
+                'regular_poster_unit_price': unit_p,
+                'poster_unit_price': unit_p,
+                'regular_unit_price': unit_p,
+                'unit_price': unit_p,
+                'regular_total': line_total,
+                'poster_subtotal': line_total,
+                'frame_subtotal': money(frame_comp * requested_qty),
+                'total_price': line_total,
+                'subtotal': line_total,
+                'savings': Decimal('0.00'),
+                'bulk_savings': Decimal('0.00'),
+                'discount_percent': Decimal('0.00'),
+                'bulk_discount_applied': False,
+                'applied_tier_label': (
+                    f"Collection: {resolved['collection_name']}"
+                    if resolved['pricing_source'] == 'COLLECTION'
+                    else (resolved['custom_option_name'] or 'Custom option')
+                ),
+                'applied_tier_min_qty': None,
+                'applied_tier_max_qty': None,
+                'next_tier': None,
+                'pricing_version': current_version,
+                'currency': 'INR',
+            }
+
     result = calculate_cart_pricing(
-        [{'poster_id': pid, 'size': size, 'quantity': requested_qty}],
+        [{'poster_id': pid, 'size': norm_size, 'quantity': requested_qty, 'is_framed': wants_frame, 'frame_type': frame_type}],
         posters=posters_map,
         enforce_active=enforce_active,
     )
     line = result['items'][0]
 
-    # Adjust preview tier when caller passes existing eligible cart quantity for same size
+    # Adjust preview tier when caller passes existing eligible cart quantity for same profile+size
     if extra_qty > 0 and line['pricing_mode'] == PRICING_MODE_STANDARD:
-        norm_size = line['size']
+        eff_profile = get_effective_profile_for_poster(poster)
+        frame_mode = get_effective_frame_mode(poster, eff_profile)
         all_configs = list(poster.size_pricings.all())
         sp = next((c for c in all_configs if c.size == norm_size), None)
+        gsize = eff_profile.sizes.filter(size_code=norm_size).first() if eff_profile is not None else None
         if (
-            sp
-            and sp.bulk_discount_enabled
+            (sp is None or sp.bulk_discount_enabled)
+            and (gsize is None or gsize.bulk_discount_enabled)
             and getattr(poster, 'bulk_discount_enabled', True)
             and getattr(poster, 'allow_bulk_purchase', True)
         ):
-            global_tiers = _load_global_tiers_by_size().get(norm_size, [])
-            reg_unit = _global_regular_price(global_tiers, norm_size)
-            combined = requested_qty + extra_qty
-            unit_price, applied_t, next_t = _match_tier_for_quantity(global_tiers, combined, reg_unit)
-            line_regular_total = money(reg_unit * requested_qty)
-            line_total = money(unit_price * requested_qty)
-            line_savings = money(max(Decimal('0.00'), line_regular_total - line_total))
-            line.update({
-                'global_group_quantity': combined,
-                'regular_unit_price': reg_unit,
-                'unit_price': unit_price,
-                'regular_total': line_regular_total,
-                'total_price': line_total,
-                'subtotal': line_total,
-                'savings': line_savings,
-                'bulk_savings': line_savings,
-                'discount_percent': (
-                    money((line_savings / line_regular_total) * Decimal('100'))
-                    if line_regular_total > Decimal('0.00') and line_savings > Decimal('0.00')
-                    else Decimal('0.00')
-                ),
-                'bulk_discount_applied': bool(unit_price < reg_unit),
-                'applied_tier_label': (
-                    format_tier_label(applied_t['min_quantity'], applied_t.get('max_quantity'))
-                    if applied_t is not None
-                    else 'Regular price'
-                ),
-                'applied_tier_min_qty': applied_t['min_quantity'] if applied_t is not None else None,
-                'applied_tier_max_qty': applied_t.get('max_quantity') if applied_t is not None else None,
-                'next_tier': next_t,
-            })
+            prof_tiers = get_profile_tiers_by_size(eff_profile).get(norm_size) if eff_profile is not None else None
+            active_tiers = prof_tiers or _load_global_tiers_by_size().get(norm_size, [])
+            if active_tiers:
+                reg_poster_unit = _global_regular_price(active_tiers, norm_size)
+                combined = requested_qty + extra_qty
+                poster_unit, applied_t, next_t = _match_tier_for_quantity(active_tiers, combined, reg_poster_unit)
+                if wants_frame:
+                    frame_val = money(sp.frame_price) if (sp and sp.frame_price is not None) else (money(gsize.frame_price) if gsize else Decimal('0.00'))
+                    reg_unit, frame_comp = compute_framed_price(reg_poster_unit, frame_val, frame_mode)
+                    unit_price, _ = compute_framed_price(poster_unit, frame_val, frame_mode)
+                    if frame_mode == 'TOTAL':
+                        next_t = None
+                else:
+                    reg_unit = reg_poster_unit
+                    unit_price = poster_unit
+                    frame_comp = Decimal('0.00')
+                line_regular_total = money(reg_unit * requested_qty)
+                line_total = money(unit_price * requested_qty)
+                line_savings = money(max(Decimal('0.00'), line_regular_total - line_total))
+                line.update({
+                    'global_group_quantity': combined,
+                    'regular_poster_unit_price': reg_poster_unit,
+                    'poster_unit_price': poster_unit,
+                    'regular_unit_price': reg_unit,
+                    'unit_price': unit_price,
+                    'frame_price': frame_comp,
+                    'regular_total': line_regular_total,
+                    'poster_subtotal': money(poster_unit * requested_qty) if (not wants_frame or frame_mode == 'ADDITIONAL') else line_total,
+                    'frame_subtotal': money(frame_comp * requested_qty) if (wants_frame and frame_mode == 'ADDITIONAL') else Decimal('0.00'),
+                    'total_price': line_total,
+                    'subtotal': line_total,
+                    'savings': line_savings,
+                    'bulk_savings': line_savings,
+                    'discount_percent': (
+                        money((line_savings / line_regular_total) * Decimal('100'))
+                        if line_regular_total > Decimal('0.00') and line_savings > Decimal('0.00')
+                        else Decimal('0.00')
+                    ),
+                    'bulk_discount_applied': bool(unit_price < reg_unit),
+                    'applied_tier_label': (
+                        'Framed package price' if (wants_frame and frame_mode == 'TOTAL') else (
+                            format_tier_label(applied_t['min_quantity'], applied_t.get('max_quantity'))
+                            if applied_t is not None
+                            else 'Regular price'
+                        )
+                    ),
+                    'applied_tier_min_qty': applied_t['min_quantity'] if applied_t is not None else None,
+                    'applied_tier_max_qty': applied_t.get('max_quantity') if applied_t is not None else None,
+                    'next_tier': next_t,
+                })
 
     return line
 
@@ -1244,12 +1611,23 @@ def serialize_price_breakdown(breakdown: Dict[str, Any]) -> Dict[str, Any]:
         'poster_id': breakdown['poster_id'],
         'poster_title': breakdown['poster_title'],
         'size': breakdown['size'],
+        'is_framed': bool(breakdown.get('is_framed', False)),
+        'frame_type': breakdown.get('frame_type', 'None'),
+        'frame_price': f"{breakdown.get('frame_price', Decimal('0.00')):.2f}",
+        'frame_pricing_mode': breakdown.get('frame_pricing_mode', 'ADDITIONAL'),
         'quantity': breakdown['quantity'],
         'pricing_mode': breakdown.get('pricing_mode', PRICING_MODE_STANDARD),
+        'pricing_source': breakdown.get('pricing_source', ''),
+        'pricing_profile_id': breakdown.get('pricing_profile_id'),
+        'pricing_profile_name': breakdown.get('pricing_profile_name', ''),
         'global_group_quantity': breakdown.get('global_group_quantity'),
+        'regular_poster_unit_price': f"{breakdown.get('regular_poster_unit_price', breakdown['regular_unit_price']):.2f}",
+        'poster_unit_price': f"{breakdown.get('poster_unit_price', breakdown['unit_price']):.2f}",
         'regular_unit_price': f"{breakdown['regular_unit_price']:.2f}",
         'unit_price': f"{breakdown['unit_price']:.2f}",
         'regular_total': f"{breakdown['regular_total']:.2f}",
+        'poster_subtotal': f"{breakdown.get('poster_subtotal', breakdown['total_price']):.2f}",
+        'frame_subtotal': f"{breakdown.get('frame_subtotal', Decimal('0.00')):.2f}",
         'total_price': f"{breakdown['total_price']:.2f}",
         'savings': f"{breakdown['savings']:.2f}",
         'discount_percent': f"{breakdown['discount_percent']:.2f}",
@@ -1258,6 +1636,7 @@ def serialize_price_breakdown(breakdown: Dict[str, Any]) -> Dict[str, Any]:
         'applied_tier_min_qty': breakdown['applied_tier_min_qty'],
         'applied_tier_max_qty': breakdown['applied_tier_max_qty'],
         'next_tier': breakdown['next_tier'],
+        'pricing_version': breakdown.get('pricing_version', get_pricing_version()),
         'currency': breakdown['currency'],
     }
 
@@ -1269,6 +1648,7 @@ def serialize_cart_pricing_breakdown(cart_result: Dict[str, Any]) -> Dict[str, A
         'regular_subtotal': f"{cart_result['regular_subtotal']:.2f}",
         'bulk_savings': f"{cart_result['bulk_savings']:.2f}",
         'subtotal': f"{cart_result['subtotal']:.2f}",
+        'pricing_version': cart_result.get('pricing_version', get_pricing_version()),
         'currency': cart_result['currency'],
     }
 
@@ -1421,6 +1801,9 @@ def bulk_update_poster_pricing(
                 'status': 'failed',
                 'message': str(exc),
             })
+
+    if succeeded > 0:
+        bump_pricing_version()
 
     return {
         'total': len(dedup_ids),

@@ -43,18 +43,23 @@ export default function Navbar() {
   const [dismissedAnnIds, setDismissedAnnIds] = useState(() => new Set());
   const [tickerIdx, setTickerIdx] = useState(0);
 
-  const loadNavCategories = () => {
+  const [catalogLoaded, setCatalogLoaded] = useState(false);
+  const [catsLoaded, setCatsLoaded] = useState(false);
+
+  const loadNavCategories = (force = false) => {
+    if (catsLoaded && !force) return;
     productsApi.getCategories()
-      .then((list) => setNavCategories(list))
+      .then((list) => {
+        setNavCategories(list);
+        setCatsLoaded(true);
+      })
       .catch(() => setNavCategories([]));
   };
 
   useEffect(() => {
-    productsApi
-      .getAll()
-      .then((data) => setCatalogItems(data.results || []))
-      .catch(() => setCatalogItems([]));
-    loadNavCategories();
+    // Only load lightweight top-bar promotions on mount; full catalog & categories load lazily on interaction
+    setCatalogLoaded(false);
+    setCatsLoaded(false);
     siteContentApi.getAnnouncements()
       .then((res) => {
         setTopAnnouncements(Array.isArray(res?.announcements) ? res.announcements : []);
@@ -68,6 +73,30 @@ export default function Navbar() {
       })
       .catch(() => {});
   }, [priceRevision]);
+
+  // Lazy-load search catalog only when customer opens the search overlay
+  useEffect(() => {
+    if (!searchOpen || catalogLoaded) return undefined;
+    let active = true;
+    productsApi
+      .getAll()
+      .then((data) => {
+        if (!active) return;
+        setCatalogItems(data.results || []);
+        setCatalogLoaded(true);
+      })
+      .catch(() => {
+        if (active) setCatalogItems([]);
+      });
+    return () => { active = false; };
+  }, [searchOpen, catalogLoaded]);
+
+  // Lazy-load navigation categories when dropdown or mobile menu opens
+  useEffect(() => {
+    if ((catMenuOpen || mobileMenuOpen) && !catsLoaded) {
+      loadNavCategories();
+    }
+  }, [catMenuOpen, mobileMenuOpen, catsLoaded]);
 
   const activeTopPromos = topPromoBanners.filter((b) => !(b.hide_when_expired && expiredPromoIds.has(b.id)));
   const activeTopBarAnnouncements = topAnnouncements.filter(
@@ -134,6 +163,7 @@ export default function Navbar() {
     { name: 'Home', path: '/' },
     { name: 'Shop', path: '/shop' },
     { name: 'Collections', path: '/collections' },
+    { name: 'Merchandise', path: '/merchandise' },
     { name: 'About', path: '/about-us' },
     { name: 'FAQs', path: '/faqs' },
     { name: 'Contact', path: '/contact-us' },

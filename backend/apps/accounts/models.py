@@ -514,3 +514,72 @@ class CustomerAddress(models.Model):
         return f"{self.full_name} ({self.address_type}) - {self.city} {self.pincode}"
 
 
+class WishlistItem(models.Model):
+    """
+    Persistent customer wishlist stored in PostgreSQL.
+    Supports BOTH Posters and Merchandise products with strict duplicate prevention
+    per (user, product_type, product_id).
+    """
+    PRODUCT_TYPE_POSTER = 'POSTER'
+    PRODUCT_TYPE_MERCHANDISE = 'MERCHANDISE'
+    PRODUCT_TYPE_CHOICES = [
+        (PRODUCT_TYPE_POSTER, 'Poster'),
+        (PRODUCT_TYPE_MERCHANDISE, 'Merchandise'),
+    ]
+
+    user = models.ForeignKey(
+        'accounts.User',
+        on_delete=models.CASCADE,
+        related_name='wishlist_items',
+    )
+    product_type = models.CharField(
+        max_length=20,
+        choices=PRODUCT_TYPE_CHOICES,
+        default=PRODUCT_TYPE_POSTER,
+        db_index=True,
+    )
+    poster = models.ForeignKey(
+        'products.Poster',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='wishlisted_by',
+    )
+    merchandise_product = models.ForeignKey(
+        'merchandise.MerchandiseProduct',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='wishlisted_by',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'accounts_wishlistitem'
+        ordering = ['-created_at', '-id']
+        verbose_name = 'Wishlist Item'
+        verbose_name_plural = 'Wishlist Items'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['user', 'poster'],
+                condition=models.Q(product_type='POSTER', poster__isnull=False),
+                name='unique_user_poster_wishlist',
+            ),
+            models.UniqueConstraint(
+                fields=['user', 'merchandise_product'],
+                condition=models.Q(product_type='MERCHANDISE', merchandise_product__isnull=False),
+                name='unique_user_merch_wishlist',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['user', '-created_at'], name='wishlist_user_created_idx'),
+            models.Index(fields=['user', 'product_type'], name='wishlist_user_type_idx'),
+        ]
+
+    def __str__(self):
+        target = self.poster.title if self.poster_id else (
+            self.merchandise_product.title if self.merchandise_product_id else 'Unknown'
+        )
+        return f"{self.user.email} ♥ [{self.product_type}] {target}"
+
+

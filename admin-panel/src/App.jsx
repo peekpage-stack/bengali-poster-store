@@ -7,6 +7,9 @@ import Header from './components/Header.jsx';
 import AdminLogin from './pages/AdminLogin.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import ProductManager from './pages/ProductManager.jsx';
+import MerchandiseManager from './pages/MerchandiseManager.jsx';
+import MerchandiseCategoryManager from './pages/MerchandiseCategoryManager.jsx';
+import HomepageManager from './pages/HomepageManager.jsx';
 import OrderFulfillment from './pages/OrderFulfillment.jsx';
 import InventoryManager from './pages/InventoryManager.jsx';
 import CustomerManager from './pages/CustomerManager.jsx';
@@ -74,6 +77,9 @@ export default function App() {
       <Route element={<Protected />}>
         <Route index element={<RequirePermission permission="orders"><Dashboard /></RequirePermission>} />
         <Route path="/products" element={<RequirePermission permission="products"><ProductManager /></RequirePermission>} />
+        <Route path="/merchandise" element={<RequirePermission permission="products"><MerchandiseManager /></RequirePermission>} />
+        <Route path="/merchandise-categories" element={<RequirePermission permission="products"><MerchandiseCategoryManager /></RequirePermission>} />
+        <Route path="/homepage-manager" element={<RequirePermission permission="products"><HomepageManager /></RequirePermission>} />
         <Route path="/inventory" element={<RequirePermission permission="inventory"><InventoryManager /></RequirePermission>} />
         <Route path="/categories" element={<RequirePermission permission="products"><CategoryCollectionManager /></RequirePermission>} />
         <Route path="/orders" element={<RequirePermission permission="orders"><OrderFulfillment /></RequirePermission>} />

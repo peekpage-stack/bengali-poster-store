@@ -38,9 +38,33 @@ def _safe_tracking_url(raw_url):
 
 
 def get_poster_details(obj, context):
+    if getattr(obj, 'product_type', 'POSTER') == 'MERCHANDISE':
+        mp = getattr(obj, 'merchandise_product', None)
+        image_url = getattr(obj, 'selected_image_url', '') or None
+        if not image_url and mp is not None:
+            img_obj = mp.images.order_by('-is_primary', 'display_order', 'id').first()
+            if img_obj and img_obj.image:
+                try:
+                    image_url = img_obj.image.url
+                except ValueError:
+                    image_url = None
+        request = context.get('request')
+        if image_url and request is not None and not image_url.startswith(('http://', 'https://')):
+            image_url = request.build_absolute_uri(image_url)
+        return {
+            'id': mp.pk if mp else None,
+            'product_type': 'MERCHANDISE',
+            'title': obj.poster_title or (mp.title if mp else 'Merchandise'),
+            'bengali_title': '',
+            'slug': mp.slug if mp else '',
+            'sku': obj.merchandise_sku or (mp.sku if mp else ''),
+            'variant_options': obj.merchandise_variant_snapshot or {},
+            'image_url': image_url,
+        }
+
     poster = obj.poster
     image_url = getattr(obj, 'selected_image_url', '') or None
-    if not image_url and poster.image:
+    if not image_url and poster and poster.image:
         try:
             image_url = poster.image.url
         except ValueError:
@@ -51,9 +75,10 @@ def get_poster_details(obj, context):
         image_url = request.build_absolute_uri(image_url)
 
     return {
-        'id': poster.pk,
-        'title': obj.poster_title or poster.title,
-        'bengali_title': poster.bengali_title,
+        'id': poster.pk if poster else None,
+        'product_type': getattr(obj, 'product_type', 'POSTER'),
+        'title': obj.poster_title or (poster.title if poster else 'Poster'),
+        'bengali_title': poster.bengali_title if poster else '',
         'image_url': image_url,
     }
 
@@ -66,7 +91,12 @@ class AdminOrderItemSerializer(serializers.ModelSerializer):
         model = OrderItem
         fields = [
             'id',
+            'product_type',
             'poster',
+            'merchandise_product',
+            'merchandise_variant',
+            'merchandise_variant_snapshot',
+            'merchandise_sku',
             'poster_details',
             'poster_title',
             'size',
@@ -381,7 +411,12 @@ class CustomerOrderItemSerializer(serializers.ModelSerializer):
         model = OrderItem
         fields = [
             'id',
+            'product_type',
             'poster',
+            'merchandise_product',
+            'merchandise_variant',
+            'merchandise_variant_snapshot',
+            'merchandise_sku',
             'poster_details',
             'poster_title',
             'size',
@@ -506,12 +541,27 @@ class CustomerOrderSerializer(serializers.ModelSerializer):
 class CreateOrderItemInputSerializer(serializers.Serializer):
     """
     Validates individual item structures in the checkout payload sent from the React cart.
-    Supports both individual posters and independent collection bundles.
+    Supports individual posters, independent collection bundles, and merchandise products.
     """
+    product_type = serializers.ChoiceField(
+        choices=[('POSTER', 'Poster'), ('MERCHANDISE', 'Merchandise'), ('COLLECTION', 'Collection')],
+        required=False,
+        default='POSTER',
+    )
     poster_id = serializers.IntegerField(
         required=False,
         allow_null=True,
-        help_text="Primary key of the Poster product in PostgreSQL (optional when bundle_collection_id is set)."
+        help_text="Primary key of the Poster product in PostgreSQL (optional for bundles and merchandise)."
+    )
+    merchandise_product_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        help_text="Primary key of the MerchandiseProduct when purchasing merchandise."
+    )
+    merchandise_variant_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        help_text="Optional MerchandiseProductVariant ID."
     )
     bundle_collection_id = serializers.IntegerField(
         required=False,
@@ -519,7 +569,7 @@ class CreateOrderItemInputSerializer(serializers.Serializer):
         help_text="Collection ID when purchasing a collection as an independent bundle."
     )
     is_bundle = serializers.BooleanField(required=False, default=False)
-    size = serializers.CharField(max_length=20, default='A4')
+    size = serializers.CharField(max_length=60, default='A4', allow_blank=True)
     is_framed = serializers.BooleanField(required=False, default=False)
     frame_type = serializers.CharField(max_length=60, default='None', allow_blank=True)
     mat_type = serializers.CharField(max_length=20, default='none')
@@ -529,9 +579,19 @@ class CreateOrderItemInputSerializer(serializers.Serializer):
     quantity = serializers.IntegerField(min_value=1, max_value=500, default=1)
 
     def validate(self, attrs):
+        is_merch = (str(attrs.get('product_type') or '').upper() == 'MERCHANDISE') or bool(attrs.get('merchandise_product_id'))
+        if is_merch:
+            if not attrs.get('merchandise_product_id'):
+                raise serializers.ValidationError('merchandise_product_id is required for merchandise items.')
+            attrs['product_type'] = 'MERCHANDISE'
+            return attrs
         has_bundle = bool(attrs.get('bundle_collection_id')) or (bool(attrs.get('is_bundle')) and bool(attrs.get('collection_id')))
-        if not has_bundle and not attrs.get('poster_id'):
-            raise serializers.ValidationError('Either poster_id or bundle_collection_id is required.')
+        if has_bundle:
+            attrs['product_type'] = 'COLLECTION'
+            return attrs
+        if not attrs.get('poster_id'):
+            raise serializers.ValidationError('poster_id, merchandise_product_id, or bundle_collection_id is required.')
+        attrs['product_type'] = 'POSTER'
         return attrs
 
 

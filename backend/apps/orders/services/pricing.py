@@ -206,16 +206,27 @@ def _resolve_bundle_line(col, *, norm_size, wants_frame, qty, posters_in_bundle)
     }
 
 
-def calculate_checkout(items, coupon_code='', posters=None, user=None):
+def calculate_checkout(items, coupon_code='', posters=None, user=None, merch_products=None, merch_variants=None):
     if not items:
         raise CheckoutPricingError('Your cart is empty.')
     if len(items) > MAX_CART_ITEMS:
         raise CheckoutPricingError(f'A cart can contain at most {MAX_CART_ITEMS} line items.')
 
-    # Identify independent collection bundle items vs regular poster items
+    # Identify independent collection bundle items, merchandise items, and regular poster items
     bundle_collection_ids = set()
     regular_poster_ids = set()
+    merch_product_ids = set()
+    merch_variant_ids = set()
     for item in items:
+        item_type = str(item.get('product_type') or '').strip().upper()
+        if item_type == 'MERCHANDISE' or item.get('merchandise_product_id'):
+            mpid = item.get('merchandise_product_id')
+            if not mpid:
+                raise CheckoutPricingError('Merchandise item is missing merchandise_product_id.')
+            merch_product_ids.add(int(mpid))
+            if item.get('merchandise_variant_id'):
+                merch_variant_ids.add(int(item['merchandise_variant_id']))
+            continue
         b_col_id = item.get('bundle_collection_id')
         if not b_col_id and item.get('is_bundle') and item.get('collection_id'):
             b_col_id = item.get('collection_id')
@@ -223,6 +234,37 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
             bundle_collection_ids.add(int(b_col_id))
         elif item.get('poster_id'):
             regular_poster_ids.add(int(item['poster_id']))
+
+    # Load merchandise records when present
+    merch_map = {}
+    variant_map = {}
+    if merch_product_ids:
+        from apps.merchandise.models import MerchandiseProduct, MerchandiseProductVariant
+        merch_map = (
+            merch_products
+            if merch_products is not None
+            else MerchandiseProduct.objects.prefetch_related('images', 'variants').in_bulk(merch_product_ids)
+        )
+        missing_merch = sorted(merch_product_ids - set(merch_map.keys()))
+        if missing_merch:
+            raise CheckoutPricingError(
+                f"Merchandise product ID {missing_merch[0]} does not exist.",
+                code='product_not_found',
+                status_code=404,
+            )
+        if merch_variant_ids:
+            variant_map = (
+                merch_variants
+                if merch_variants is not None
+                else MerchandiseProductVariant.objects.select_related('product').in_bulk(merch_variant_ids)
+            )
+            missing_vars = sorted(merch_variant_ids - set(variant_map.keys()))
+            if missing_vars:
+                raise CheckoutPricingError(
+                    'Selected merchandise variation does not exist.',
+                    code='invalid_variant',
+                    status_code=404,
+                )
 
     collection_map = {}
     bundle_posters_map = {}
@@ -267,6 +309,7 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
         )
 
     aggregate_quantities = {}
+    merch_aggregate_quantities = {}
     total_quantity = 0
     for item in items:
         quantity = item['quantity']
@@ -276,6 +319,13 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
                 code='invalid_quantity',
             )
         total_quantity += quantity
+        item_type = str(item.get('product_type') or '').strip().upper()
+        if item_type == 'MERCHANDISE' or item.get('merchandise_product_id'):
+            mpid = int(item['merchandise_product_id'])
+            mvid = int(item['merchandise_variant_id']) if item.get('merchandise_variant_id') else None
+            key = (mpid, mvid)
+            merch_aggregate_quantities[key] = merch_aggregate_quantities.get(key, 0) + quantity
+            continue
         b_col_id = item.get('bundle_collection_id') or (item.get('collection_id') if item.get('is_bundle') else None)
         if b_col_id:
             b_posters = bundle_posters_map.get(int(b_col_id), [])
@@ -290,7 +340,7 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
         else:
             pid = item.get('poster_id')
             if not pid:
-                raise CheckoutPricingError('Each cart item must reference a poster or collection bundle.')
+                raise CheckoutPricingError('Each cart item must reference a poster, merchandise item, or collection bundle.')
             aggregate_quantities[pid] = aggregate_quantities.get(pid, 0) + quantity
 
         if item.get('mat_type', 'none') not in SUPPORTED_MAT_TYPES:
@@ -301,9 +351,18 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
 
     if total_quantity > MAX_CART_QUANTITY:
         raise CheckoutPricingError(
-            f'A checkout can contain at most {MAX_CART_QUANTITY} posters.',
+            f'A checkout can contain at most {MAX_CART_QUANTITY} items.',
             code='invalid_quantity',
         )
+
+    for (mpid, mvid), qty_needed in merch_aggregate_quantities.items():
+        from apps.merchandise.services import MerchandisePricingError, resolve_merchandise_price
+        mp = merch_map[mpid]
+        mv = variant_map.get(mvid) if mvid else None
+        try:
+            resolve_merchandise_price(mp, variant=mv, quantity=qty_needed, enforce_active=True, enforce_stock=True)
+        except MerchandisePricingError as exc:
+            raise CheckoutPricingError(exc.detail, code=exc.code, status_code=exc.status_code) from exc
 
     for poster_id, quantity in aggregate_quantities.items():
         poster = poster_map[poster_id]
@@ -320,9 +379,13 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
                 status_code=409,
             )
 
-    # Split regular items into unframed standard bulk-eligible pool vs extended profile/frame/custom/collection/bundle items
+    # Split regular poster items into unframed standard pool vs extended profile/frame/custom/collection/bundle items
+    # (Merchandise items are NEVER included in poster bulk pools.)
     standard_bulk_items = []
     for idx, item in enumerate(items):
+        item_type = str(item.get('product_type') or '').strip().upper()
+        if item_type == 'MERCHANDISE' or item.get('merchandise_product_id'):
+            continue
         b_col_id = item.get('bundle_collection_id') or (item.get('collection_id') if item.get('is_bundle') else None)
         if b_col_id:
             continue
@@ -333,8 +396,8 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
         has_custom = bool(item.get('custom_option_id'))
         has_collection = bool(item.get('collection_id'))
         norm_size = str(item.get('size') or 'A4').strip().upper()
-        if (not wants_frame) and (not has_custom) and (not has_collection) and (norm_size in SUPPORTED_SIZES):
-            standard_bulk_items.append((idx, {**item, 'size': norm_size}))
+        if (not has_custom) and (not has_collection):
+            standard_bulk_items.append((idx, {**item, 'size': norm_size, 'is_framed': wants_frame}))
 
     bulk_map = {}
     size_groups = {}
@@ -361,9 +424,67 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
     bulk_savings = Decimal('0.00')
 
     for idx, item in enumerate(items):
+        item_type = str(item.get('product_type') or '').strip().upper()
+        qty = item['quantity']
+
+        # Handle Merchandise line items independently (never applies poster quantity tiers)
+        if item_type == 'MERCHANDISE' or item.get('merchandise_product_id'):
+            from apps.merchandise.services import MerchandisePricingError, resolve_merchandise_price
+            mp = merch_map[int(item['merchandise_product_id'])]
+            mv = variant_map.get(int(item['merchandise_variant_id'])) if item.get('merchandise_variant_id') else None
+            try:
+                m_res = resolve_merchandise_price(mp, variant=mv, quantity=qty, enforce_active=True, enforce_stock=True)
+            except MerchandisePricingError as exc:
+                raise CheckoutPricingError(exc.detail, code=exc.code, status_code=exc.status_code) from exc
+            subtotal += m_res['subtotal']
+            regular_subtotal += m_res['regular_total']
+            bulk_savings += m_res['savings']
+            priced_items.append({
+                'product_type': 'MERCHANDISE',
+                'poster_id': None,
+                'merchandise_product_id': mp.id,
+                'merchandise_variant_id': mv.id if mv else None,
+                'merchandise_variant_snapshot': m_res['variant_options'],
+                'merchandise_sku': m_res['sku'],
+                'poster_title': mp.title,
+                'title': mp.title,
+                'size': m_res['variant_label'] or 'Standard',
+                'dimensions': '',
+                'is_framed': False,
+                'frame_type': 'None',
+                'frame_price': Decimal('0.00'),
+                'custom_option_name': m_res['variant_label'],
+                'pricing_source': 'MERCHANDISE',
+                'pricing_profile_id': None,
+                'pricing_profile_name': '',
+                'collection_id': None,
+                'collection_name': '',
+                'materials_snapshot': '',
+                'selected_image_url': m_res['selected_image_url'],
+                'collection_description_snapshot': '',
+                'is_bundle': False,
+                'bundle_collection_id': None,
+                'bundle_item_count': 0,
+                'bundle_products_snapshot': [],
+                'quantity': qty,
+                'pricing_mode': 'MERCHANDISE',
+                'regular_unit_price': m_res['regular_unit_price'],
+                'unit_price': m_res['unit_price'],
+                'regular_subtotal': m_res['regular_total'],
+                'subtotal': m_res['subtotal'],
+                'total_price': m_res['total_price'],
+                'bulk_savings': m_res['savings'],
+                'savings': m_res['savings'],
+                'discount_percent': m_res['discount_percent'],
+                'applied_tier_label': m_res['variant_label'] or 'Fixed Price',
+                'applied_tier_min_qty': None,
+                'applied_tier_max_qty': None,
+                'currency': 'INR',
+            })
+            continue
+
         b_col_id = item.get('bundle_collection_id') or (item.get('collection_id') if item.get('is_bundle') else None)
         norm_size = str(item.get('size') or 'A4').strip().upper()
-        qty = item['quantity']
         wants_frame = bool(
             item.get('is_framed')
             or (str(item.get('frame_type') or 'None').strip().lower() not in ('', 'none', 'unframed'))
@@ -387,7 +508,7 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
 
         poster = poster_map[item['poster_id']]
         bulk_entry = bulk_map.get(idx)
-        unframed_base_override = bulk_entry['unit_price'] if bulk_entry else None
+        unframed_base_override = bulk_entry.get('poster_unit_price', bulk_entry['unit_price']) if bulk_entry else None
 
         try:
             resolved = resolve_single_line_price(
@@ -434,6 +555,7 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
         bulk_savings += line_savings
 
         priced_items.append({
+            'product_type': 'POSTER',
             'poster_id': poster.id,
             'poster_title': poster.title,
             'title': poster.title,
@@ -545,6 +667,8 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
 
             eligible_subtotal = Decimal('0.00')
             for item in priced_items:
+                if item.get('product_type') == 'MERCHANDISE' or not item.get('poster_id'):
+                    continue
                 poster = poster_map[item['poster_id']]
                 matches_prod = not has_prod_restrictions or (poster.id in app_prod_ids)
                 matches_cat = not has_cat_restrictions or (
@@ -612,7 +736,11 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
     )
     tax_amount = Decimal('0.00')
     product_subtotal = _money(sum(
-        (it['subtotal'] for it in priced_items if not it.get('is_bundle')),
+        (it['subtotal'] for it in priced_items if not it.get('is_bundle') and it.get('product_type') != 'MERCHANDISE'),
+        Decimal('0.00'),
+    ))
+    merchandise_subtotal = _money(sum(
+        (it['subtotal'] for it in priced_items if it.get('product_type') == 'MERCHANDISE'),
         Decimal('0.00'),
     ))
     bundle_subtotal = _money(sum(
@@ -625,6 +753,7 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
         'items': priced_items,
         'size_groups': size_groups,
         'product_subtotal': product_subtotal,
+        'merchandise_subtotal': merchandise_subtotal,
         'bundle_subtotal': bundle_subtotal,
         'regular_subtotal': regular_subtotal,
         'bulk_savings': bulk_savings,
@@ -638,6 +767,7 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None):
         'total_amount': total_amount,
         'currency': 'INR',
         'aggregate_quantities': aggregate_quantities,
+        'merch_aggregate_quantities': merch_aggregate_quantities,
     }
 
 
@@ -658,6 +788,7 @@ def quote_response(quote):
         ],
         'size_groups': quote.get('size_groups', {}),
         'product_subtotal': f"{quote.get('product_subtotal', quote['subtotal']):.2f}",
+        'merchandise_subtotal': f"{quote.get('merchandise_subtotal', Decimal('0.00')):.2f}",
         'bundle_subtotal': f"{quote.get('bundle_subtotal', Decimal('0.00')):.2f}",
         'regular_subtotal': f"{quote.get('regular_subtotal', quote['subtotal']):.2f}",
         'bulk_savings': f"{quote.get('bulk_savings', Decimal('0.00')):.2f}",

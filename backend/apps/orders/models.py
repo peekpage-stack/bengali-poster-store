@@ -396,11 +396,55 @@ class OrderItem(models.Model):
         related_name='items',
         help_text="Parent order reference[cite: 1]."
     )
+    PRODUCT_TYPE_POSTER = 'POSTER'
+    PRODUCT_TYPE_MERCHANDISE = 'MERCHANDISE'
+    PRODUCT_TYPE_COLLECTION = 'COLLECTION'
+    PRODUCT_TYPE_CHOICES = [
+        (PRODUCT_TYPE_POSTER, 'Poster'),
+        (PRODUCT_TYPE_MERCHANDISE, 'Merchandise'),
+        (PRODUCT_TYPE_COLLECTION, 'Collection Bundle'),
+    ]
+    product_type = models.CharField(
+        max_length=20,
+        choices=PRODUCT_TYPE_CHOICES,
+        default=PRODUCT_TYPE_POSTER,
+        db_index=True,
+        help_text="Distinguishes poster, merchandise, and collection bundle line items."
+    )
     poster = models.ForeignKey(
         Poster,
         on_delete=models.PROTECT,
         related_name='order_items',
-        help_text="Catalog poster item purchased (protected from cascading deletion)[cite: 1]."
+        null=True,
+        blank=True,
+        help_text="Catalog poster item purchased (nullable for merchandise line items)."
+    )
+    merchandise_product = models.ForeignKey(
+        'merchandise.MerchandiseProduct',
+        on_delete=models.PROTECT,
+        related_name='order_items',
+        null=True,
+        blank=True,
+        help_text="Merchandise product purchased when product_type=MERCHANDISE."
+    )
+    merchandise_variant = models.ForeignKey(
+        'merchandise.MerchandiseProductVariant',
+        on_delete=models.SET_NULL,
+        related_name='order_items',
+        null=True,
+        blank=True,
+        help_text="Selected merchandise variation when applicable."
+    )
+    merchandise_variant_snapshot = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Immutable snapshot of selected merchandise variation attributes (e.g. Size, Colour)."
+    )
+    merchandise_sku = models.CharField(
+        max_length=120,
+        blank=True,
+        default='',
+        help_text="Immutable SKU snapshot for merchandise items."
     )
 
     # Customization choices[cite: 1]
@@ -545,7 +589,11 @@ class OrderItem(models.Model):
         verbose_name_plural = 'Order Line Items'
 
     def __str__(self):
-        return f"{self.quantity}x {self.poster.title} ({self.size}) [Order #{self.order_id}]"
+        if self.product_type == self.PRODUCT_TYPE_MERCHANDISE:
+            title = self.poster_title or (self.merchandise_product.title if self.merchandise_product_id else 'Merchandise')
+            return f"{self.quantity}x {title} [MERCH, Order #{self.order_id}]"
+        title = self.poster_title or (self.poster.title if self.poster_id else 'Poster')
+        return f"{self.quantity}x {title} ({self.size}) [Order #{self.order_id}]"
 
 
 class ReturnRequest(models.Model):

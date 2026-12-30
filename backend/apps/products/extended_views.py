@@ -43,6 +43,7 @@ from .pricing_profiles_service import (
     update_pricing_profile,
 )
 from .pricing_service import _load_global_tiers_by_size
+from .pricing_version import bump_pricing_version
 from .serializers import PosterSerializer
 
 
@@ -476,6 +477,7 @@ class AdminPricingProfileDetailView(APIView):
 
         name = profile.name
         profile.delete()
+        bump_pricing_version()
         return Response({'message': f'Pricing profile "{name}" deleted successfully.'}, status=status.HTTP_200_OK)
 
 
@@ -513,6 +515,7 @@ class AdminPricingProfileAssignProductsView(APIView):
             return Response({'error': 'Invalid product ID.'}, status=status.HTTP_400_BAD_REQUEST)
 
         updated = Poster.objects.filter(pk__in=clean_ids).update(pricing_profile=profile)
+        bump_pricing_version()
         return Response({
             'message': f'Assigned {updated} product(s) to "{profile.name}".',
             'updated': updated,

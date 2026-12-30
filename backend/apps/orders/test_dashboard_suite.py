@@ -233,9 +233,19 @@ class DashboardAnalyticsServiceTests(SimpleTestCase):
             mock_poster_mgr.filter.return_value.order_by.return_value = []
             mock_poster_mgr.values.return_value.annotate.return_value = []
             mock_oi_mgr.filter.return_value.exclude.return_value = order_item_qs
+            order_item_qs.filter.return_value = order_item_qs
+            order_item_qs.aggregate.return_value = {'units': 0, 'value': Decimal('0.00'), 'orders': 0}
+            order_item_qs.exclude.return_value.exclude.return_value.order_by.return_value.values.return_value.annotate.return_value = []
+            order_qs.aggregate.return_value = {'prepaid_orders': 0, 'cod_orders': 0}
+            order_qs.count.return_value = 0
+            payment_qs.filter.return_value.aggregate.return_value = {
+                'total': 0, 'captured': 0, 'authorized': 0, 'failed': 0, 'refunded': 0, 'captured_amount': Decimal('0.00'),
+            }
 
             today = timezone.localdate()
-            result = build_dashboard_analytics(start_date=today, end_date=today, request=None)
+            with patch('apps.orders.services.dashboard.MerchandiseProduct.objects') as mock_merch_mgr:
+                mock_merch_mgr.filter.return_value.aggregate.return_value = {'total': 0, 'active': 0}
+                result = build_dashboard_analytics(start_date=today, end_date=today, request=None)
 
             self.assertEqual(result['summary']['verified_revenue'], '850.00')  # 1000 - 150
             self.assertEqual(result['summary']['total_refunded_amount'], '150.00')

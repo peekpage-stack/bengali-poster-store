@@ -85,6 +85,33 @@ def sanitize_filename(filename: str, default_ext: str = 'png') -> str:
     return f"{uuid.uuid4().hex}.{ext}"
 
 
+def is_svg_upload(uploaded_file) -> bool:
+    """Detects SVG uploads by extension, MIME type, or XML/SVG byte signature."""
+    if not uploaded_file:
+        return False
+    name = (getattr(uploaded_file, 'name', '') or '').strip().lower()
+    if name.endswith(('.svg', '.svgz')):
+        return True
+    ctype = (getattr(uploaded_file, 'content_type', '') or '').strip().lower()
+    if 'svg' in ctype:
+        return True
+    pos = uploaded_file.tell() if hasattr(uploaded_file, 'tell') else 0
+    try:
+        uploaded_file.seek(0)
+        head = uploaded_file.read(512).lstrip()
+        head_lower = head.lower()
+        if head_lower.startswith(b'<svg') or b'<svg' in head_lower[:300]:
+            return True
+    except Exception:
+        pass
+    finally:
+        try:
+            uploaded_file.seek(pos)
+        except Exception:
+            pass
+    return False
+
+
 def validate_uploaded_image(
     uploaded_file,
     max_bytes: int = 10 * 1024 * 1024,
@@ -92,17 +119,28 @@ def validate_uploaded_image(
     allowed_formats = ALLOWED_IMAGE_FORMATS
 ) -> Any:
     """
-    Rigorously validates uploaded poster images:
-    1. Size limit enforcement.
-    2. Real file format inspection (not relying on Content-Type header or extension).
-    3. Image dimension & decompression bomb protection.
-    4. Image integrity verification (`image.verify()`).
+    Rigorously validates uploaded product/merchandise images:
+    1. Explicitly rejects SVG uploads with a clear filename-specific security error.
+    2. Size limit enforcement.
+    3. Real file format inspection via magic bytes (not relying on Content-Type or extension).
+    4. Image dimension & decompression bomb protection.
+    5. Image integrity verification (`image.verify()`).
     """
     if not uploaded_file:
         raise ValidationError("No image file was provided.")
 
+    fname = Path(getattr(uploaded_file, 'name', '') or 'image').name
+
+    if is_svg_upload(uploaded_file):
+        raise ValidationError(
+            f"File '{fname}' is an SVG image. SVG uploads are not allowed for security reasons; "
+            f"please upload a JPEG, PNG, or WebP image instead."
+        )
+
     if uploaded_file.size > max_bytes:
-        raise ValidationError(f"The image exceeds maximum allowed size of {max_bytes // (1024 * 1024)}MB.")
+        raise ValidationError(
+            f"File '{fname}' exceeds the maximum allowed size of {max_bytes // (1024 * 1024)}MB."
+        )
 
     pos = uploaded_file.tell() if hasattr(uploaded_file, 'tell') else 0
     try:
@@ -116,21 +154,30 @@ def validate_uploaded_image(
         is_webp = magic.startswith(b'RIFF') and b'WEBP' in magic[8:12]
 
         if not (is_jpeg or is_png or is_webp):
-            raise ValidationError("File is not a valid image or format is unsupported (must be JPEG, PNG, or WebP).")
+            raise ValidationError(
+                f"File '{fname}' is not a valid image or its format is unsupported. "
+                f"Please upload a JPEG, PNG, or WebP image."
+            )
 
         with warnings.catch_warnings():
             warnings.simplefilter('error', Image.DecompressionBombWarning)
             with Image.open(uploaded_file) as img:
                 if img.format not in allowed_formats:
-                    raise ValidationError(f"Image format '{img.format}' is not supported. Use JPEG, PNG, or WebP.")
+                    raise ValidationError(
+                        f"File '{fname}' uses unsupported format '{img.format}'. Use JPEG, PNG, or WebP."
+                    )
 
                 w, h = img.size
                 if w * h > max_pixels:
-                    raise ValidationError(f"Image resolution ({w}x{h}) exceeds maximum allowed pixel count.")
+                    raise ValidationError(
+                        f"File '{fname}' resolution ({w}x{h}) exceeds maximum allowed pixel count."
+                    )
 
                 img.verify()
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError, Image.DecompressionBombWarning) as err:
-        raise ValidationError("Upload a valid, non-corrupted JPEG, PNG, or WebP image.") from err
+        raise ValidationError(
+            f"File '{fname}' could not be read as a valid, non-corrupted JPEG, PNG, or WebP image."
+        ) from err
     finally:
         uploaded_file.seek(pos)
 

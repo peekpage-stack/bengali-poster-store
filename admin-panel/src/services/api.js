@@ -68,23 +68,46 @@ api.interceptors.response.use(
   }
 );
 
+function flattenApiErrors(value, prefix = '') {
+  if (value === null || value === undefined) return [];
+  if (typeof value === 'string') {
+    return [prefix ? `${prefix}: ${value}` : value];
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap((entry, idx) => (
+      typeof entry === 'string'
+        ? [prefix ? `${prefix}: ${entry}` : entry]
+        : flattenApiErrors(entry, prefix ? `${prefix}[${idx}]` : `[${idx}]`)
+    ));
+  }
+  if (typeof value === 'object') {
+    return Object.entries(value).flatMap(([key, val]) => {
+      const nextPrefix = prefix ? `${prefix}.${key}` : key;
+      return flattenApiErrors(val, nextPrefix);
+    });
+  }
+  return [];
+}
+
 export function getApiErrorMessage(error, fallback = 'The request could not be completed.') {
-  const data = error.response?.data;
+  const data = error?.response?.data;
   if (typeof data?.detail === 'string') return data.detail;
   if (typeof data?.error === 'string') return data.error;
   if (typeof data?.message === 'string') return data.message;
 
   if (data && typeof data === 'object') {
-    const messages = Object.values(data)
-      .flatMap((value) => Array.isArray(value) ? value : [value])
-      .filter((value) => typeof value === 'string');
-    if (messages.length) return messages.join(' ');
+    const messages = flattenApiErrors(data).filter(Boolean);
+    if (messages.length) return messages.join(' | ');
   }
 
-  if (error.request && !error.response) {
+  if (typeof data === 'string' && data.trim() && !data.trim().startsWith('<')) {
+    return data.trim().slice(0, 400);
+  }
+
+  if (error?.request && !error?.response) {
     return 'Unable to reach the server. Check that the backend is running and try again.';
   }
-  return error.message || fallback;
+  return error?.message || fallback;
 }
 
 export function getApiFieldErrors(error) {

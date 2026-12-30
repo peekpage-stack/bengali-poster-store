@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
@@ -9,8 +9,10 @@ import {
   Truck,
   MessageCircle,
   Sparkles,
+  Loader2,
 } from 'lucide-react';
 import ProductCard from '../components/ProductCard';
+import MerchandiseCard from '../components/MerchandiseCard';
 import CollectionBundleCard from '../components/CollectionBundleCard';
 import { ProductGridSkeleton } from '../components/ProductCardSkeleton';
 import QuickViewModal from '../components/QuickViewModal';
@@ -21,8 +23,8 @@ import { AnnouncementSection, PromotionalBannerStrip } from '../components/Dynam
 import { OFFICIAL_BUSINESS } from '../utils/businessInfo';
 import { useCart } from '../context/CartContext';
 import {
-  buildCollections,
-  productsApi,
+  homepageApi,
+  unifiedProductsApi,
   PRODUCT_SIZES,
   FRAME_FINISHES,
   MAT_OPTIONS,
@@ -32,43 +34,115 @@ import { getAvailableSizeOptions } from '../utils/posterPricing';
 export default function Home() {
   const { priceRevision } = useCart();
   const [selectedFilter, setSelectedFilter] = useState('All');
-  const [products, setProducts] = useState([]);
-  const [dynamicCategories, setDynamicCategories] = useState([]);
-  const [collections, setCollections] = useState([]);
-  const [featuredBundles, setFeaturedBundles] = useState([]);
+  const [unifiedHome, setUnifiedHome] = useState(null);
   const [loading, setLoading] = useState(true);
   const [quickViewProduct, setQuickViewProduct] = useState(null);
   const [parallax, setParallax] = useState({ x: 0, y: 0 });
+
+  // Progressive "Explore All Products" unified pagination state
+  const [exploreTab, setExploreTab] = useState('all'); // 'all' | 'poster' | 'merchandise'
+  const [exploreItems, setExploreItems] = useState([]);
+  const [explorePage, setExplorePage] = useState(1);
+  const [exploreHasMore, setExploreHasMore] = useState(false);
+  const [exploreCount, setExploreCount] = useState(0);
+  const [exploreLoading, setExploreLoading] = useState(false);
+  const [exploreLoadedOnce, setExploreLoadedOnce] = useState(false);
+  const exploreSectionRef = useRef(null);
+  const exploreAbortRef = useRef(null);
 
   // Interactive Poster Showcase preview on homepage (unframed only)
   const [demoSize, setDemoSize] = useState(PRODUCT_SIZES[1]);
   const [demoFrame] = useState(FRAME_FINISHES[0]);
   const [demoMat] = useState(MAT_OPTIONS[0]);
 
+  // SINGLE cached homepage API call (replaces 4 duplicate mount calls)
   useEffect(() => {
-    Promise.all([
-      productsApi.getAll(),
-      productsApi.getCategories().catch(() => []),
-      productsApi.getCollections({ featured: true, home: true, bundleOnly: true }).catch(() => []),
-    ])
-      .then(([data, cats, featCols]) => {
-        const list = data.results || [];
-        setProducts(list);
-        setDynamicCategories(Array.isArray(cats) ? cats : []);
-        setCollections(buildCollections(list));
-        setFeaturedBundles(Array.isArray(featCols) ? featCols : []);
-        if (list[0]) {
-          const opts = getAvailableSizeOptions(list[0]);
+    const controller = new AbortController();
+    setLoading(true);
+    homepageApi.getUnifiedProducts(8, { signal: controller.signal })
+      .then((unified) => {
+        if (controller.signal.aborted) return;
+        setUnifiedHome(unified);
+        const firstPoster = unified?.featuredPosters?.[0] || unified?.latestPosters?.[0];
+        if (firstPoster) {
+          const opts = getAvailableSizeOptions(firstPoster);
           const preferred = opts.find((o) => o.id === 'A4') || opts[0];
           if (preferred) setDemoSize(preferred);
         }
         setLoading(false);
       })
-      .catch(() => {
-        setProducts([]);
+      .catch((err) => {
+        if (err?.name === 'CanceledError' || err?.name === 'AbortError' || controller.signal.aborted) return;
+        setUnifiedHome(null);
         setLoading(false);
       });
+    return () => controller.abort();
   }, [priceRevision]);
+
+  const fetchExplorePage = useCallback((targetTab, targetPage, append = false) => {
+    if (exploreAbortRef.current) exploreAbortRef.current.abort();
+    const controller = new AbortController();
+    exploreAbortRef.current = controller;
+    setExploreLoading(true);
+
+    unifiedProductsApi.list(
+      { productType: targetTab, page: targetPage, pageSize: 8, inStock: true, ordering: 'newest' },
+      { signal: controller.signal },
+    )
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        const incoming = Array.isArray(res?.results) ? res.results : [];
+        setExploreItems((prev) => {
+          if (!append) return incoming;
+          const seen = new Set(prev.map((x) => `${x.product_type}:${x.id}`));
+          const merged = [...prev];
+          incoming.forEach((item) => {
+            const key = `${item.product_type}:${item.id}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              merged.push(item);
+            }
+          });
+          return merged;
+        });
+        setExplorePage(res.page || targetPage);
+        setExploreCount(res.count || 0);
+        setExploreHasMore(Boolean(res.next));
+        setExploreLoadedOnce(true);
+        setExploreLoading(false);
+      })
+      .catch((err) => {
+        if (err?.name === 'CanceledError' || err?.name === 'AbortError' || controller.signal.aborted) return;
+        setExploreLoading(false);
+      });
+  }, []);
+
+  // Progressively fetch Explore All Products ONLY when scrolled near the section
+  useEffect(() => {
+    if (exploreLoadedOnce || typeof IntersectionObserver === 'undefined') return undefined;
+    const node = exploreSectionRef.current;
+    if (!node) return undefined;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          io.disconnect();
+          fetchExplorePage(exploreTab, 1, false);
+        }
+      },
+      { rootMargin: '240px 0px' },
+    );
+    io.observe(node);
+    return () => io.disconnect();
+  }, [exploreLoadedOnce, exploreTab, fetchExplorePage]);
+
+  useEffect(() => () => {
+    if (exploreAbortRef.current) exploreAbortRef.current.abort();
+  }, []);
+
+  const handleExploreTabChange = (tab) => {
+    setExploreTab(tab);
+    fetchExplorePage(tab, 1, false);
+  };
 
   const handleHeroMouseMove = useCallback((e) => {
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
@@ -83,19 +157,26 @@ export default function Home() {
     setParallax({ x: 0, y: 0 });
   }, []);
 
+  const products = unifiedHome?.latestPosters?.length > 0
+    ? unifiedHome.latestPosters
+    : (unifiedHome?.featuredPosters || []);
+  const dynamicCategories = unifiedHome?.posterCategories || [];
+  const featuredBundles = (unifiedHome?.featuredCollections || []).filter((c) => c.is_bundle || c.is_featured);
+  const featuredMixed = unifiedHome?.featuredProducts || [];
+
   const categories = [
     'All',
     ...new Set(
       dynamicCategories.length > 0
-        ? dynamicCategories.map((c) => c.name_en)
-        : products.map((item) => item.category).filter(Boolean),
+        ? dynamicCategories.map((c) => c.name_en || c.name)
+        : products.map((item) => item.categoryDisplay || item.category).filter(Boolean),
     ),
   ];
 
   const filteredArtworks = selectedFilter === 'All'
     ? products
     : products.filter((item) => {
-        const matchesPrimary = item.category === selectedFilter;
+        const matchesPrimary = item.category === selectedFilter || item.categoryDisplay === selectedFilter;
         const matchesM2M =
           Array.isArray(item.categoryDetails) &&
           item.categoryDetails.some((c) => c.name_en === selectedFilter);
@@ -107,8 +188,8 @@ export default function Home() {
     ? getAvailableSizeOptions(visualizerProduct)
     : PRODUCT_SIZES;
 
-  const heroItems = products.slice(0, 3);
-  const collectionCards = dynamicCategories.length > 0 ? dynamicCategories : collections;
+  const heroItems = (unifiedHome?.featuredPosters || products).slice(0, 3);
+  const collectionCards = dynamicCategories;
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const organizationSchema = {
@@ -289,6 +370,11 @@ export default function Home() {
                           <img
                             src={product.image}
                             alt={product.bengaliTitle || product.title}
+                            width={320}
+                            height={426}
+                            loading="eager"
+                            fetchPriority={index === 2 || index === 0 ? 'high' : 'auto'}
+                            decoding="async"
                             className="h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-105"
                           />
                           {product.categoryDisplay && (
@@ -378,7 +464,10 @@ export default function Home() {
                           <img
                             src={imgUrl}
                             alt={title}
+                            width={400}
+                            height={300}
                             loading="lazy"
+                            decoding="async"
                             className="h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.08]"
                           />
                         ) : (
@@ -482,7 +571,7 @@ export default function Home() {
         </div>
       </section>
 
-      {/* 3. FEATURED ARTWORKS WITH ANIMATED FILTER TABS */}
+      {/* 3. LATEST POSTERS WITH ANIMATED FILTER TABS */}
       <section className="w-full border-y border-outline-variant/45 bg-surface-container-low/75 py-12 sm:py-16 lg:py-20">
         <div className="atelier-container">
           <RevealOnScroll className="mb-8 flex flex-col justify-between gap-5 md:flex-row md:items-end">
@@ -491,7 +580,7 @@ export default function Home() {
                 Bengal Canvas Exhibition
               </span>
               <h2 className="font-headline text-3xl font-normal text-on-surface sm:text-4xl lg:text-5xl">
-                Featured Art Plates
+                Latest Posters
               </h2>
             </div>
 
@@ -630,6 +719,216 @@ export default function Home() {
               )}
             </RevealOnScroll>
           </div>
+        </div>
+      </section>
+
+      {/* Unified Marketplace Showcase: Featured Products, Merchandise, Best Sellers, New Arrivals & Explore All */}
+      {unifiedHome && (
+        (featuredMixed.length > 0)
+        || (unifiedHome.featuredMerchandise?.length > 0)
+        || (unifiedHome.newArrivals?.length > 0)
+        || (unifiedHome.bestSellers?.length > 0)
+        || (unifiedHome.recommendedProducts?.length > 0)
+      ) && (
+        <section className="w-full border-t border-surface-container bg-surface-container-low/40 py-14 sm:py-20">
+          <div className="atelier-container space-y-14">
+            {featuredMixed.length > 0 && (
+              <RevealOnScroll className="space-y-5">
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <div>
+                    <span className="font-label text-xs font-bold uppercase tracking-widest text-primary">
+                      Posters &amp; Merchandise
+                    </span>
+                    <h2 className="font-headline text-3xl sm:text-4xl font-normal text-on-surface mt-1">
+                      Featured Products
+                    </h2>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4">
+                  {featuredMixed.slice(0, 8).map((item) => (
+                    item.productType === 'MERCHANDISE'
+                      ? <MerchandiseCard key={`fp-m-${item.id}`} product={item} />
+                      : <ProductCard key={`fp-p-${item.id}`} product={item} onQuickView={setQuickViewProduct} />
+                  ))}
+                </div>
+              </RevealOnScroll>
+            )}
+
+            {unifiedHome.featuredMerchandise?.length > 0 && (
+              <RevealOnScroll className="space-y-5">
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <div>
+                    <span className="font-label text-xs font-bold uppercase tracking-widest text-primary">
+                      Merchandise Marketplace
+                    </span>
+                    <h2 className="font-headline text-3xl sm:text-4xl font-normal text-on-surface mt-1">
+                      Featured Merchandise
+                    </h2>
+                  </div>
+                  <Link
+                    to="/merchandise"
+                    className="inline-flex items-center gap-1 font-label text-xs font-semibold uppercase tracking-wider text-primary hover:underline"
+                  >
+                    <span>Explore Merchandise</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </Link>
+                </div>
+                <div className="grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4">
+                  {unifiedHome.featuredMerchandise.slice(0, 4).map((m) => (
+                    <MerchandiseCard key={`fm-${m.id}`} product={m} />
+                  ))}
+                </div>
+              </RevealOnScroll>
+            )}
+
+            {unifiedHome.bestSellers?.length > 0 && (
+              <RevealOnScroll className="space-y-5">
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <div>
+                    <span className="font-label text-xs font-bold uppercase tracking-widest text-primary">
+                      Loved by Customers
+                    </span>
+                    <h2 className="font-headline text-3xl sm:text-4xl font-normal text-on-surface mt-1">
+                      Best Sellers
+                    </h2>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4">
+                  {unifiedHome.bestSellers.slice(0, 4).map((item) => (
+                    item.productType === 'MERCHANDISE'
+                      ? <MerchandiseCard key={`bs-m-${item.id}`} product={item} />
+                      : <ProductCard key={`bs-p-${item.id}`} product={item} onQuickView={setQuickViewProduct} />
+                  ))}
+                </div>
+              </RevealOnScroll>
+            )}
+
+            {unifiedHome.newArrivals?.length > 0 && (
+              <RevealOnScroll className="space-y-5">
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <div>
+                    <span className="font-label text-xs font-bold uppercase tracking-widest text-primary">
+                      Fresh Releases
+                    </span>
+                    <h2 className="font-headline text-3xl sm:text-4xl font-normal text-on-surface mt-1">
+                      New Arrivals
+                    </h2>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4">
+                  {unifiedHome.newArrivals.slice(0, 4).map((item) => (
+                    item.productType === 'MERCHANDISE'
+                      ? <MerchandiseCard key={`na-m-${item.id}`} product={item} />
+                      : <ProductCard key={`na-p-${item.id}`} product={item} onQuickView={setQuickViewProduct} />
+                  ))}
+                </div>
+              </RevealOnScroll>
+            )}
+
+            {unifiedHome.recommendedProducts?.length > 0 && (
+              <RevealOnScroll className="space-y-5">
+                <div>
+                  <span className="font-label text-xs font-bold uppercase tracking-widest text-primary">
+                    Curated For You
+                  </span>
+                  <h2 className="font-headline text-3xl sm:text-4xl font-normal text-on-surface mt-1">
+                    Recommended Products
+                  </h2>
+                </div>
+                <div className="grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4">
+                  {unifiedHome.recommendedProducts.slice(0, 4).map((item) => (
+                    item.productType === 'MERCHANDISE'
+                      ? <MerchandiseCard key={`rec-m-${item.id}`} product={item} />
+                      : <ProductCard key={`rec-p-${item.id}`} product={item} onQuickView={setQuickViewProduct} />
+                  ))}
+                </div>
+              </RevealOnScroll>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Progressive Unified Catalog Explorer with Load More Pagination */}
+      <section ref={exploreSectionRef} className="w-full border-t border-surface-container bg-surface py-14 sm:py-20">
+        <div className="atelier-container space-y-7">
+          <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+            <div>
+              <span className="font-label text-xs font-bold uppercase tracking-widest text-primary">
+                Unified Catalogue
+              </span>
+              <h2 className="font-headline text-3xl sm:text-4xl font-normal text-on-surface mt-1">
+                Explore All Products
+              </h2>
+              {exploreLoadedOnce && (
+                <p className="font-label text-xs text-on-surface-variant mt-1">
+                  Showing {exploreItems.length} of {exploreCount} active products
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              {[
+                { key: 'all', label: 'All Products' },
+                { key: 'poster', label: 'Posters' },
+                { key: 'merchandise', label: 'Merchandise' },
+              ].map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => handleExploreTabChange(tab.key)}
+                  aria-pressed={exploreTab === tab.key}
+                  className={`shrink-0 rounded-full px-4 py-1.5 font-label text-xs transition-all ${
+                    exploreTab === tab.key
+                      ? 'bg-primary font-semibold text-on-primary shadow-subtle'
+                      : 'border border-outline-variant/60 bg-surface-container-low text-on-surface hover:border-primary/40 hover:text-primary'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {!exploreLoadedOnce && exploreLoading ? (
+            <ProductGridSkeleton count={8} />
+          ) : exploreItems.length > 0 ? (
+            <>
+              <div className="grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4">
+                {exploreItems.map((item) => (
+                  item.productType === 'MERCHANDISE'
+                    ? <MerchandiseCard key={`ex-m-${item.id}`} product={item} />
+                    : <ProductCard key={`ex-p-${item.id}`} product={item} onQuickView={setQuickViewProduct} />
+                ))}
+              </div>
+              {exploreHasMore && (
+                <div className="pt-4 text-center">
+                  <button
+                    type="button"
+                    disabled={exploreLoading}
+                    onClick={() => fetchExplorePage(exploreTab, explorePage + 1, true)}
+                    className="btn-atelier-secondary inline-flex items-center gap-2 rounded-xl px-8 py-3 font-label text-xs sm:text-sm font-semibold disabled:opacity-50"
+                  >
+                    {exploreLoading && <Loader2 className="h-4 w-4 animate-spin" />}
+                    <span>{exploreLoading ? 'Loading More…' : 'Load More Products'}</span>
+                  </button>
+                </div>
+              )}
+            </>
+          ) : exploreLoadedOnce ? (
+            <div className="rounded-3xl border border-surface-container bg-surface-container-low p-10 text-center text-sm text-on-surface-variant">
+              No active products found in this view yet.
+            </div>
+          ) : (
+            <div className="text-center">
+              <button
+                type="button"
+                onClick={() => fetchExplorePage(exploreTab, 1, false)}
+                className="btn-atelier-secondary inline-flex items-center gap-2 rounded-xl px-7 py-3 font-label text-xs font-semibold"
+              >
+                <span>Load All Products</span>
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </div>
+          )}
         </div>
       </section>
 

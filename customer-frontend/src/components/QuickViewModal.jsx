@@ -8,6 +8,7 @@ import { FRAME_FINISHES, MAT_OPTIONS, productsApi } from '../services/api';
 import {
   evaluatePosterPricing,
   formatINRPrice,
+  formatTierLabel,
   getAvailableSizeOptions,
   getMinOrderQuantity,
 } from '../utils/posterPricing';
@@ -28,6 +29,7 @@ function QuickViewContent({ product, collectionId = null, collectionName = '', o
   const [selectedSizeId, setSelectedSizeId] = useState(initialSizeId);
   const [isFramed, setIsFramed] = useState(false);
   const [quantity, setQuantity] = useState(() => getMinOrderQuantity(product, initialSizeId));
+  const [serverQuote, setServerQuote] = useState(null);
   const [added, setAdded] = useState(false);
   const [buyingNow, setBuyingNow] = useState(false);
   const [actionError, setActionError] = useState('');
@@ -65,7 +67,7 @@ function QuickViewContent({ product, collectionId = null, collectionName = '', o
     };
   }, [onClose]);
 
-  const isFavorited = isInWishlist(product.id);
+  const isFavorited = isInWishlist(product.id, 'poster');
   const isSpecialPricing = product.pricingMode === 'SPECIAL';
   const backendSizes = Array.isArray(purchaseOptions?.sizes) && purchaseOptions.sizes.length > 0
     ? purchaseOptions.sizes
@@ -97,18 +99,73 @@ function QuickViewContent({ product, collectionId = null, collectionName = '', o
   const allowFramed = selectedSize?.allowFramed !== false;
   const effectiveIsFramed = isFramed && allowFramed ? true : (!allowUnframed && allowFramed);
   const minQty = getMinOrderQuantity(product, selectedSize?.id || 'A4');
+  const activeProfileId = product?.pricingProfileId ?? null;
+  const extraCartQty = isSpecialPricing ? 0 : getStandardCartQtyForSize(selectedSize?.id || 'A4', null, activeProfileId);
 
-  const unframedPricing = evaluatePosterPricing(product, selectedSize?.id || 'A4', minQty, {
+  // Fetch authoritative live quote from backend for QuickView (supports both unframed & framed + quantity tiers!)
+  useEffect(() => {
+    if (!product?.id || !selectedSize?.id) return undefined;
+    let active = true;
+    const timer = setTimeout(() => {
+      productsApi.calculatePrice({
+        posterId: product.id,
+        size: selectedSize.id,
+        quantity,
+        cartSizeQuantity: extraCartQty,
+        isFramed: effectiveIsFramed,
+        frameType: effectiveIsFramed ? (selectedSize.frameTypeName || 'Standard Frame') : 'None',
+        collectionId: effectiveCollectionId || null,
+      })
+        .then((q) => {
+          if (active) setServerQuote(q);
+        })
+        .catch(() => {
+          if (active) setServerQuote(null);
+        });
+    }, 100);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [product?.id, selectedSize?.id, selectedSize?.frameTypeName, quantity, extraCartQty, effectiveIsFramed, effectiveCollectionId]);
+
+  const unframedPricing = evaluatePosterPricing(product, selectedSize?.id || 'A4', quantity, {
     globalPricingTable,
-    extraCartQty: isSpecialPricing ? 0 : getStandardCartQtyForSize(selectedSize?.id || 'A4'),
+    extraCartQty,
+    isFramed: false,
+  });
+  const framedPricing = evaluatePosterPricing(product, selectedSize?.id || 'A4', quantity, {
+    globalPricingTable,
+    extraCartQty,
+    isFramed: true,
   });
   const unframedUnitPrice = backendSizes && Number(selectedSize?.basePrice) > 0 && unframedPricing.bulkDiscountApplied === false
     ? Number(selectedSize.basePrice)
     : unframedPricing.unitPrice;
-  const framedUnitPrice = backendSizes && Number(selectedSize?.framedPrice) > 0
-    ? Number(selectedSize.framedPrice)
-    : Number(unframedUnitPrice) + Number(selectedSize?.framePrice || 0);
-  const displayUnitPrice = effectiveIsFramed ? framedUnitPrice : unframedUnitPrice;
+  const framedUnitPrice = framedPricing.unitPrice > 0
+    ? framedPricing.unitPrice
+    : (backendSizes && Number(selectedSize?.framedPrice) > 0
+      ? Number(selectedSize.framedPrice)
+      : Number(unframedUnitPrice) + Number(selectedSize?.framePrice || 0));
+  const quoteMatches = (
+    serverQuote
+    && Number(serverQuote.poster_id) === Number(product.id)
+    && serverQuote.size === selectedSize?.id
+    && Number(serverQuote.quantity) === Number(quantity)
+    && Boolean(serverQuote.is_framed) === Boolean(effectiveIsFramed)
+  );
+  const displayUnitPrice = quoteMatches
+    ? Number(serverQuote.unit_price)
+    : (effectiveIsFramed ? framedUnitPrice : unframedUnitPrice);
+  const displayRegularUnitPrice = quoteMatches
+    ? Number(serverQuote.regular_unit_price)
+    : (effectiveIsFramed ? framedPricing.regularUnitPrice : unframedPricing.regularUnitPrice);
+  const displayDiscountApplied = quoteMatches
+    ? Boolean(serverQuote.bulk_discount_applied)
+    : (effectiveIsFramed ? framedPricing.bulkDiscountApplied : unframedPricing.bulkDiscountApplied);
+  const displaySavings = quoteMatches
+    ? Number(serverQuote.savings)
+    : (effectiveIsFramed ? framedPricing.savings : unframedPricing.savings);
 
   const unframedImg = purchaseOptions?.image_url || product.image;
   const framedImg = purchaseOptions?.framed_image_url || product.framedImage || unframedImg;
@@ -143,7 +200,7 @@ function QuickViewContent({ product, collectionId = null, collectionName = '', o
       collectionId: effectiveCollectionId,
       collectionName: effectiveCollectionName,
       pricingSource: effectiveCollectionId ? 'COLLECTION' : undefined,
-      unitPriceOverride: (effectiveIsFramed || effectiveCollectionId) ? displayUnitPrice : undefined,
+      unitPriceOverride: effectiveCollectionId ? displayUnitPrice : undefined,
       appliedTierLabel: effectiveCollectionName ? `Collection: ${effectiveCollectionName}` : undefined,
       imageOverride: activeDisplayImage,
       quantity: safeQuantity,
@@ -284,14 +341,18 @@ function QuickViewContent({ product, collectionId = null, collectionName = '', o
                       / {selectedSize?.name || 'A4'} · {effectiveIsFramed ? 'Framed' : 'Unframed'}
                     </span>
                   </div>
-                  {!effectiveIsFramed && unframedPricing.bulkDiscountApplied && unframedPricing.regularUnitPrice > unframedPricing.unitPrice && (
+                  {displayDiscountApplied && displayRegularUnitPrice > displayUnitPrice && (
                     <span className="font-label text-xs text-on-surface-variant line-through">
-                      {formatINRPrice(unframedPricing.regularUnitPrice)}
+                      {formatINRPrice(displayRegularUnitPrice)}
                     </span>
                   )}
                 </div>
                 <p className="mt-1 font-label text-[11px] text-on-surface-variant">
-                  {effectiveIsFramed
+                  {displaySavings > 0 ? (
+                    <span className="font-bold text-emerald-700">
+                      Total {formatINRPrice(displayUnitPrice * quantity)} · You save {formatINRPrice(displaySavings)}
+                    </span>
+                  ) : effectiveIsFramed
                     ? `${selectedSize?.frameTypeName || 'Standard Frame'} included · Validated at checkout`
                     : isSpecialPricing
                       ? 'Fixed edition price · Unframed print'
@@ -299,6 +360,41 @@ function QuickViewContent({ product, collectionId = null, collectionName = '', o
                         ? `${unframedPricing.appliedTierLabel} applied across standard ${selectedSize?.id} posters`
                         : 'Mix & match standard designs of the same size for bulk discounts'}
                 </p>
+                {!isSpecialPricing && unframedPricing.tiers?.length > 0 && (
+                  <div className="mt-2 pt-2 border-t border-surface-container/70 space-y-1.5">
+                    <div className="flex flex-wrap gap-1.5">
+                      {unframedPricing.tiers.map((tier, idx) => {
+                        const min = Number(tier.min_quantity);
+                        const max = tier.max_quantity == null ? null : Number(tier.max_quantity);
+                        const combined = quantity + extraCartQty;
+                        const active = combined >= min && (max === null || combined <= max);
+                        return (
+                          <button
+                            key={`qv-tier-${idx}`}
+                            type="button"
+                            onClick={() => setQuantity(Math.max(minQty, min - extraCartQty))}
+                            className={`rounded-lg border px-2 py-1 text-[10px] font-label transition-colors ${
+                              active
+                                ? 'border-primary bg-primary/10 text-primary font-bold'
+                                : 'border-surface-container bg-surface text-on-surface-variant hover:border-primary/40'
+                            }`}
+                          >
+                            {formatTierLabel(tier)}: {formatINRPrice(tier.tier_price ?? tier.price_per_poster)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {unframedPricing.nextTier ? (
+                      <p className="font-label text-[10px] font-semibold text-primary">
+                        Add {unframedPricing.nextTier.quantity_needed} more to unlock {formatINRPrice(unframedPricing.nextTier.tier_price)}/poster!
+                      </p>
+                    ) : displayDiscountApplied ? (
+                      <p className="font-label text-[10px] font-bold text-emerald-700">
+                        Congratulations! You&rsquo;ve unlocked our best bulk price!
+                      </p>
+                    ) : null}
+                  </div>
+                )}
               </div>
 
               {/* Frame Selection (Unframed / Framed) */}
@@ -461,7 +557,7 @@ function QuickViewContent({ product, collectionId = null, collectionName = '', o
                 </button>
                 <button
                   type="button"
-                  onClick={() => toggleWishlist(product)}
+                  onClick={() => toggleWishlist(product, 'poster')}
                   aria-pressed={isFavorited}
                   aria-label={isFavorited ? `Remove ${product.title} from wishlist` : `Save ${product.title} to wishlist`}
                   className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${

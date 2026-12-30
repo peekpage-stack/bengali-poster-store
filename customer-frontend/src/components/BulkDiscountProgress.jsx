@@ -32,7 +32,7 @@ export default function BulkDiscountProgress({ sizeGroups = {}, compact = false,
 
         return (
           <div
-            key={group.size}
+            key={`${group.pricingProfileName || 'default'}-${group.size}`}
             className={`rounded-xl border transition-all ${
               unlocked && !nextTier
                 ? 'border-emerald-300 bg-emerald-50/85 text-emerald-950'
@@ -50,12 +50,12 @@ export default function BulkDiscountProgress({ sizeGroups = {}, compact = false,
                 <span className="truncate">
                   {nextTier ? (
                     <>
-                      Add <strong>{nextTier.quantity_needed}</strong> more {group.size} poster{nextTier.quantity_needed === 1 ? '' : 's'} for{' '}
-                      <strong className="text-primary">{formatINRPrice(nextTier.tier_price)}/ea</strong>
+                      Add <strong>{nextTier.quantity_needed}</strong> more {group.size} poster{nextTier.quantity_needed === 1 ? '' : 's'} to unlock{' '}
+                      <strong className="text-primary">{formatINRPrice(nextTier.tier_price)} per poster!</strong>
                     </>
                   ) : (
                     <>
-                      {group.size} bulk discount unlocked! Saving <strong>{formatINRPrice(savingsPerPoster)}/poster</strong>
+                      Congratulations! Best {group.size} bulk price unlocked — saving <strong>{formatINRPrice(savingsPerPoster)}/poster</strong>
                     </>
                   )}
                 </span>
@@ -76,7 +76,7 @@ export default function BulkDiscountProgress({ sizeGroups = {}, compact = false,
 
             {unlocked && nextTier && (
               <p className="mt-1 font-label text-[10px] font-semibold text-emerald-700">
-                Current tier active ({group.appliedTierLabel}): {formatINRPrice(group.unitPrice)}/ea · saving {formatINRPrice(savingsPerPoster)}/ea
+                Current tier active ({group.appliedTierLabel}{group.pricingProfileName ? ` · ${group.pricingProfileName}` : ''}): {formatINRPrice(group.unitPrice)}/ea · saving {formatINRPrice(savingsPerPoster)}/ea
               </p>
             )}
           </div>

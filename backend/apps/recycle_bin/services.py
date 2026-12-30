@@ -209,6 +209,24 @@ def restore_recycle_entry(entry, admin_username):
             hide_when_expired=bool(meta.get('hide_when_expired', True)),
         )
 
+    elif t == 'MERCHANDISE_CATEGORY':
+        from apps.merchandise.models import MerchandiseCategory
+        cat = MerchandiseCategory.objects.filter(pk=int(oid)).first()
+        if not cat:
+            raise RecycleBinConflictError('Original merchandise category no longer exists.', 404)
+        cat.is_archived = False
+        cat.is_active = bool(meta.get('was_active', True))
+        cat.save(update_fields=['is_archived', 'is_active', 'updated_at'])
+
+    elif t == 'MERCHANDISE_PRODUCT':
+        from apps.merchandise.models import MerchandiseProduct
+        prod = MerchandiseProduct.objects.filter(pk=int(oid)).first()
+        if not prod:
+            raise RecycleBinConflictError('Original merchandise product no longer exists.', 404)
+        prod.is_archived = False
+        prod.is_active = bool(meta.get('was_active', True))
+        prod.save(update_fields=['is_archived', 'is_active', 'updated_at'])
+
     _write_rb_audit(admin_username, 'RECYCLE_BIN_RESTORED', entry)
     name = entry.item_name
     item_type = entry.item_type
@@ -258,6 +276,21 @@ def permanently_delete_recycle_entry(entry, admin_username):
                     status_code=409,
                 )
             user.delete()
+    elif t == 'MERCHANDISE_CATEGORY':
+        from apps.merchandise.models import MerchandiseCategory
+        cat = MerchandiseCategory.objects.filter(pk=int(oid)).first()
+        if cat:
+            cat.delete()
+    elif t == 'MERCHANDISE_PRODUCT':
+        from apps.merchandise.models import MerchandiseProduct
+        prod = MerchandiseProduct.objects.filter(pk=int(oid)).first()
+        if prod:
+            if prod.order_items.exists():
+                prod.is_archived = True
+                prod.is_active = False
+                prod.save(update_fields=['is_archived', 'is_active', 'updated_at'])
+            else:
+                prod.delete()
 
     _write_rb_audit(admin_username, 'RECYCLE_BIN_PERMANENT_DELETE', entry)
     name = entry.item_name

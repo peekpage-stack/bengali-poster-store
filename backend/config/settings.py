@@ -147,6 +147,7 @@ INSTALLED_APPS = [
     'corsheaders',
     'apps.accounts',
     'apps.products',
+    'apps.merchandise',
     'apps.orders',
     'apps.admin_auth',
     'apps.inventory',

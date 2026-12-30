@@ -308,9 +308,16 @@ export default function OrderDetailsModal({
                             </p>
                           )}
                           <p className="text-xs text-muted mt-0.5">
-                            SKU: <span className="font-mono text-[11px] text-ink">{item.poster_details?.id ? `PST-${item.poster_details.id}` : 'PST'}</span> • {item.size}{item.dimensions ? ` (${item.dimensions})` : ''} • {item.is_framed ? `With Frame (${item.frame_type})` : 'Without Frame'} • Qty {item.quantity}
+                            {item.product_type === 'MERCHANDISE'
+                              ? <>SKU: <span className="font-mono text-[11px] text-ink">{item.merchandise_sku || item.poster_details?.sku || 'MERCH'}</span> • {item.size || 'Standard'} • Qty {item.quantity}</>
+                              : <>SKU: <span className="font-mono text-[11px] text-ink">{item.poster_details?.id ? `PST-${item.poster_details.id}` : 'PST'}</span> • {item.size}{item.dimensions ? ` (${item.dimensions})` : ''} • {item.is_framed ? `With Frame (${item.frame_type})` : 'Without Frame'} • Qty {item.quantity}</>}
                           </p>
                           <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                            {item.product_type === 'MERCHANDISE' && (
+                              <span className="rounded bg-ink/10 text-ink px-1.5 py-0.2 text-[10px] font-bold">
+                                MERCHANDISE
+                              </span>
+                            )}
                             {item.is_bundle && (
                               <span className="rounded bg-emerald-100 text-emerald-900 px-1.5 py-0.2 text-[10px] font-bold">
                                 Collection Bundle ({item.bundle_item_count || (item.bundle_products_snapshot?.length || 0)} posters)

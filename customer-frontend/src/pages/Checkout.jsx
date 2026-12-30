@@ -66,6 +66,15 @@ function getOrderedCartSnapshot(order, cartItems) {
   const remaining = cartItems.map((item) => ({ ...item }));
   const snapshot = [];
   (order.items || []).forEach((line) => {
+    if (line.product_type === 'MERCHANDISE' && line.merchandise_product) {
+      const merchItem = remaining.find((candidate) => (
+        candidate.productType === 'MERCHANDISE'
+        && Number(candidate.merchandiseProductId) === Number(line.merchandise_product)
+        && Number(candidate.merchandiseVariantId || 0) === Number(line.merchandise_variant || 0)
+      ));
+      if (merchItem) snapshot.push({ ...merchItem, quantity: line.quantity });
+      return;
+    }
     if (line.is_bundle && line.bundle_collection_id) {
       const bundleItem = remaining.find((candidate) => (
         Boolean(candidate.isBundle)
@@ -211,8 +220,22 @@ export default function Checkout() {
   );
 
   const checkoutItems = useMemo(() => items.map((item) => {
+    if (item.productType === 'MERCHANDISE') {
+      return {
+        product_type: 'MERCHANDISE',
+        poster_id: null,
+        merchandise_product_id: Number(item.merchandiseProductId),
+        merchandise_variant_id: item.merchandiseVariantId ? Number(item.merchandiseVariantId) : null,
+        size: item.variantLabel || 'Standard',
+        is_framed: false,
+        frame_type: 'None',
+        mat_type: 'none',
+        quantity: Number(item.quantity) || 1,
+      };
+    }
     if (item.isBundle && (item.bundleCollectionId || item.collectionId)) {
       return {
+        product_type: 'COLLECTION',
         poster_id: null,
         bundle_collection_id: Number(item.bundleCollectionId || item.collectionId),
         is_bundle: true,
@@ -224,6 +247,7 @@ export default function Checkout() {
       };
     }
     return {
+    product_type: 'POSTER',
     poster_id: Number(item.id),
     size: item.selectedSize?.id || 'A4',
     is_framed: Boolean(item.isFramed),
@@ -966,7 +990,11 @@ export default function Checkout() {
                             </button>
                           </div>
                           <p className="text-[10px] font-label text-on-surface-variant">
-                            {sizeId} · {item.isFramed ? `With Frame (${item.selectedFrame?.name || 'Standard Frame'})` : 'Without Frame'} · {formatINR(unitPrice)} each
+                            {sizeId} · {item.productType === 'MERCHANDISE' ? 'Merchandise' : (item.isFramed ? `With Frame (${item.selectedFrame?.name || 'Standard Frame'})` : 'Without Frame')} ·{' '}
+                            {savings > 0 && Number(item.regularUnitPrice) > Number(unitPrice) && (
+                              <span className="line-through mr-1 opacity-75">{formatINR(item.regularUnitPrice)}</span>
+                            )}
+                            <span className={savings > 0 ? 'font-bold text-emerald-700' : ''}>{formatINR(unitPrice)} each</span>
                           </p>
                           {materialsText && (
                             <p className="text-[9px] font-label text-on-surface-variant truncate">

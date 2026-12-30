@@ -44,6 +44,7 @@ from .pricing_service import (
     sync_poster_pricing,
     update_global_pricing_table,
 )
+from .pricing_version import get_pricing_version
 from apps.admin_auth.permissions import IsMongoDBAdminAuthenticated
 from utils.rate_limiting import TokenBucketThrottle
 
@@ -208,6 +209,7 @@ class PublicGlobalPricingView(APIView):
         return Response({
             'currency': 'INR',
             'currency_symbol': '₹',
+            'pricing_version': get_pricing_version(),
             'fetched_at': timezone.now().isoformat(),
             'size_pricings': get_global_pricing_table(include_inactive=False),
         }, status=status.HTTP_200_OK)
@@ -217,8 +219,10 @@ class PublicGlobalPricingView(APIView):
 class PublicCalculatePriceView(APIView):
     """
     POST /api/products/calculate-price/
-    Centralised server-side price quote endpoint for a single poster, size, and quantity.
-    Accepts optional `cart_size_quantity` (other eligible STANDARD posters of same size in bag).
+    POST /api/pricing/calculate/
+    Centralised server-side price quote endpoint for a poster (or merchandise item).
+    Supports size, quantity, framed/unframed selection, custom option, collection context,
+    and optional `cart_size_quantity` (other eligible STANDARD posters of same profile+size in bag).
     Never trusts frontend-submitted prices.
     """
     permission_classes = [AllowAny]
@@ -226,10 +230,32 @@ class PublicCalculatePriceView(APIView):
     token_bucket_scope = 'product_detail'
 
     def post(self, request):
-        poster_id = request.data.get('poster_id')
+        product_type = str(request.data.get('product_type') or 'POSTER').strip().upper()
+        if product_type == 'MERCHANDISE':
+            from apps.merchandise.services import MerchandisePricingError, calculate_merchandise_quote
+            merch_id = request.data.get('merchandise_product_id') or request.data.get('product_id')
+            variant_id = request.data.get('merchandise_variant_id') or request.data.get('variant_id')
+            quantity = request.data.get('quantity', 1)
+            try:
+                quote = calculate_merchandise_quote(merch_id, variant_id=variant_id, quantity=quantity)
+            except MerchandisePricingError as exc:
+                return Response({'error': exc.detail, 'code': exc.code}, status=exc.status_code)
+            return Response(quote, status=status.HTTP_200_OK)
+
+        poster_id = request.data.get('poster_id') or request.data.get('product_id')
         size = request.data.get('size', 'A4')
         quantity = request.data.get('quantity', 1)
         cart_size_qty = request.data.get('cart_size_quantity', 0)
+        is_framed = request.data.get('is_framed', False)
+        frame_type = request.data.get('frame_type', 'None')
+        custom_option_id = request.data.get('custom_option_id')
+        collection_id = request.data.get('collection_id')
+        collection_option_name = request.data.get('collection_option_name', '')
+
+        if isinstance(is_framed, str):
+            is_framed = is_framed.strip().lower() in ('true', '1', 'yes', 'on')
+        else:
+            is_framed = bool(is_framed)
 
         try:
             breakdown = calculate_poster_price(
@@ -237,7 +263,17 @@ class PublicCalculatePriceView(APIView):
                 size,
                 quantity,
                 existing_cart_qty_for_size=cart_size_qty,
+                is_framed=is_framed,
+                frame_type=str(frame_type or 'None'),
+                custom_option_id=int(custom_option_id) if custom_option_id not in (None, '') else None,
+                collection_id=int(collection_id) if collection_id not in (None, '') else None,
+                collection_option_name=str(collection_option_name or ''),
                 enforce_active=True,
+            )
+        except (ValueError, TypeError):
+            return Response(
+                {'error': 'Invalid option or collection identifier.', 'code': 'invalid_identifier'},
+                status=status.HTTP_400_BAD_REQUEST,
             )
         except PricingCalculationError as exc:
             return Response(
@@ -385,6 +421,11 @@ class AdminPosterListCreateView(generics.ListCreateAPIView):
 
     def perform_create(self, serializer):
         poster = serializer.save()
+        try:
+            from apps.merchandise.unified_views import bump_catalog_version
+            bump_catalog_version()
+        except Exception:
+            pass
         _write_audit(self.request.admin_user['username'], 'PRODUCT_CREATED', {
             'poster_id': poster.id,
             'poster_title': poster.title,
@@ -419,6 +460,11 @@ class AdminPosterDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     def perform_update(self, serializer):
         poster = serializer.save()
+        try:
+            from apps.merchandise.unified_views import bump_catalog_version
+            bump_catalog_version()
+        except Exception:
+            pass
         _write_audit(self.request.admin_user['username'], 'PRODUCT_UPDATED', {
             'poster_id': poster.id,
             'poster_title': poster.title,
@@ -436,6 +482,11 @@ class AdminPosterDetailView(generics.RetrieveUpdateDestroyAPIView):
         instance.is_archived = True
         instance.is_active = False
         instance.save(update_fields=['is_archived', 'is_active', 'updated_at'])
+        try:
+            from apps.merchandise.unified_views import bump_catalog_version
+            bump_catalog_version()
+        except Exception:
+            pass
 
     @transaction.atomic
     def destroy(self, request, *args, **kwargs):
@@ -454,6 +505,11 @@ class AdminPosterDetailView(generics.RetrieveUpdateDestroyAPIView):
         instance.is_archived = True
         instance.is_active = False
         instance.save(update_fields=['is_archived', 'is_active', 'updated_at'])
+        try:
+            from apps.merchandise.unified_views import bump_catalog_version
+            bump_catalog_version()
+        except Exception:
+            pass
 
         entry = record_recycle_entry(
             item_type='PRODUCT',
@@ -1177,6 +1233,11 @@ class CategoryListCreateView(generics.ListCreateAPIView):
     def perform_create(self, serializer):
         category = serializer.save()
         try:
+            from apps.merchandise.unified_views import bump_catalog_version
+            bump_catalog_version()
+        except Exception:
+            pass
+        try:
             from apps.admin_auth.mongo import get_admin_logs_collection
             from django.utils import timezone
             get_admin_logs_collection().insert_one({
@@ -1210,6 +1271,11 @@ class CategoryDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     def perform_update(self, serializer):
         category = serializer.save()
+        try:
+            from apps.merchandise.unified_views import bump_catalog_version
+            bump_catalog_version()
+        except Exception:
+            pass
         try:
             from apps.admin_auth.mongo import get_admin_logs_collection
             from django.utils import timezone
@@ -1248,6 +1314,11 @@ class CategoryDetailView(generics.RetrieveUpdateDestroyAPIView):
             },
         )
         self.recycle_bin_entry_id = entry.id
+        try:
+            from apps.merchandise.unified_views import bump_catalog_version
+            bump_catalog_version()
+        except Exception:
+            pass
         try:
             get_admin_logs_collection().insert_one({
                 'admin': self.request.admin_user['username'],
@@ -1364,6 +1435,11 @@ class CollectionListCreateView(generics.ListCreateAPIView):
     def perform_create(self, serializer):
         collection = serializer.save()
         try:
+            from apps.merchandise.unified_views import bump_catalog_version
+            bump_catalog_version()
+        except Exception:
+            pass
+        try:
             from apps.admin_auth.mongo import get_admin_logs_collection
             from django.utils import timezone
             get_admin_logs_collection().insert_one({
@@ -1397,6 +1473,11 @@ class CollectionDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     def perform_update(self, serializer):
         collection = serializer.save()
+        try:
+            from apps.merchandise.unified_views import bump_catalog_version
+            bump_catalog_version()
+        except Exception:
+            pass
         try:
             from apps.admin_auth.mongo import get_admin_logs_collection
             from django.utils import timezone
@@ -1445,6 +1526,11 @@ class CollectionDetailView(generics.RetrieveUpdateDestroyAPIView):
             },
         )
         self.recycle_bin_entry_id = entry.id
+        try:
+            from apps.merchandise.unified_views import bump_catalog_version
+            bump_catalog_version()
+        except Exception:
+            pass
         try:
             get_admin_logs_collection().insert_one({
                 'admin': self.request.admin_user['username'],

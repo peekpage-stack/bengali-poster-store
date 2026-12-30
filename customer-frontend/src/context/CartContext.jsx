@@ -52,13 +52,11 @@ const evaluateItemsWithOverrides = (rawItems, globalPricingTable) => {
   if (!Array.isArray(rawItems) || rawItems.length === 0) return { items: [], sizeGroups: {} };
   const evaluated = evaluateCartPricing(rawItems, globalPricingTable);
   const mergedItems = evaluated.items.map((evalItem) => {
-    if (evalItem.isBundle) return evalItem;
-    const hasOverride = (
-      evalItem.isFramed
-      || Boolean(evalItem.customOptionId)
-      || Boolean(evalItem.collectionId)
-    );
-    if (hasOverride && Number(evalItem.lockedUnitPrice) > 0) {
+    if (evalItem.isBundle || evalItem.productType === 'MERCHANDISE') return evalItem;
+    // Only lock price for custom options or collection overrides; framed & unframed posters
+    // dynamically recalculate with quantity tiers & assigned pricing profile!
+    const hasHardOverride = Boolean(evalItem.customOptionId) || Boolean(evalItem.collectionId);
+    if (hasHardOverride && Number(evalItem.lockedUnitPrice) > 0) {
       const lockedUnit = Number(evalItem.lockedUnitPrice);
       const qty = Math.max(1, Number(evalItem.quantity) || 1);
       return {
@@ -71,9 +69,7 @@ const evaluateItemsWithOverrides = (rawItems, globalPricingTable) => {
         appliedTierLabel: evalItem.appliedTierLabel || (
           evalItem.collectionName
             ? `Collection: ${evalItem.collectionName}`
-            : evalItem.customOptionName
-              ? `Option: ${evalItem.customOptionName}`
-              : 'Framed'
+            : `Option: ${evalItem.customOptionName}`
         ),
       };
     }
@@ -128,6 +124,13 @@ const stableOptionKey = (option) => {
 };
 
 const getVariantKey = (item) => {
+  if (item?.productType === 'MERCHANDISE') {
+    return JSON.stringify([
+      'merch',
+      String(item.merchandiseProductId || item.id),
+      item.merchandiseVariantId ? String(item.merchandiseVariantId) : 'base',
+    ]);
+  }
   if (item?.isBundle && (item.bundleCollectionId || item.collectionId)) {
     return JSON.stringify([
       'bundle',
@@ -191,7 +194,9 @@ export const CartProvider = ({ children }) => {
   const [selectedCartItemIds, setSelectedCartItemIds] = useState([]);
   const [checkoutSession, setCheckoutSession] = useState({ mode: 'cart', items: [] });
   const [globalPricingTable, setGlobalPricingTable] = useState(null);
+  const [pricingVersion, setPricingVersion] = useState(null);
   const [priceRevision, setPriceRevision] = useState(0);
+  const pricingVersionRef = useRef(null);
   const [pricingSyncing, setPricingSyncing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [pricingUpdatedNotice, setPricingUpdatedNotice] = useState('');
@@ -403,7 +408,10 @@ export const CartProvider = ({ children }) => {
         ? currentSession.items.map((it) => Number(it?.id)).filter((id) => Number.isInteger(id) && id > 0)
         : [];
       const cartProductIds = includeCartItems
-        ? [...new Set([...currentItems.map((it) => Number(it?.id)).filter((id) => Number.isInteger(id) && id > 0), ...buyNowIds])]
+        ? [...new Set([
+            ...currentItems.filter((it) => it?.productType !== 'MERCHANDISE' && !it?.isBundle).map((it) => Number(it?.id)).filter((id) => Number.isInteger(id) && id > 0),
+            ...buyNowIds,
+          ])]
         : buyNowIds;
 
       const [globalResp, freshProducts] = await Promise.all([
@@ -412,6 +420,13 @@ export const CartProvider = ({ children }) => {
       ]);
 
       let anyPriceChanged = false;
+      if (globalResp?.pricing_version) {
+        if (pricingVersionRef.current && pricingVersionRef.current !== globalResp.pricing_version) {
+          anyPriceChanged = true;
+        }
+        pricingVersionRef.current = globalResp.pricing_version;
+        setPricingVersion(globalResp.pricing_version);
+      }
       if (Array.isArray(globalResp?.size_pricings)) {
         setGlobalPricingTable((prev) => {
           const prevSig = JSON.stringify(prev);
@@ -429,7 +444,7 @@ export const CartProvider = ({ children }) => {
           if (!Array.isArray(prevItems) || prevItems.length === 0) return prevItems;
           let changed = false;
           const nextItems = prevItems.map((item) => {
-            if (item.isBundle) return item;
+            if (item.isBundle || item.productType === 'MERCHANDISE') return item;
             const latest = byId.get(Number(item.id));
             if (!latest) return item;
             const prevPricingSig = JSON.stringify([
@@ -602,13 +617,18 @@ export const CartProvider = ({ children }) => {
     return evaluateItemsWithOverrides(checkoutSession.items, globalPricingTable);
   }, [cartReady, checkoutSession, globalPricingTable]);
 
-  const getStandardCartQtyForSize = (sizeId, excludeProductId = null) => {
+  const getStandardCartQtyForSize = (sizeId, excludeProductId = null, profileId = null) => {
     if (!Array.isArray(items)) return 0;
     return items.reduce((sum, item) => {
+      if (item?.isBundle || item?.productType === 'MERCHANDISE') return sum;
       if (excludeProductId !== null && Number(item?.id) === Number(excludeProductId)) return sum;
       if ((item?.selectedSize?.id || 'A4') !== sizeId) return sum;
       const opt = getAvailableSizeOptions(item).find((o) => o.id === sizeId);
       if (!isEligibleForGlobalPool(item, opt)) return sum;
+      if (profileId !== null) {
+        const itemProfId = opt?.pricingProfileId ?? item?.pricingProfileId ?? null;
+        if (String(itemProfId ?? 'default') !== String(profileId ?? 'default')) return sum;
+      }
       return sum + Math.max(1, Number(item?.quantity) || 1);
     }, 0);
   };
@@ -646,7 +666,7 @@ export const CartProvider = ({ children }) => {
     const collectionName = options.collectionName || '';
     const collectionOptionName = options.collectionOptionName || '';
     const pricingSource = options.pricingSource || '';
-    const lockedUnitPrice = options.unitPriceOverride !== undefined && options.unitPriceOverride !== null
+    const lockedUnitPrice = (customOptionId || collectionId) && options.unitPriceOverride !== undefined && options.unitPriceOverride !== null
       ? Number(options.unitPriceOverride)
       : null;
     const minQty = getMinOrderQuantity(product, selectedSize.id);
@@ -682,6 +702,8 @@ export const CartProvider = ({ children }) => {
       stock: product.stock,
       price: Number(pricing.regularUnitPrice || product.price) || 0,
       pricingMode: product.pricingMode || 'STANDARD',
+      pricingProfileId: validSize.pricingProfileId ?? product.pricingProfileId ?? null,
+      pricingProfileName: validSize.pricingProfileName || product.pricingProfileName || '',
       bulkDiscountEnabled: product.bulkDiscountEnabled !== false,
       allowIndividualPurchase: product.allowIndividualPurchase !== false,
       allowBulkPurchase: product.allowBulkPurchase !== false,
@@ -1047,6 +1069,94 @@ export const CartProvider = ({ children }) => {
     return commitBuyNowSession(built.item, product.title);
   };
 
+  const buildNormalizedMerchandiseItem = (product, options = {}) => {
+    if (!product) return { success: false, error: 'Merchandise details are unavailable.' };
+    const variant = options.variant || null;
+    if (product.hasVariants && !variant) {
+      return { success: false, error: 'Please select a variation before adding to bag.' };
+    }
+    const availableStock = variant ? Number(variant.stock_quantity ?? 0) : Number(product.effectiveStock ?? product.stockQuantity ?? 0);
+    if (availableStock <= 0) {
+      return { success: false, error: `"${product.title}" is currently out of stock.` };
+    }
+    const qty = Math.min(availableStock, Math.max(1, Math.floor(Number(options.quantity) || 1)));
+    const unitPrice = Number(variant ? (variant.effective_price ?? variant.price ?? product.sellingPrice) : product.sellingPrice) || 0;
+    const origPrice = Number(variant ? (variant.effective_original_price ?? variant.original_price ?? product.originalPrice ?? unitPrice) : (product.originalPrice ?? unitPrice)) || unitPrice;
+    const variantLabel = variant ? (variant.label || Object.entries(variant.options || {}).map(([k, v]) => `${k}: ${v}`).join(' / ')) : '';
+    const cartItemId = `merch-${product.id}-${variant ? variant.id : 'base'}`;
+    const imgUrl = (variant && variant.image_url) || product.image || '';
+    const newItem = {
+      cartItemId,
+      productType: 'MERCHANDISE',
+      merchandiseProductId: Number(product.id),
+      merchandiseVariantId: variant ? Number(variant.id) : null,
+      variantOptions: variant?.options || {},
+      variantLabel,
+      sku: variant?.sku || product.sku || '',
+      id: `merch-${product.id}`,
+      slug: product.slug || String(product.id),
+      title: product.title,
+      bengaliTitle: '',
+      image: imgUrl,
+      stock: availableStock,
+      sellingPrice: unitPrice,
+      originalPrice: origPrice > unitPrice ? origPrice : unitPrice,
+      price: unitPrice,
+      unitPrice,
+      regularUnitPrice: origPrice > unitPrice ? origPrice : unitPrice,
+      pricingMode: 'MERCHANDISE',
+      selectedSize: { id: variantLabel || 'Standard', name: variantLabel || 'Standard', dimensions: '' },
+      selectedFrame: { id: 'unframed', name: 'N/A', price: 0 },
+      selectedMat: { id: 'none', name: 'N/A', price: 0 },
+      isFramed: false,
+      appliedTierLabel: variantLabel || 'Fixed Price',
+      lineTotal: Number((unitPrice * qty).toFixed(2)),
+      quantity: qty,
+    };
+    return { success: true, item: newItem, qty, unitPrice };
+  };
+
+  const addMerchandiseToCart = (product, options = {}) => {
+    if (!cartReady) return { success: false, error: 'Cart is not ready.' };
+    const built = buildNormalizedMerchandiseItem(product, options);
+    if (!built.success) return built;
+    const { item: newItem, qty, unitPrice } = built;
+
+    setItems((previousItems) => {
+      const safeItems = Array.isArray(previousItems) ? previousItems : [];
+      const key = getVariantKey(newItem);
+      const index = safeItems.findIndex((it) => getVariantKey(it) === key);
+      if (index < 0) return [newItem, ...safeItems];
+      return safeItems.map((it, idx) => {
+        if (idx !== index) return it;
+        const clampedQty = Math.min(Number(newItem.stock) || 999, (Number(it.quantity) || 0) + qty);
+        return { ...it, quantity: clampedQty, stock: newItem.stock, unitPrice, price: unitPrice };
+      });
+    });
+
+    setSelectedCartItemIds((prev) => (prev.includes(newItem.cartItemId) ? prev : [newItem.cartItemId, ...prev]));
+    if (options.openDrawer === true) {
+      setIsCartOpen(true);
+    } else if (options.showToast !== false) {
+      showCartToast({
+        title: newItem.title,
+        size: newItem.variantLabel || 'Merchandise',
+        quantity: qty,
+        image: newItem.image,
+        unitPrice,
+      });
+    }
+    triggerCelebration('add', 'Added merchandise to your bag! ✨');
+    return { success: true };
+  };
+
+  const startMerchandiseBuyNow = (product, options = {}) => {
+    if (!cartReady) return { success: false, error: 'Storefront is still loading. Please try again.' };
+    const built = buildNormalizedMerchandiseItem(product, options);
+    if (!built.success) return built;
+    return commitBuyNowSession(built.item, built.item.title);
+  };
+
   const startBundleBuyNow = (collection, options = {}) => {
     if (!cartReady) return { success: false, error: 'Storefront is still loading. Please try again.' };
     const built = buildNormalizedBundleItem(collection, options);
@@ -1270,6 +1380,7 @@ export const CartProvider = ({ children }) => {
         buyNowItems,
         buyNowSizeGroups,
         startBuyNow,
+        startMerchandiseBuyNow,
         startBundleBuyNow,
         startSelectedCheckout,
         clearBuyNowSession,
@@ -1278,6 +1389,7 @@ export const CartProvider = ({ children }) => {
         updateBuyNowFrame,
         removeBuyNowItem,
         globalPricingTable,
+        pricingVersion,
         priceRevision,
         pricingSyncing,
         lastSyncedAt,
@@ -1294,6 +1406,7 @@ export const CartProvider = ({ children }) => {
         closeCart,
         toggleCart,
         addToCart,
+        addMerchandiseToCart,
         addBundleToCart,
         removeFromCart,
         updateQuantity,

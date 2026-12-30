@@ -19,6 +19,12 @@ from .address_views import (
     CustomerAddressDetailView,
     CustomerAddressSetDefaultView,
 )
+from .wishlist_views import (
+    WishlistDeleteView,
+    WishlistListCreateView,
+    WishlistStatusView,
+    WishlistSyncView,
+)
 
 urlpatterns = [
     # New customer sign-up
@@ -34,6 +40,12 @@ urlpatterns = [
     path('addresses/', CustomerAddressListCreateView.as_view(), name='customer_addresses_list_create'),
     path('addresses/<int:pk>/', CustomerAddressDetailView.as_view(), name='customer_address_detail'),
     path('addresses/<int:pk>/set-default/', CustomerAddressSetDefaultView.as_view(), name='customer_address_set_default'),
+
+    # Persistent Customer Wishlist (Posters + Merchandise)
+    path('wishlist/', WishlistListCreateView.as_view(), name='customer_wishlist'),
+    path('wishlist/sync/', WishlistSyncView.as_view(), name='customer_wishlist_sync'),
+    path('wishlist/status/', WishlistStatusView.as_view(), name='customer_wishlist_status'),
+    path('wishlist/<str:product_type>/<int:item_id>/', WishlistDeleteView.as_view(), name='customer_wishlist_delete'),
 
     path(
         'password-reset/',

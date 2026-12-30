@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import json
 import logging
 import uuid
@@ -7,7 +8,7 @@ from decimal import Decimal, InvalidOperation
 import razorpay
 from django.conf import settings
 from django.core.paginator import Paginator
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Q, Sum
 from django.http import JsonResponse
 from django.utils import timezone
@@ -445,32 +446,41 @@ def razorpay_webhook(request):
             status=503,
         )
 
-    if not _has_razorpay_keys():
-        logger.error("Razorpay API credentials are missing; rejecting webhook safely.")
-        return JsonResponse(
-            {"error": "Razorpay credentials are not configured on the server."},
-            status=503,
-        )
+    signature = (request.headers.get("X-Razorpay-Signature") or "").strip()
+    if not signature:
+        return JsonResponse({"error": "Missing X-Razorpay-Signature header"}, status=400)
 
-    signature = request.headers.get("X-Razorpay-Signature", "")
-    raw_body = request.body.decode("utf-8")
+    raw_bytes = request.body or b""
+    try:
+        raw_body = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return JsonResponse({"error": "Invalid UTF-8 body"}, status=400)
 
     try:
-        client = get_razorpay_client()
-        client.utility.verify_webhook_signature(
-            raw_body,
-            signature,
-            webhook_secret,
-        )
+        if _has_razorpay_keys():
+            client = get_razorpay_client()
+            client.utility.verify_webhook_signature(
+                raw_body,
+                signature,
+                webhook_secret,
+            )
+        else:
+            expected_signature = hmac.new(
+                webhook_secret.encode("utf-8"),
+                raw_bytes,
+                hashlib.sha256,
+            ).hexdigest()
+            if not hmac.compare_digest(expected_signature, signature):
+                raise razorpay.errors.SignatureVerificationError("Invalid webhook signature")
     except razorpay.errors.SignatureVerificationError:
         logger.warning("Invalid Razorpay webhook signature")
-        sig_hash = hashlib.sha256(raw_body.encode("utf-8")).hexdigest()[:24]
+        sig_hash = hashlib.sha256(raw_bytes).hexdigest()[:24]
         record_security_alert(
             "INVALID_WEBHOOK_SIGNATURE",
             "Rejected Razorpay webhook due to invalid HMAC SHA256 signature.",
             severity="CRITICAL",
             event_id=f"invalid-sig-{sig_hash}",
-            details={"signature_present": bool(signature)},
+            details={"signature_present": True},
         )
         return JsonResponse({"error": "Invalid webhook signature"}, status=400)
     except Exception:
@@ -481,6 +491,9 @@ def razorpay_webhook(request):
         payload = json.loads(raw_body)
     except json.JSONDecodeError:
         return JsonResponse({"error": "Invalid JSON"}, status=400)
+
+    if not isinstance(payload, dict):
+        return JsonResponse({"error": "Invalid webhook payload structure"}, status=400)
 
     event = str(payload.get("event") or "").strip()
     inner = payload.get("payload", {}) if isinstance(payload.get("payload"), dict) else {}
@@ -499,26 +512,30 @@ def razorpay_webhook(request):
 
     event_id = (request.headers.get("X-Razorpay-Event-Id") or "").strip()
     if not event_id:
-        event_id = "sha256-" + hashlib.sha256(raw_body.encode("utf-8")).hexdigest()[:48]
+        event_id = "sha256-" + hashlib.sha256(raw_bytes).hexdigest()[:48]
 
-    with transaction.atomic():
-        wh_event, created = RazorpayWebhookEvent.objects.select_for_update().get_or_create(
-            event_id=event_id[:120],
-            defaults={
-                "event_type": event[:80],
-                "razorpay_order_id": rzp_order_id[:100],
-                "razorpay_payment_id": rzp_payment_id[:100],
-                "payload_snapshot": sanitized,
-                "status": "PROCESSING",
-            },
-        )
-        if not created and wh_event.status == "PROCESSED":
-            return JsonResponse({"status": "duplicate_ignored"}, status=200)
-        if not created and not wh_event.payload_snapshot and sanitized:
-            wh_event.payload_snapshot = sanitized
-            wh_event.save(update_fields=["payload_snapshot"])
+    try:
+        with transaction.atomic():
+            wh_event, created = RazorpayWebhookEvent.objects.select_for_update().get_or_create(
+                event_id=event_id[:120],
+                defaults={
+                    "event_type": event[:80],
+                    "razorpay_order_id": rzp_order_id[:100],
+                    "razorpay_payment_id": rzp_payment_id[:100],
+                    "payload_snapshot": sanitized,
+                    "status": "PROCESSING",
+                },
+            )
+            if not created and wh_event.status == "PROCESSED":
+                return JsonResponse({"status": "duplicate_ignored"}, status=200)
+            if not created and not wh_event.payload_snapshot and sanitized:
+                wh_event.payload_snapshot = sanitized
+                wh_event.save(update_fields=["payload_snapshot"])
 
-        result = process_razorpay_event(wh_event, payload)
+            result = process_razorpay_event(wh_event, payload)
+    except IntegrityError:
+        # Concurrent duplicate delivery won the UNIQUE(event_id) race safely
+        return JsonResponse({"status": "duplicate_ignored"}, status=200)
 
     return JsonResponse(result["body"], status=result["http_status"])
 

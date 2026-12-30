@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Heart, Eye, ShoppingBag, Check, Sparkles, Zap } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -6,7 +6,7 @@ import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
 import { evaluatePosterPricing, formatINRPrice, getAvailableSizeOptions } from '../utils/posterPricing';
 
-export default function ProductCard({ product, onQuickView = null, collectionSlug = null }) {
+const ProductCard = memo(function ProductCard({ product, onQuickView = null, collectionSlug = null }) {
   const navigate = useNavigate();
   const { isAuthenticated } = useAuth();
   const { addToCart, startBuyNow, globalPricingTable } = useCart();
@@ -27,7 +27,7 @@ export default function ProductCard({ product, onQuickView = null, collectionSlu
     ? Math.min(...colOptSizes.map((s) => Number(s.unframed_price || 0)).filter((n) => n > 0))
     : null;
 
-  const isFavorited = isInWishlist(product.id);
+  const isFavorited = isInWishlist(product.id, 'poster');
   const isSpecialPricing = product.pricingMode === 'SPECIAL';
   const availableOptions = getAvailableSizeOptions(product);
   const livePrices = availableOptions.map((opt) => (
@@ -98,7 +98,7 @@ export default function ProductCard({ product, onQuickView = null, collectionSlu
     e.preventDefault();
     e.stopPropagation();
     setHeartKey((k) => k + 1);
-    toggleWishlist(product);
+    toggleWishlist(product, 'poster');
   };
 
   const handleQuickViewClick = (e) => {
@@ -140,6 +140,9 @@ export default function ProductCard({ product, onQuickView = null, collectionSlu
 
           {/* Edition / Admin Product Badges */}
           <div className="absolute left-2 top-2 flex flex-col items-start gap-1 sm:left-2.5 sm:top-2.5 max-w-[72%]">
+            <span className="rounded-full bg-ink/78 px-2 py-0.5 font-label text-[8px] font-bold uppercase tracking-wider text-surface shadow-sm backdrop-blur-md">
+              POSTER
+            </span>
             <div
               className={`flex items-center gap-1 rounded-full px-2 py-0.5 font-label text-[9px] font-bold uppercase tracking-wider shadow-sm backdrop-blur-md sm:px-2.5 sm:py-1 sm:text-[10px] ${
                 isSpecialPricing || primaryBadge === 'Sale' || primaryBadge === 'Limited Edition'
@@ -313,4 +316,6 @@ export default function ProductCard({ product, onQuickView = null, collectionSlu
       </div>
     </article>
   );
-}
+});
+
+export default ProductCard;

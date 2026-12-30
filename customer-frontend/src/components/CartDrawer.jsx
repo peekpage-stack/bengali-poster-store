@@ -280,7 +280,11 @@ export default function CartDrawer() {
                         <div>
                           <div className="flex items-start justify-between gap-1.5">
                             <Link
-                              to={isBundle ? `/collections/${item.collectionSlug || item.bundleCollectionId}` : `/product/${item.id}`}
+                              to={
+                                item.productType === 'MERCHANDISE'
+                                  ? `/merchandise/${encodeURIComponent(item.slug || item.merchandiseProductId)}`
+                                  : (isBundle ? `/collections/${item.collectionSlug || item.bundleCollectionId}` : `/product/${item.id}`)
+                              }
                               onClick={closeCart}
                               className="font-headline text-sm sm:text-base font-medium text-on-surface hover:text-primary transition-colors truncate leading-tight"
                             >
@@ -299,7 +303,14 @@ export default function CartDrawer() {
 
                           {/* Specs & Size Selector */}
                           <div className="mt-1 space-y-1 text-[10px] sm:text-[11px] font-label text-on-surface-variant">
-                            {isBundle ? (
+                            {item.productType === 'MERCHANDISE' ? (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="rounded bg-ink/10 text-ink px-1.5 py-0.5 text-[9px] font-bold">
+                                  MERCHANDISE
+                                </span>
+                                {item.variantLabel && <span>{item.variantLabel}</span>}
+                              </div>
+                            ) : isBundle ? (
                               <div className="space-y-1">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="inline-flex items-center gap-1 rounded bg-emerald-100 text-emerald-800 px-1.5 py-0.5 text-[9px] font-bold">

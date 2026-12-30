@@ -216,8 +216,11 @@ def update_order_fulfillment(order_id, actor_username, values, actor_id=''):
     if cancelled:
         order_items = list(OrderItem.objects.filter(order=order).order_by('id'))
         restore_map = {}
+        merch_restore_list = []
         for oi in order_items:
-            if oi.is_bundle and isinstance(oi.bundle_products_snapshot, list) and oi.bundle_products_snapshot:
+            if getattr(oi, 'product_type', 'POSTER') == 'MERCHANDISE' and oi.merchandise_product_id:
+                merch_restore_list.append((oi.merchandise_product_id, oi.merchandise_variant_id, oi.quantity))
+            elif oi.is_bundle and isinstance(oi.bundle_products_snapshot, list) and oi.bundle_products_snapshot:
                 for entry in oi.bundle_products_snapshot:
                     bp_id = entry.get('poster_id')
                     if bp_id:
@@ -228,7 +231,7 @@ def update_order_fulfillment(order_id, actor_username, values, actor_id=''):
             {'poster_id': pid, 'quantity': qty}
             for pid, qty in sorted(restore_map.items())
         ]
-        if not quantities:
+        if not quantities and not merch_restore_list:
             raise FulfillmentError(
                 'This order has no recorded items for inventory reconciliation.',
                 code='inventory_reconciliation_required',
@@ -240,7 +243,7 @@ def update_order_fulfillment(order_id, actor_username, values, actor_id=''):
             Poster.objects.select_for_update()
             .filter(pk__in=poster_ids)
             .order_by('pk')
-        )
+        ) if poster_ids else []
         poster_map = {poster.pk: poster for poster in posters}
         if len(poster_map) != len(poster_ids):
             raise FulfillmentError(
@@ -271,6 +274,35 @@ def update_order_fulfillment(order_id, actor_username, values, actor_id=''):
                 admin=actor_username,
                 order=order,
             )
+
+        if merch_restore_list:
+            from apps.merchandise.models import MerchandiseProduct, MerchandiseProductVariant, MerchandiseStockMovement
+            for mpid, mvid, qty in merch_restore_list:
+                mp = MerchandiseProduct.objects.select_for_update().filter(pk=mpid).first()
+                if not mp:
+                    continue
+                if mvid:
+                    mv = MerchandiseProductVariant.objects.select_for_update().filter(pk=mvid, product=mp).first()
+                    if mv:
+                        mv.stock_quantity += qty
+                        mv.save(update_fields=['stock_quantity', 'updated_at'])
+                        MerchandiseStockMovement.objects.create(
+                            product=mp, variant=mv,
+                            movement_type='CANCEL_RESTORE',
+                            quantity_change=qty, running_balance=mv.stock_quantity,
+                            reason=f"Order #{order.pk} cancellation: {values.get('cancellation_reason', '')[:200]}",
+                            admin=actor_username, order=order,
+                        )
+                        continue
+                mp.stock_quantity += qty
+                mp.save(update_fields=['stock_quantity', 'updated_at'])
+                MerchandiseStockMovement.objects.create(
+                    product=mp,
+                    movement_type='CANCEL_RESTORE',
+                    quantity_change=qty, running_balance=mp.stock_quantity,
+                    reason=f"Order #{order.pk} cancellation: {values.get('cancellation_reason', '')[:200]}",
+                    admin=actor_username, order=order,
+                )
 
         order.cancellation_reason = values['cancellation_reason']
         order.cancelled_at = timezone.now()

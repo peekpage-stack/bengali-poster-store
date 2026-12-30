@@ -232,9 +232,16 @@ function OrderDetailsContent() {
                             </p>
                           )}
                           <p className="mt-2 text-xs text-on-surface-variant">
-                            {item.size}{item.dimensions ? ` (${item.dimensions})` : ''} · {item.is_framed ? `With Frame (${item.frame_type})` : 'Without Frame'} · Quantity {item.quantity}
+                            {item.product_type === 'MERCHANDISE'
+                              ? `${item.size || 'Standard'}${item.merchandise_sku ? ` · SKU ${item.merchandise_sku}` : ''} · Quantity ${item.quantity}`
+                              : `${item.size}${item.dimensions ? ` (${item.dimensions})` : ''} · ${item.is_framed ? `With Frame (${item.frame_type})` : 'Without Frame'} · Quantity ${item.quantity}`}
                           </p>
                           <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            {item.product_type === 'MERCHANDISE' && (
+                              <span className="rounded bg-ink/10 text-ink px-1.5 py-0.2 text-[10px] font-bold">
+                                MERCHANDISE
+                              </span>
+                            )}
                             {item.collection_name && (
                               <span className="rounded bg-purple-100 text-purple-900 px-1.5 py-0.2 text-[10px] font-semibold">
                                 Collection: {item.collection_name}
@@ -250,7 +257,7 @@ function OrderDetailsContent() {
                                 Frame ₹{item.frame_price}
                               </span>
                             )}
-                            {item.pricing_mode === 'SPECIAL' ? (
+                            {item.product_type === 'MERCHANDISE' ? null : item.pricing_mode === 'SPECIAL' ? (
                               <span className="rounded bg-amber-100 text-amber-900 px-1.5 py-0.2 text-[10px] font-semibold">
                                 Special Price
                               </span>

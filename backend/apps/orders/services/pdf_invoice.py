@@ -178,7 +178,9 @@ def generate_invoice_pdf_bytes(invoice_data):
     for item in invoice_data.get('items', []):
         title = item.get('title') or 'Poster'
         is_bundle = bool(item.get('is_bundle'))
-        desc_parts = [_p(f"{'[Collection Bundle] ' if is_bundle else ''}{title}", s_item)]
+        is_merch = item.get('product_type') == 'MERCHANDISE'
+        prefix = '[Collection Bundle] ' if is_bundle else ('[Merchandise] ' if is_merch else '')
+        desc_parts = [_p(f"{prefix}{title}", s_item)]
         if item.get('sku'):
             desc_parts.append(_p(f"SKU: {item['sku']}", s_item_sub))
         if item.get('collection_name') and not is_bundle:
@@ -190,17 +192,22 @@ def generate_invoice_pdf_bytes(invoice_data):
             if names:
                 desc_parts.append(_p(f"Includes: {names}", s_item_sub))
 
-        cfg_lines = [f"Size: {item.get('size', 'A4')}"]
-        if item.get('dimensions'):
-            cfg_lines.append(item['dimensions'])
-        cfg_lines.append(
-            f"Framed ({item.get('frame_type') or 'Standard Frame'})"
-            if item.get('is_framed') else 'Unframed'
-        )
-        if item.get('applied_tier_label'):
-            cfg_lines.append(str(item['applied_tier_label']))
+        if is_merch:
+            cfg_lines = [str(item.get('size') or 'Standard')]
+        else:
+            cfg_lines = [f"Size: {item.get('size', 'A4')}"]
+            if item.get('dimensions'):
+                cfg_lines.append(item['dimensions'])
+            cfg_lines.append(
+                f"Framed ({item.get('frame_type') or 'Standard Frame'})"
+                if item.get('is_framed') else 'Unframed'
+            )
+            if item.get('applied_tier_label'):
+                cfg_lines.append(str(item['applied_tier_label']))
 
         unit_cell = [_p(_fmt_inr(item.get('unit_price', 0)), s_num)]
+        if float(item.get('regular_unit_price', 0) or 0) > float(item.get('unit_price', 0) or 0):
+            unit_cell.insert(0, _p(f"Reg. {_fmt_inr(item['regular_unit_price'])}", s_item_sub))
         if float(item.get('bulk_savings', 0) or 0) > 0:
             unit_cell.append(_p(f"Saved {_fmt_inr(item['bulk_savings'])}", ParagraphStyle('Sav', parent=s_item_sub, alignment=2, textColor=EMERALD)))
 
@@ -230,10 +237,15 @@ def generate_invoice_pdf_bytes(invoice_data):
     # --- Billing Summary ---
     sum_rows = []
     prod_sub = float(fin.get('product_subtotal', fin.get('subtotal', 0)) or 0)
+    merch_sub = float(fin.get('merchandise_subtotal', 0) or 0)
     bundle_sub = float(fin.get('bundle_subtotal', 0) or 0)
-    if bundle_sub > 0:
-        sum_rows.append([_p('Product Subtotal', s_meta), _p(_fmt_inr(prod_sub), s_num)])
-        sum_rows.append([_p('Collection Bundle Subtotal', s_meta), _p(_fmt_inr(bundle_sub), s_num)])
+    if bundle_sub > 0 or merch_sub > 0:
+        if prod_sub > 0:
+            sum_rows.append([_p('Poster Subtotal', s_meta), _p(_fmt_inr(prod_sub), s_num)])
+        if merch_sub > 0:
+            sum_rows.append([_p('Merchandise Subtotal', s_meta), _p(_fmt_inr(merch_sub), s_num)])
+        if bundle_sub > 0:
+            sum_rows.append([_p('Collection Bundle Subtotal', s_meta), _p(_fmt_inr(bundle_sub), s_num)])
     else:
         sum_rows.append([_p('Subtotal', s_meta), _p(_fmt_inr(fin.get('subtotal', 0)), s_num)])
 

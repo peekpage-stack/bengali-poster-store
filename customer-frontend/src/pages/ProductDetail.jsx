@@ -63,6 +63,8 @@ export default function ProductDetail() {
   const [selectedMat] = useState(MAT_OPTIONS[0]); // Full bleed
   const [quantity, setQuantity] = useState(1);
   const [serverQuote, setServerQuote] = useState(null);
+  const [quoteLoading, setQuoteLoading] = useState(false);
+  const [quoteError, setQuoteError] = useState('');
   const [activeTab, setActiveTab] = useState('provenance');
   const [copiedNotice, setCopiedNotice] = useState(false);
   const [addState, setAddState] = useState('idle'); // idle | loading | success
@@ -123,33 +125,73 @@ export default function ProductDetail() {
   }, [id, collectionContextSlug, priceRevision]);
 
   const isSpecialPricing = product?.pricingMode === 'SPECIAL';
+  const activeProfileIdForSize = (() => {
+    if (!product) return null;
+    const opts = getAvailableSizeOptions(product);
+    const cur = opts.find((o) => o.id === selectedSizeId) || opts[0];
+    return cur?.pricingProfileId ?? product.pricingProfileId ?? null;
+  })();
   const existingCartSizeQty = product && !isSpecialPricing
-    ? getStandardCartQtyForSize(selectedSizeId)
+    ? getStandardCartQtyForSize(selectedSizeId, null, activeProfileIdForSize)
     : 0;
 
-  // Verify live quote with backend whenever product, size, quantity, cart qty, or priceRevision changes
+  // Verify live quote with backend whenever product, size, frame, custom option, collection, quantity, cart qty, or priceRevision changes
   useEffect(() => {
     if (!product?.id || !selectedSizeId) return undefined;
     let active = true;
+    const reqId = Date.now() + Math.random();
+    const effFramed = selectedCustomOption ? Boolean(selectedCustomOption.is_framed) : isFramed;
+    const customOptId = selectedCustomOption && selectedCustomOption.source === 'CUSTOM_OPTION' ? selectedCustomOption.id : null;
+    const colId = purchaseOptions?.collection?.id || null;
+    const colOptName = selectedCustomOption && selectedCustomOption.source === 'COLLECTION' ? selectedCustomOption.name : '';
     const timer = setTimeout(() => {
+      if (active) {
+        setQuoteLoading(true);
+        setQuoteError('');
+      }
       productsApi.calculatePrice({
         posterId: product.id,
         size: selectedSizeId,
         quantity,
         cartSizeQuantity: existingCartSizeQty,
+        isFramed: effFramed,
+        frameType: effFramed ? (purchaseOptions?.default_frame_type || 'Standard Frame') : 'None',
+        customOptionId: customOptId,
+        collectionId: colId,
+        collectionOptionName: colOptName,
       })
         .then((quote) => {
-          if (active) setServerQuote(quote);
+          if (active) {
+            setServerQuote({ ...quote, _reqId: reqId });
+            setQuoteError('');
+          }
         })
-        .catch(() => {
-          if (active) setServerQuote(null);
+        .catch((err) => {
+          if (active) {
+            setServerQuote(null);
+            const msg = err?.response?.data?.error;
+            if (msg) setQuoteError(msg);
+          }
+        })
+        .finally(() => {
+          if (active) setQuoteLoading(false);
         });
-    }, 100);
+    }, 120);
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [product?.id, selectedSizeId, quantity, existingCartSizeQty, priceRevision]);
+  }, [
+    product?.id,
+    selectedSizeId,
+    isFramed,
+    selectedCustomOption,
+    purchaseOptions?.collection?.id,
+    purchaseOptions?.default_frame_type,
+    quantity,
+    existingCartSizeQty,
+    priceRevision,
+  ]);
 
   useEffect(() => {
     if (product) {
@@ -210,17 +252,23 @@ export default function ProductDetail() {
   const selectedSize = availableSizes.find((size) => size.id === selectedSizeId) || availableSizes[0];
   const isSelectedSizeValid = Boolean(hasEnabledSizes && selectedSize && availableSizes.some((s) => s.id === selectedSize.id));
   const minOrderQty = getMinOrderQuantity(product, selectedSize.id);
+  const effIsFramedNow = selectedCustomOption ? Boolean(selectedCustomOption.is_framed) : isFramed;
   const localPricing = evaluatePosterPricing(product, selectedSize.id, quantity, {
     globalPricingTable,
     extraCartQty: existingCartSizeQty,
+    isFramed: effIsFramedNow,
   });
   const activeQuoteMatches = (
     serverQuote
     && Number(serverQuote.poster_id) === Number(product.id)
     && serverQuote.size === selectedSize.id
     && Number(serverQuote.quantity) === Number(quantity)
+    && Boolean(serverQuote.is_framed) === Boolean(effIsFramedNow)
     && (
       isSpecialPricing
+      || selectedCustomOption
+      || (purchaseOptions?.collection?.id && serverQuote.pricing_source === 'COLLECTION')
+      || (effIsFramedNow && serverQuote.frame_pricing_mode === 'TOTAL')
       || Number(serverQuote.global_group_quantity ?? quantity) === Number(quantity + existingCartSizeQty)
     )
   );
@@ -235,33 +283,53 @@ export default function ProductDetail() {
     ...(Array.isArray(purchaseOptions?.collection_options) ? purchaseOptions.collection_options : []),
   ];
 
-  const hasBackendOverride = Boolean(
+  const hasHardOverride = Boolean(
     selectedCustomOption
-    || isFramed
-    || (backendSizeEntry && backendSizeEntry.pricing_source === 'COLLECTION')
+    || (activeCollectionCtx && backendSizeEntry?.pricing_source === 'COLLECTION')
   );
 
-  const unitPrice = selectedCustomOption
-    ? Number(selectedCustomOption.price)
-    : hasBackendOverride && backendSizeEntry
-      ? Number(isFramed ? backendSizeEntry.framed_price : backendSizeEntry.unframed_price)
-      : activeQuoteMatches
-        ? Number(serverQuote.unit_price)
+  // Authoritative server quote takes priority for BOTH unframed AND framed posters!
+  const unitPrice = activeQuoteMatches
+    ? Number(serverQuote.unit_price)
+    : selectedCustomOption
+      ? Number(selectedCustomOption.price)
+      : hasHardOverride && backendSizeEntry
+        ? Number(isFramed ? backendSizeEntry.framed_price : backendSizeEntry.unframed_price)
         : localPricing.unitPrice;
-  const regularUnitPrice = hasBackendOverride
-    ? unitPrice
-    : (activeQuoteMatches ? Number(serverQuote.regular_unit_price) : localPricing.regularUnitPrice);
-  const totalPrice = Number((unitPrice * quantity).toFixed(2));
-  const savings = hasBackendOverride ? 0 : (activeQuoteMatches ? Number(serverQuote.savings) : localPricing.savings);
-  const bulkDiscountApplied = hasBackendOverride ? false : (activeQuoteMatches ? Boolean(serverQuote.bulk_discount_applied) : localPricing.bulkDiscountApplied);
-  const appliedTierLabel = selectedCustomOption
-    ? selectedCustomOption.name
-    : activeCollectionCtx && backendSizeEntry?.pricing_source === 'COLLECTION'
-      ? `Collection: ${activeCollectionCtx.name}`
-      : isFramed
-        ? `With ${backendSizeEntry?.frame_type_name || 'Standard Frame'}`
-        : (activeQuoteMatches ? serverQuote.applied_tier_label : localPricing.appliedTierLabel);
-  const nextTier = hasBackendOverride ? null : (activeQuoteMatches ? serverQuote.next_tier : localPricing.nextTier);
+  const regularUnitPrice = activeQuoteMatches
+    ? Number(serverQuote.regular_unit_price)
+    : (hasHardOverride ? unitPrice : localPricing.regularUnitPrice);
+  const posterUnitPrice = activeQuoteMatches
+    ? Number(serverQuote.poster_unit_price ?? serverQuote.unit_price)
+    : (hasHardOverride ? unitPrice : localPricing.posterUnitPrice);
+  const frameUnitCharge = activeQuoteMatches
+    ? Number(serverQuote.frame_price || 0)
+    : (effIsFramedNow ? Number(backendSizeEntry?.frame_price ?? localPricing.framePrice ?? 0) : 0);
+  const posterSubtotal = activeQuoteMatches
+    ? Number(serverQuote.poster_subtotal ?? (posterUnitPrice * quantity))
+    : Number((posterUnitPrice * quantity).toFixed(2));
+  const frameSubtotal = activeQuoteMatches
+    ? Number(serverQuote.frame_subtotal ?? (effIsFramedNow && serverQuote.frame_pricing_mode === 'ADDITIONAL' ? frameUnitCharge * quantity : 0))
+    : Number((effIsFramedNow && localPricing.framePricingMode === 'ADDITIONAL' ? frameUnitCharge * quantity : 0).toFixed(2));
+  const totalPrice = activeQuoteMatches
+    ? Number(serverQuote.total_price)
+    : Number((unitPrice * quantity).toFixed(2));
+  const savings = activeQuoteMatches
+    ? Number(serverQuote.savings)
+    : (hasHardOverride ? 0 : localPricing.savings);
+  const bulkDiscountApplied = activeQuoteMatches
+    ? Boolean(serverQuote.bulk_discount_applied)
+    : (hasHardOverride ? false : localPricing.bulkDiscountApplied);
+  const appliedTierLabel = activeQuoteMatches
+    ? serverQuote.applied_tier_label
+    : (selectedCustomOption
+      ? selectedCustomOption.name
+      : activeCollectionCtx && backendSizeEntry?.pricing_source === 'COLLECTION'
+        ? `Collection: ${activeCollectionCtx.name}`
+        : localPricing.appliedTierLabel);
+  const nextTier = activeQuoteMatches
+    ? serverQuote.next_tier
+    : (hasHardOverride ? null : localPricing.nextTier);
 
   const handleSelectSize = (sizeObj) => {
     setSelectedSizeId(sizeObj.id);
@@ -306,7 +374,7 @@ export default function ProductDetail() {
       collectionName: activeCollectionCtx ? activeCollectionCtx.name : '',
       collectionOptionName: selectedCustomOption && selectedCustomOption.source === 'COLLECTION' ? selectedCustomOption.name : '',
       pricingSource: selectedCustomOption?.source || backendSizeEntry?.pricing_source || '',
-      unitPriceOverride: hasBackendOverride ? unitPrice : null,
+      unitPriceOverride: hasHardOverride ? unitPrice : null,
       appliedTierLabel,
       quantity,
     };
@@ -530,7 +598,7 @@ export default function ProductDetail() {
 
                 <div className="text-right shrink-0">
                   <span className="inline-block px-2 sm:px-2.5 py-1 rounded-md bg-tertiary/10 text-tertiary font-label text-[10px] sm:text-xs font-bold uppercase tracking-wider">
-                    {activeQuoteMatches ? 'Server Verified' : 'Live Quote'}
+                    {quoteLoading ? 'Calculating…' : (activeQuoteMatches ? 'Server Verified' : 'Live Quote')}
                   </span>
                   {savings > 0 ? (
                     <p
@@ -544,6 +612,39 @@ export default function ProductDetail() {
                   )}
                 </div>
               </div>
+
+              {quoteError && (
+                <div className="rounded-xl border border-error/25 bg-error/10 px-3 py-2 text-[11px] font-label text-error flex items-center gap-1.5" role="alert">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{quoteError}</span>
+                </div>
+              )}
+
+              {/* Detailed Transparent Breakdown (Poster + Frame Charges + Genuine Savings) */}
+              {(effIsFramedNow || bulkDiscountApplied) && (
+                <div className="rounded-xl bg-surface-container-low/70 border border-surface-container/80 px-3.5 py-2.5 text-[11px] font-label space-y-1">
+                  <div className="flex items-center justify-between text-on-surface-variant">
+                    <span>Poster ({quantity} × {formatINRPrice(posterUnitPrice)})</span>
+                    <span className="font-semibold text-on-surface">{formatINRPrice(posterSubtotal)}</span>
+                  </div>
+                  {effIsFramedNow && frameSubtotal > 0 && (
+                    <div className="flex items-center justify-between text-on-surface-variant">
+                      <span>{backendSizeEntry?.frame_type_name || 'Frame'} ({quantity} × {formatINRPrice(frameUnitCharge)})</span>
+                      <span className="font-semibold text-on-surface">{formatINRPrice(frameSubtotal)}</span>
+                    </div>
+                  )}
+                  {bulkDiscountApplied && savings > 0 && (
+                    <div className="flex items-center justify-between text-emerald-700 font-semibold">
+                      <span>Quantity Savings ({appliedTierLabel})</span>
+                      <span>−{formatINRPrice(savings)}</span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between border-t border-surface-container pt-1 text-on-surface font-bold">
+                    <span>Final Calculated Total</span>
+                    <span>{formatINRPrice(totalPrice)}</span>
+                  </div>
+                </div>
+              )}
 
               {/* Next Bulk Tier Progress Bar (Standard Global posters only) */}
               {!isSpecialPricing && nextTier && (() => {
@@ -579,7 +680,7 @@ export default function ProductDetail() {
               {!isSpecialPricing && !nextTier && bulkDiscountApplied && (
                 <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-[11px] font-label font-semibold text-emerald-800 flex items-center gap-1.5">
                   <Check className="w-3.5 h-3.5 shrink-0" />
-                  <span>Best global {selectedSize.name} bulk tier unlocked — saving {formatINRPrice(regularUnitPrice - unitPrice)} on every poster!</span>
+                  <span>Congratulations! You&rsquo;ve unlocked our best {selectedSize.name} bulk price — saving {formatINRPrice(regularUnitPrice - unitPrice)} on every poster!</span>
                 </div>
               )}
 
@@ -628,6 +729,11 @@ export default function ProductDetail() {
                             <span className={`block text-xs sm:text-sm font-label font-bold mt-0.5 ${isActive ? 'text-primary' : 'text-on-surface'}`}>
                               {formatINRPrice(tier.tier_price ?? tier.price_per_poster)} each
                             </span>
+                            {Number(localPricing.regularPosterUnitPrice || localPricing.regularUnitPrice) > Number(tier.tier_price ?? tier.price_per_poster) && (
+                              <span className="block text-[9px] font-label font-bold text-emerald-700 mt-0.5">
+                                SAVE {formatINRPrice(Number(localPricing.regularPosterUnitPrice || localPricing.regularUnitPrice) - Number(tier.tier_price ?? tier.price_per_poster))}/poster
+                              </span>
+                            )}
                           </button>
                         );
                       })}

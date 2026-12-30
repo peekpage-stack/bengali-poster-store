@@ -35,7 +35,63 @@ from .models import (
     ProductMaterial,
 )
 
+from .pricing_version import bump_pricing_version, get_pricing_version
+
 CENT = Decimal('0.01')
+
+
+def _format_profile_tier_label(min_q: Optional[int], max_q: Optional[int]) -> str:
+    if min_q is None:
+        return 'Regular price'
+    if max_q is None:
+        return f'{min_q}+ posters'
+    if min_q == max_q:
+        return f'{min_q} {"poster" if min_q == 1 else "posters"}'
+    return f'{min_q}–{max_q} posters'
+
+
+def get_profile_tiers_by_size(profile: Optional[GlobalPricingProfile], *, include_inactive: bool = False) -> Dict[str, List[Dict[str, Any]]]:
+    """
+    Returns ordered quantity tiers grouped by size_code for the given GlobalPricingProfile.
+    This makes GlobalPricingProfile / GlobalPricingSize / GlobalPricingProfileTier the
+    primary authoritative source instead of the legacy GlobalPosterPricingTier table.
+    """
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    if profile is None:
+        return grouped
+
+    sizes_qs = profile.sizes.prefetch_related('tiers').all().order_by('display_order', 'id')
+    for gsize in sizes_qs:
+        if not include_inactive and not gsize.is_enabled:
+            continue
+        tiers_list = list(gsize.tiers.all().order_by('min_quantity', 'id'))
+        active_rows = []
+        for t in tiers_list:
+            if not include_inactive and not t.is_active:
+                continue
+            p_str = f'{to_decimal_money(t.price_per_poster):.2f}'
+            active_rows.append({
+                'id': t.id,
+                'min_quantity': t.min_quantity,
+                'max_quantity': t.max_quantity,
+                'label': _format_profile_tier_label(t.min_quantity, t.max_quantity),
+                'tier_price': p_str,
+                'price_per_poster': p_str,
+                'is_active': t.is_active,
+            })
+        if not active_rows and gsize.base_price is not None:
+            p_str = f'{to_decimal_money(gsize.base_price):.2f}'
+            active_rows.append({
+                'id': None,
+                'min_quantity': 1,
+                'max_quantity': None,
+                'label': '1+ posters',
+                'tier_price': p_str,
+                'price_per_poster': p_str,
+                'is_active': True,
+            })
+        grouped[gsize.size_code] = active_rows
+    return grouped
 
 DEFAULT_REFERENCE_FRAME_PRICES = {
     'A5': {'name': 'A5', 'dimensions': '14.8 × 21 cm', 'base_price': Decimal('59.00'), 'frame_price': Decimal('299.00'), 'is_popular': False, 'order': 0},
@@ -214,20 +270,27 @@ def _sync_legacy_global_tiers_from_default(profile: GlobalPricingProfile) -> Non
     for gsize in profile.sizes.prefetch_related('tiers').all():
         if gsize.size_code not in ('A5', 'A4', 'A3'):
             continue
-        tiers = list(gsize.tiers.all())
-        if not tiers:
-            continue
+        tiers = list(gsize.tiers.all().order_by('min_quantity', 'id'))
         GlobalPosterPricingTier.objects.filter(size=gsize.size_code).delete()
-        GlobalPosterPricingTier.objects.bulk_create([
-            GlobalPosterPricingTier(
+        if tiers:
+            GlobalPosterPricingTier.objects.bulk_create([
+                GlobalPosterPricingTier(
+                    size=gsize.size_code,
+                    min_quantity=t.min_quantity,
+                    max_quantity=t.max_quantity,
+                    price_per_poster=t.price_per_poster,
+                    is_active=t.is_active,
+                )
+                for t in tiers
+            ])
+        elif gsize.is_enabled and gsize.base_price is not None:
+            GlobalPosterPricingTier.objects.create(
                 size=gsize.size_code,
-                min_quantity=t.min_quantity,
-                max_quantity=t.max_quantity,
-                price_per_poster=t.price_per_poster,
-                is_active=t.is_active,
+                min_quantity=1,
+                max_quantity=None,
+                price_per_poster=gsize.base_price,
+                is_active=True,
             )
-            for t in tiers
-        ])
 
 
 def serialize_profile(profile: GlobalPricingProfile, *, include_products: bool = False) -> Dict[str, Any]:
@@ -414,6 +477,7 @@ def create_pricing_profile(data: Dict[str, Any]) -> GlobalPricingProfile:
         ]
     _save_profile_sizes(profile, raw_sizes)
     _sync_legacy_global_tiers_from_default(profile)
+    bump_pricing_version()
     return profile
 
 
@@ -457,6 +521,7 @@ def update_pricing_profile(profile: GlobalPricingProfile, data: Dict[str, Any]) 
     if 'sizes' in data and data['sizes'] is not None:
         _save_profile_sizes(profile, data['sizes'])
     _sync_legacy_global_tiers_from_default(profile)
+    bump_pricing_version()
     return profile
 
 
@@ -506,6 +571,7 @@ def duplicate_pricing_profile(source: GlobalPricingProfile, new_name: Optional[s
         ]
         if tiers:
             GlobalPricingProfileTier.objects.bulk_create(tiers)
+    bump_pricing_version()
     return copy
 
 
@@ -553,6 +619,7 @@ def build_poster_purchase_options(
         for gs in profile.sizes.prefetch_related('tiers').all().order_by('display_order', 'id'):
             if gs.is_enabled:
                 profile_sizes[gs.size_code] = gs
+    profile_tiers_map = get_profile_tiers_by_size(profile, include_inactive=False)
 
     # Product size override map
     product_sizes: Dict[str, PosterSizePricing] = {
@@ -671,18 +738,38 @@ def build_poster_purchase_options(
                 framed_final_price = (framed_final_price * multiplier).quantize(CENT, rounding=ROUND_HALF_UP)
                 pricing_source = 'COLLECTION'
 
+        resolved_tiers: List[Dict[str, Any]] = []
+        size_bulk_enabled = False
+        if pricing_source == 'GLOBAL_PROFILE' and poster.pricing_mode != Poster.PRICING_MODE_SPECIAL:
+            size_bulk_enabled = bool(
+                getattr(poster, 'bulk_discount_enabled', True)
+                and getattr(poster, 'allow_bulk_purchase', True)
+                and (gs.bulk_discount_enabled if gs is not None else True)
+                and (ps.bulk_discount_enabled if ps is not None else True)
+            )
+            if size_bulk_enabled:
+                resolved_tiers = list(profile_tiers_map.get(code, []))
+                # Sync unframed_price with qty=1 tier if present
+                t1 = next((t for t in resolved_tiers if int(t['min_quantity']) <= 1 and (t['max_quantity'] is None or int(t['max_quantity']) >= 1)), None)
+                if t1:
+                    unframed_price = to_decimal_money(t1['price_per_poster'])
+                    framed_final_price, _ = compute_framed_price(unframed_price, frame_price, frame_mode)
+
         resolved_sizes.append({
             'size': code,
             'name': name,
             'dimensions': dimensions,
             'is_popular': is_popular,
             'unframed_price': f'{unframed_price:.2f}',
+            'regular_unframed_price': f'{unframed_price:.2f}',
             'frame_price': f'{frame_price:.2f}',
             'framed_price': f'{framed_final_price:.2f}',
             'frame_pricing_mode': frame_mode,
             'frame_type_name': default_frame_name,
             'allow_unframed': size_allow_unframed,
             'allow_framed': size_allow_framed,
+            'bulk_discount_enabled': size_bulk_enabled,
+            'tiers': resolved_tiers,
             'pricing_source': pricing_source,
             'frame_source': frame_source,
         })
@@ -726,8 +813,21 @@ def build_poster_purchase_options(
             for m in collection_item.custom_materials.filter(is_active=True).order_by('display_order', 'name')
         ]
 
+    normal_img_url = ''
+    framed_img_url = ''
+    try:
+        normal_img_url = poster.image.url if poster.image else ''
+    except ValueError:
+        normal_img_url = ''
+    try:
+        framed_img_url = poster.framed_image.url if getattr(poster, 'framed_image', None) else ''
+    except ValueError:
+        framed_img_url = ''
+
     return {
         'poster_id': poster.id,
+        'pricing_version': get_pricing_version(),
+        'pricing_mode': getattr(poster, 'pricing_mode', Poster.PRICING_MODE_STANDARD),
         'pricing_profile': {
             'id': profile.id,
             'name': profile.name,
@@ -740,6 +840,8 @@ def build_poster_purchase_options(
         } if collection_obj else None,
         'collection_description': col_description,
         'collection_materials': col_materials_list,
+        'image_url': normal_img_url,
+        'framed_image_url': framed_img_url,
         'allow_framed': eff_poster_allow_framed,
         'allow_unframed': eff_poster_allow_unframed,
         'frame_pricing_mode': frame_mode,
@@ -915,8 +1017,10 @@ def resolve_single_line_price(
         source = size_entry['pricing_source']
 
     return {
+        'poster_unit_price': base_unframed,
         'unit_price': unit_p,
         'frame_price': frame_comp,
+        'frame_pricing_mode': frame_mode,
         'is_framed': wants_frame,
         'frame_type': resolved_frame_type,
         'dimensions': size_entry['dimensions'],

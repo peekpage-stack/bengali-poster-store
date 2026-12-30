@@ -63,6 +63,8 @@ class CategorySerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'product_count', 'created_at', 'updated_at']
 
     def get_product_count(self, obj):
+        if hasattr(obj, 'annotated_product_count'):
+            return int(obj.annotated_product_count or 0)
         only_active = bool(self.context.get('public_only', False))
         qs = Poster.objects.filter(
             Q(categories=obj) | Q(category_fk=obj) | Q(category__iexact=obj.name_en),
@@ -739,6 +741,13 @@ class PosterSerializer(serializers.ModelSerializer):
     def _is_admin_context(self):
         return bool(self.context.get('include_disabled_pricing', False))
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        # Never expose internal admin-only fields (e.g., cost_price) in public storefront APIs
+        if not self._is_admin_context():
+            data.pop('cost_price', None)
+        return data
+
     def _has_size_pricings_attr(self, obj):
         return hasattr(obj, 'size_pricings') and hasattr(obj.size_pricings, 'all')
 
@@ -765,14 +774,23 @@ class PosterSerializer(serializers.ModelSerializer):
     def get_size_pricings(self, obj):
         if not getattr(obj, 'pk', None) or not self._has_size_pricings_attr(obj):
             return []
+        cache_map = getattr(self, '_size_pricing_cache', None)
+        if cache_map is None:
+            cache_map = {}
+            self._size_pricing_cache = cache_map
+        if obj.pk in cache_map:
+            return cache_map[obj.pk]
         try:
-            return serialize_size_pricings(
+            computed = serialize_size_pricings(
                 obj,
                 include_disabled=self._is_admin_context(),
                 global_grouped=self.context.get('global_grouped'),
+                profile_cache=self.context.get('profile_cache'),
             )
         except Exception:
-            return []
+            computed = []
+        cache_map[obj.pk] = computed
+        return computed
 
     def get_available_sizes(self, obj):
         pricings = self.get_size_pricings(obj)

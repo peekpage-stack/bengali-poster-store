@@ -28,22 +28,56 @@ def get_invoice_data(order):
     items_list = []
     items_subtotal = Decimal('0.00')
     product_subtotal = Decimal('0.00')
+    merchandise_subtotal = Decimal('0.00')
     bundle_subtotal = Decimal('0.00')
     bulk_savings_total = Decimal('0.00')
 
-    for item in order.items.select_related('poster').all():
+    for item in order.items.select_related('poster', 'merchandise_product').all():
         line_total = (
             Decimal(str(item.total_price))
             if getattr(item, 'total_price', None) is not None
             else Decimal(str(item.price)) * Decimal(str(item.quantity))
         )
         items_subtotal += line_total
+        item_type = getattr(item, 'product_type', 'POSTER') or 'POSTER'
         is_bundle = bool(getattr(item, 'is_bundle', False))
+        is_merch = item_type == 'MERCHANDISE'
         if is_bundle:
             bundle_subtotal += line_total
+        elif is_merch:
+            merchandise_subtotal += line_total
         else:
             product_subtotal += line_total
         bulk_savings_total += Decimal(str(getattr(item, 'discount_amount', 0) or 0))
+
+        if is_merch:
+            item_sku = getattr(item, 'merchandise_sku', '') or (item.merchandise_product.sku if item.merchandise_product else '')
+            variant_snap = getattr(item, 'merchandise_variant_snapshot', None) or {}
+            variant_label = ' / '.join(f"{k}: {v}" for k, v in variant_snap.items()) if isinstance(variant_snap, dict) else ''
+            items_list.append({
+                'item_id': item.id,
+                'product_type': 'MERCHANDISE',
+                'title': item.poster_title or (item.merchandise_product.title if item.merchandise_product else 'Merchandise'),
+                'bengali_title': '',
+                'sku': item_sku,
+                'size': variant_label or item.size or 'Standard',
+                'dimensions': '',
+                'is_framed': False,
+                'frame_type': 'None',
+                'materials_snapshot': '',
+                'collection_name': '',
+                'is_bundle': False,
+                'bundle_item_count': 0,
+                'bundle_products': [],
+                'pricing_mode': 'MERCHANDISE',
+                'quantity': item.quantity,
+                'regular_unit_price': float(item.regular_unit_price) if getattr(item, 'regular_unit_price', None) is not None else float(item.price),
+                'unit_price': float(item.price),
+                'applied_tier_label': variant_label or 'Merchandise',
+                'bulk_savings': float(getattr(item, 'discount_amount', 0) or 0),
+                'line_total': float(line_total),
+            })
+            continue
 
         poster_sku = getattr(item.poster, 'sku', '') if item.poster else ''
         if not poster_sku and item.poster_id:
@@ -51,6 +85,7 @@ def get_invoice_data(order):
 
         items_list.append({
             'item_id': item.id,
+            'product_type': 'COLLECTION' if is_bundle else 'POSTER',
             'title': item.poster_title or (item.poster.title if item.poster else 'Art Print Poster'),
             'bengali_title': getattr(item.poster, 'bengali_title', '') if (item.poster and not is_bundle) else '',
             'sku': '' if is_bundle else poster_sku,
@@ -172,6 +207,7 @@ def get_invoice_data(order):
         'items': items_list,
         'financials': {
             'product_subtotal': float(product_subtotal),
+            'merchandise_subtotal': float(merchandise_subtotal),
             'bundle_subtotal': float(bundle_subtotal),
             'subtotal': float(items_subtotal),
             'bulk_savings': float(bulk_savings_total),

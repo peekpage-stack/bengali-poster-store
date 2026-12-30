@@ -5,6 +5,9 @@ from django.conf.urls.static import static
 from django.http import JsonResponse
 from . import health
 from apps.site_content import seo_views
+from apps.products.views import PublicCalculatePriceView
+from apps.merchandise.views import UnifiedHomepageProductsView
+from apps.merchandise.unified_views import UnifiedProductListView
 from apps.orders.razorpay_views import (
     create_razorpay_order,
     verify_razorpay_payment,
@@ -43,8 +46,23 @@ urlpatterns = [
     # Customer Authentication endpoints (Register, Login, Profile)
     path('api/auth/', include('apps.accounts.urls')),
 
+    # Unified Product Listing API (Posters + Merchandise normalized & paginated)
+    path('api/products/unified/', UnifiedProductListView.as_view(), name='unified-products-list'),
+
     # Product Catalog endpoints (Public viewing and Admin management)
     path('api/products/', include('apps.products.urls')),
+
+    # Unified Pricing Calculation endpoint (Single Source of Truth)
+    path('api/pricing/calculate/', PublicCalculatePriceView.as_view(), name='unified-pricing-calculate'),
+
+    # Unified Homepage Discovery endpoint (Posters, Merchandise & Collections)
+    path('api/homepage/products/', UnifiedHomepageProductsView.as_view(), name='unified-homepage-products'),
+
+    # Merchandise Marketplace endpoints (Public)
+    path('api/merchandise/', include('apps.merchandise.urls')),
+
+    # Admin Portal - Merchandise Marketplace Management & Homepage Config
+    path('api/admin-portal/merchandise/', include('apps.merchandise.admin_urls')),
 
     # Order Fulfillment endpoints (Checkout, User history, Admin updates)
     path('api/orders/', include('apps.orders.urls')),
