@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Bell, Menu, Plus, Store } from 'lucide-react';
+import { Bell, Clock, Menu, Plus, Store } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import notificationApi from '../services/notificationApi';
-import { useAdminAuth } from '../context/AdminAuthContext';
+import { formatSessionDuration, useAdminAuth } from '../context/AdminAuthContext';
 
 export default function Header({ onMenu }) {
-  const { admin } = useAdminAuth();
+  const { admin, remainingSeconds, warningLevel } = useAdminAuth();
   const [unreadCount, setUnreadCount] = useState(0);
   const customerFrontendUrl = import.meta.env.VITE_CUSTOMER_FRONTEND_URL
     || (import.meta.env.DEV ? 'http://localhost:5173' : null);
@@ -38,6 +38,25 @@ export default function Header({ onMenu }) {
       <button onClick={onMenu} className="lg:hidden" aria-label="Open menu"><Menu size={22} /></button>
       <p className="hidden text-sm text-muted lg:block">Kolkata studio · {new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</p>
       <div className="flex items-center gap-2">
+        {remainingSeconds !== null && (
+          <div
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold tabular-nums transition-colors ${
+              warningLevel === '1m'
+                ? 'border-red-300 bg-red-50 text-red-800'
+                : warningLevel === '5m'
+                  ? 'border-orange-300 bg-orange-50 text-orange-800'
+                  : warningLevel === '15m'
+                    ? 'border-amber-300 bg-amber-50 text-amber-800'
+                    : 'border-line bg-paper text-ink'
+            }`}
+            title="Time remaining before automatic logout due to inactivity"
+            aria-live="off"
+          >
+            <Clock size={13} className="shrink-0 opacity-80" />
+            <span className="hidden sm:inline">Admin Session:</span>
+            <span className="font-mono">{formatSessionDuration(remainingSeconds)}</span>
+          </div>
+        )}
         {admin?.admin_role === 'super_admin' || admin?.permissions?.includes('notifications') ? <Link
           to="/notifications"
           className="relative inline-flex items-center justify-center rounded-lg border border-line bg-paper p-2 text-ink hover:bg-sand transition-colors"

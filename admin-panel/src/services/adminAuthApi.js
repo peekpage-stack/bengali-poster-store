@@ -22,6 +22,11 @@ export const adminAuthApi = {
     return response.data;
   },
 
+  async recordActivity() {
+    const response = await api.post('/admin-portal/session/activity/');
+    return response.data;
+  },
+
   async logout() {
     await api.post('/admin-portal/logout/');
   },

@@ -102,7 +102,7 @@ class PublicPosterPurchaseOptionsView(APIView):
             return Response({'error': 'Product not found.'}, status=status.HTTP_404_NOT_FOUND)
 
         col_param = request.query_params.get('collection') or request.query_params.get('collection_id')
-        data = build_poster_purchase_options(poster, collection_slug_or_id=col_param)
+        data = build_poster_purchase_options(poster, collection_slug_or_id=col_param, request=request)
         return Response(data, status=status.HTTP_200_OK)
 
 
@@ -329,7 +329,7 @@ class PublicCollectionDetailView(APIView):
                 min_stock = ci.poster.stock
             if poster_data.get('image_url') and len(preview_images) < 6:
                 preview_images.append(poster_data['image_url'])
-            purchase_opts = build_poster_purchase_options(ci.poster, collection_slug_or_id=col.id)
+            purchase_opts = build_poster_purchase_options(ci.poster, collection_slug_or_id=col.id, request=request)
             col_mats = [
                 {'id': m.id, 'name': m.name, 'description': m.description}
                 for m in ci.custom_materials.filter(is_active=True).order_by('display_order', 'name')

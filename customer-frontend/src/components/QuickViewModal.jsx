@@ -4,7 +4,7 @@ import { ArrowRight, Check, Heart, Minus, Plus, ShoppingBag, Sparkles, X, Zap } 
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
-import { FRAME_FINISHES, MAT_OPTIONS, productsApi } from '../services/api';
+import { FRAME_FINISHES, MAT_OPTIONS, productsApi, resolveMediaUrl } from '../services/api';
 import {
   computeMrpDiscount,
   evaluatePosterPricing,
@@ -34,7 +34,8 @@ function QuickViewContent({ product, collectionId = null, collectionName = '', o
   const [added, setAdded] = useState(false);
   const [buyingNow, setBuyingNow] = useState(false);
   const [actionError, setActionError] = useState('');
-  const [imageFailed, setImageFailed] = useState(false);
+  const [failedImageSrc, setFailedImageSrc] = useState(null);
+  const [loadingImageSrc, setLoadingImageSrc] = useState(null);
 
   // Fetch authoritative size & frame pricing options from Django backend
   useEffect(() => {
@@ -168,9 +169,12 @@ function QuickViewContent({ product, collectionId = null, collectionName = '', o
     ? Number(serverQuote.savings)
     : (effectiveIsFramed ? framedPricing.savings : unframedPricing.savings);
 
-  const unframedImg = purchaseOptions?.image_url || product.image;
-  const framedImg = purchaseOptions?.framed_image_url || product.framedImage || unframedImg;
+  const unframedImg = resolveMediaUrl(purchaseOptions?.image_url || product.image || '');
+  const framedImg = resolveMediaUrl(purchaseOptions?.framed_image_url || product.framedImage || '');
+  const hasFramedPreview = Boolean(framedImg);
   const activeDisplayImage = effectiveIsFramed ? framedImg : unframedImg;
+  const imageFailed = Boolean(activeDisplayImage && failedImageSrc === activeDisplayImage);
+  const imageLoading = Boolean(activeDisplayImage && !imageFailed && loadingImageSrc !== activeDisplayImage);
 
   const handleSizeSelect = (size) => {
     setSelectedSizeId(size.id);
@@ -179,7 +183,6 @@ function QuickViewContent({ product, collectionId = null, collectionName = '', o
     const nextMin = getMinOrderQuantity(product, size.id);
     setQuantity((prev) => Math.max(nextMin, prev));
     setActionError('');
-    setImageFailed(false);
   };
 
   const isOutOfStock = product.stock !== undefined && product.stock !== null && Number(product.stock) <= 0;
@@ -203,7 +206,7 @@ function QuickViewContent({ product, collectionId = null, collectionName = '', o
       pricingSource: effectiveCollectionId ? 'COLLECTION' : undefined,
       unitPriceOverride: effectiveCollectionId ? displayUnitPrice : undefined,
       appliedTierLabel: effectiveCollectionName ? `Collection: ${effectiveCollectionName}` : undefined,
-      imageOverride: activeDisplayImage,
+      imageOverride: effectiveIsFramed ? (framedImg || unframedImg) : unframedImg,
       quantity: safeQuantity,
     };
   };
@@ -266,22 +269,40 @@ function QuickViewContent({ product, collectionId = null, collectionName = '', o
         </button>
 
         <div className="grid grid-cols-1 md:grid-cols-12">
-          {/* Left Artwork Frame (switches dynamically between Unframed and Framed image) */}
+          {/* Left Artwork Preview (exact admin-uploaded Unframed or Framed image; ZERO artificial borders) */}
           <div className="flex items-center justify-center bg-surface-container-low p-5 paper-grain sm:p-7 md:col-span-5">
-            <div className={`relative aspect-[3/4] w-full max-w-[260px] overflow-hidden rounded-xl bg-surface-container shadow-gallery transition-all duration-300 ${
-              effectiveIsFramed ? 'border-[6px] border-ink/90 ring-2 ring-gold/40' : 'border border-white/80'
-            }`}>
-              {activeDisplayImage && !imageFailed ? (
-                <img
-                  key={activeDisplayImage}
-                  src={activeDisplayImage}
-                  alt={`${product.imageAlt || product.title}${effectiveIsFramed ? ' (Framed)' : ' (Unframed)'}`}
-                  className="h-full w-full object-cover transition-opacity duration-300"
-                  onError={() => setImageFailed(true)}
-                />
+            <div className="relative aspect-[3/4] w-full max-w-[280px] overflow-hidden rounded-xl bg-surface-container shadow-gallery">
+              {effectiveIsFramed && !hasFramedPreview ? (
+                <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-5 text-center">
+                  <p className="font-label text-xs font-semibold text-on-surface">
+                    Framed product preview is currently unavailable.
+                  </p>
+                  <p className="font-label text-[10px] text-on-surface-variant">
+                    Your selected framed price still applies.
+                  </p>
+                </div>
+              ) : activeDisplayImage && !imageFailed ? (
+                <>
+                  {imageLoading && (
+                    <div className="absolute inset-0 flex items-center justify-center bg-surface-container animate-pulse" aria-hidden="true">
+                      <span className="font-label text-[11px] text-on-surface-variant">Loading preview…</span>
+                    </div>
+                  )}
+                  <img
+                    key={activeDisplayImage}
+                    src={activeDisplayImage}
+                    alt={`${product.imageAlt || product.title}${effectiveIsFramed ? ' (Framed)' : ' (Unframed)'}`}
+                    className={`h-full w-full object-contain transition-opacity duration-300 ${imageLoading ? 'opacity-0' : 'opacity-100'}`}
+                    onLoad={() => setLoadingImageSrc(activeDisplayImage)}
+                    onError={() => {
+                      setFailedImageSrc(activeDisplayImage);
+                      setLoadingImageSrc(activeDisplayImage);
+                    }}
+                  />
+                </>
               ) : (
                 <div className="flex h-full w-full items-center justify-center px-4 text-center text-xs text-on-surface-variant">
-                  Artwork unavailable
+                  {effectiveIsFramed ? 'Framed product preview is currently unavailable.' : 'Artwork unavailable'}
                 </div>
               )}
               <span className="absolute bottom-2.5 right-2.5 rounded-full bg-ink/80 px-2.5 py-0.5 font-label text-[9px] font-bold uppercase tracking-wider text-white backdrop-blur-sm">
@@ -426,7 +447,7 @@ function QuickViewContent({ product, collectionId = null, collectionName = '', o
                         type="button"
                         role="radio"
                         aria-checked={!effectiveIsFramed}
-                        onClick={() => { setIsFramed(false); setImageFailed(false); }}
+                        onClick={() => setIsFramed(false)}
                         className={`rounded-xl border px-3 py-2.5 text-left transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                           !effectiveIsFramed
                             ? 'border-primary bg-primary/10 text-on-surface ring-1 ring-primary'
@@ -444,7 +465,7 @@ function QuickViewContent({ product, collectionId = null, collectionName = '', o
                         type="button"
                         role="radio"
                         aria-checked={effectiveIsFramed}
-                        onClick={() => { setIsFramed(true); setImageFailed(false); }}
+                        onClick={() => setIsFramed(true)}
                         className={`rounded-xl border px-3 py-2.5 text-left transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                           effectiveIsFramed
                             ? 'border-primary bg-primary/10 text-on-surface ring-1 ring-primary'

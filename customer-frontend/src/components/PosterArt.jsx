@@ -1,13 +1,11 @@
-// Printed-paper placeholder. Pass a real `product.image` and it renders the photo instead.
-export default function PosterArt({ product, frame = 'none', className = '' }) {
+// Printed-paper placeholder. Renders the uploaded product image without any artificial frame border.
+export default function PosterArt({ product, className = '' }) {
   const [a, b] = product.tone || ['#3a302a', '#c2652a'];
-  const frameClass =
-    frame === 'teak' ? 'border-[10px] border-[#6b4426]' : frame === 'oak' ? 'border-[10px] border-[#1f1b18]' : '';
 
   return (
-    <div className={`relative aspect-[3/4] w-full overflow-hidden bg-paper ${frameClass} ${className}`}>
+    <div className={`relative aspect-[3/4] w-full overflow-hidden bg-paper ${className}`}>
       {product.image ? (
-        <img src={product.image} alt={product.title} loading="lazy" className="h-full w-full object-cover" />
+        <img src={product.image} alt={product.title} loading="lazy" className="h-full w-full object-contain" />
       ) : (
         <div
           role="img"

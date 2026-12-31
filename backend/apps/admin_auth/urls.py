@@ -12,6 +12,7 @@ from .views import (
     AdminCsrfTokenView,
     AdminLoginView,
     AdminLogoutView,
+    AdminSessionActivityView,
     AdminVerifyTokenView,
 )
 from .management_views import (
@@ -30,6 +31,7 @@ urlpatterns = [
 
     # Verify session token: called by React admin panel on initial render
     path('verify/', AdminVerifyTokenView.as_view(), name='admin_verify_token'),
+    path('session/activity/', AdminSessionActivityView.as_view(), name='admin_session_activity'),
     path('logout/', AdminLogoutView.as_view(), name='admin_logout'),
     path('profile/', AdminProfileView.as_view(), name='admin_profile'),
     path('profile/password/', AdminProfilePasswordView.as_view(), name='admin_profile_password'),

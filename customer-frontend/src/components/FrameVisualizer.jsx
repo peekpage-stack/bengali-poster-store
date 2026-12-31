@@ -47,7 +47,7 @@ export default function FrameVisualizer({
   const [zoomOrigin, setZoomOrigin] = useState('50% 50%');
   const [isMagnified, setIsMagnified] = useState(false);
   const [failedImageSrc, setFailedImageSrc] = useState(null);
-  const displayImage = isFramed && product?.framedImage ? product.framedImage : product?.image;
+  const displayImage = isFramed ? (product?.framedImage || '') : (product?.image || '');
   const imageFailed = Boolean(displayImage && failedImageSrc === displayImage);
 
   useEffect(() => {
@@ -87,7 +87,7 @@ export default function FrameVisualizer({
       />
     ) : (
       <div className={`${className} flex items-center justify-center bg-surface-container px-4 text-center text-xs text-on-surface-variant`}>
-        Artwork unavailable
+        {isFramed ? 'Framed product preview is currently unavailable.' : 'Artwork unavailable'}
       </div>
     )
   );
@@ -160,11 +160,13 @@ export default function FrameVisualizer({
 
           <div
             key={selectedSize.id}
-            className="relative overflow-hidden rounded-[3px] bg-surface-container-lowest p-[4px] sm:p-[6px] shadow-gallery ring-1 ring-black/10 animate-price-pop"
+            className={`relative overflow-hidden rounded-[3px] shadow-gallery animate-price-pop ${
+              isFramed ? 'bg-surface-container' : 'bg-surface-container-lowest p-[4px] sm:p-[6px] ring-1 ring-black/10'
+            }`}
           >
             <div className="group relative aspect-[3/4] w-full overflow-hidden bg-surface-container">
               {renderPosterImage(
-                'h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.03]',
+                'h-full w-full object-contain transition-transform duration-700 ease-out group-hover:scale-[1.03]',
                 product.title,
               )}
 
@@ -329,7 +331,7 @@ export default function FrameVisualizer({
               onClick={() => setIsMagnified((v) => !v)}
             >
               {renderPosterImage(
-                'h-full w-full object-cover transition-transform duration-300 ease-out',
+                'h-full w-full object-contain transition-transform duration-300 ease-out',
                 `${product.title} close-up`,
                 false,
                 {
@@ -344,7 +346,7 @@ export default function FrameVisualizer({
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-label text-on-surface-variant">
               <span>Size preview: <strong className="text-on-surface">{selectedSize.name}</strong> ({selectedSize.dimensions})</span>
-              <span className="text-[11px]">Unframed poster print · Colours may vary slightly across screens</span>
+              <span className="text-[11px]">{isFramed ? 'Admin-uploaded framed photo' : 'Unframed poster print'} · Colours may vary slightly across screens</span>
             </div>
           </div>
         </div>

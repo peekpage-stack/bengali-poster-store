@@ -4,6 +4,7 @@ import { useAdminAuth } from './context/AdminAuthContext';
 import { OrderDeletionProvider } from './context/OrderDeletionContext.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import Header from './components/Header.jsx';
+import AdminSessionWarning from './components/AdminSessionWarning.jsx';
 import AdminLogin from './pages/AdminLogin.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import ProductManager from './pages/ProductManager.jsx';
@@ -39,6 +40,7 @@ function Protected() {
         <Sidebar open={menuOpen} onClose={() => setMenuOpen(false)} />
         <div className="flex min-w-0 flex-col">
           <Header onMenu={() => setMenuOpen(true)} />
+          <AdminSessionWarning />
           <main className="flex-1 px-5 py-8 md:px-8"><Outlet /></main>
         </div>
       </div>

@@ -579,10 +579,28 @@ def duplicate_pricing_profile(source: GlobalPricingProfile, new_name: Optional[s
 # Unified Customer-Facing Purchase Options & Authoritative Price Resolver
 # ============================================================================
 
+def _resolve_abs_url(file_field, request=None):
+    if not file_field:
+        return ''
+    try:
+        url = file_field.url
+    except ValueError:
+        return ''
+    if not url:
+        return ''
+    if request is not None and not str(url).startswith(('http://', 'https://')):
+        try:
+            return request.build_absolute_uri(url)
+        except Exception:
+            return url
+    return url
+
+
 def build_poster_purchase_options(
     poster: Poster,
     *,
     collection_slug_or_id: Optional[Any] = None,
+    request: Any = None,
 ) -> Dict[str, Any]:
     """
     Returns complete, backend-authoritative purchasing options for a product:
@@ -813,16 +831,8 @@ def build_poster_purchase_options(
             for m in collection_item.custom_materials.filter(is_active=True).order_by('display_order', 'name')
         ]
 
-    normal_img_url = ''
-    framed_img_url = ''
-    try:
-        normal_img_url = poster.image.url if poster.image else ''
-    except ValueError:
-        normal_img_url = ''
-    try:
-        framed_img_url = poster.framed_image.url if getattr(poster, 'framed_image', None) else ''
-    except ValueError:
-        framed_img_url = ''
+    normal_img_url = _resolve_abs_url(poster.image, request=request)
+    framed_img_url = _resolve_abs_url(getattr(poster, 'framed_image', None), request=request)
 
     return {
         'poster_id': poster.id,

@@ -60,7 +60,11 @@ api.interceptors.response.use(
       return Promise.reject(error);
     }
 
-    if (status === 401 && !/\/admin-portal\/login\/?$/.test(requestUrl)) {
+    const detailMsg = String(error.response?.data?.detail || '');
+    const isAuthExpiredForbidden = status === 403 && (
+      /session expired|no longer active|no longer authorized|authorization token is missing|invalid admin token/i.test(detailMsg)
+    );
+    if ((status === 401 || isAuthExpiredForbidden) && !/\/admin-portal\/login\/?$/.test(requestUrl)) {
       clearLegacyAdminStorage();
       window.dispatchEvent(new Event('admin:unauthorized'));
     }

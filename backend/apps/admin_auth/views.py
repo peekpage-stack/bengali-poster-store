@@ -12,6 +12,7 @@ from datetime import datetime, timezone, timedelta
 import hashlib
 from io import StringIO
 import logging
+import uuid
 from zoneinfo import ZoneInfo
 import bcrypt
 import jwt
@@ -40,6 +41,34 @@ from apps.accounts.throttles import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _build_admin_access_token(admin, *, issued_at, expires_at, session_id=None):
+    token_version = admin.get('token_version', 0)
+    payload = {
+        'username': admin['username'],
+        'role': 'admin',
+        'token_type': 'admin_access',
+        'token_version': token_version,
+        'iss': 'peekpage-admin-auth',
+        'aud': 'peekpage-admin-api',
+        'exp': expires_at,
+        'iat': issued_at,
+    }
+    if session_id:
+        payload['sid'] = session_id
+    return jwt.encode(payload, settings.ADMIN_JWT_SIGNING_KEY, algorithm='HS256')
+
+
+def _session_payload(expires_at, server_time=None):
+    now = server_time or datetime.now(timezone.utc)
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    return {
+        'session_expires_at': expires_at.isoformat(),
+        'server_time': now.isoformat(),
+        'inactivity_timeout_seconds': int(settings.ADMIN_ACCESS_TOKEN_LIFETIME_MINUTES * 60),
+    }
 
 
 def _set_admin_access_cookie(response, token):
@@ -273,31 +302,41 @@ class AdminLoginView(APIView):
         cache.delete(f'admin_auth:lock:{digest}')
         cache.delete(f'admin_auth:streak:{digest}')
 
+        now_utc = datetime.now(timezone.utc).replace(microsecond=0)
+        expires_at = now_utc + timedelta(minutes=settings.ADMIN_ACCESS_TOKEN_LIFETIME_MINUTES)
+        session_id = uuid.uuid4().hex
+
+        if '_id' in admin:
+            try:
+                admin_col.update_one(
+                    {'_id': admin['_id']},
+                    {'$set': {
+                        'active_session_id': session_id,
+                        'session_last_activity_at': now_utc,
+                        'session_expires_at': expires_at,
+                    }},
+                )
+            except PyMongoError:
+                logger.warning('Could not persist MongoDB admin inactivity expiry metadata.')
+
         # Log this successful login into MongoDB audit logs
         logs_col = get_admin_logs_collection()
         logs_col.insert_one({
             'admin': username,
             'action': 'LOGIN',
-            'timestamp': datetime.now(timezone.utc)
+            'timestamp': now_utc
         })
 
-        token_version = admin.get('token_version', 0)
-        payload = {
-            'username': admin['username'],
-            'role': 'admin',
-            'token_type': 'admin_access',
-            'token_version': token_version,
-            'iss': 'peekpage-admin-auth',
-            'aud': 'peekpage-admin-api',
-            'exp': datetime.now(timezone.utc) + timedelta(
-                minutes=settings.ADMIN_ACCESS_TOKEN_LIFETIME_MINUTES,
-            ),
-            'iat': datetime.now(timezone.utc),
-        }
-        token = jwt.encode(payload, settings.ADMIN_JWT_SIGNING_KEY, algorithm='HS256')
+        token = _build_admin_access_token(
+            admin,
+            issued_at=now_utc,
+            expires_at=expires_at,
+            session_id=session_id,
+        )
 
         response = Response({
             'message': 'Admin login successful',
+            **_session_payload(expires_at, now_utc),
             'admin': {
                 'username': admin['username'],
                 'role': admin.get('role', 'admin'),
@@ -314,13 +353,19 @@ class AdminVerifyTokenView(APIView):
     Validates token integrity during browser reloads on the Admin Panel.
     Method: GET
     Authenticates with the HttpOnly administrator access cookie.
+    NOTE: Does NOT reset the inactivity timeout.
     """
     authentication_classes = []
     permission_classes = [IsMongoDBAdminAuthenticated]
 
     def get(self, request):
+        now_utc = datetime.now(timezone.utc).replace(microsecond=0)
+        expires_at = getattr(request, 'admin_session_expires_at', None) or (
+            now_utc + timedelta(minutes=settings.ADMIN_ACCESS_TOKEN_LIFETIME_MINUTES)
+        )
         return Response({
             'valid': True,
+            **_session_payload(expires_at, now_utc),
             'username': request.admin_user.get('username'),
             'role': request.admin_user.get('role', 'admin'),
             'admin_role': get_admin_role_id(request.admin_user),
@@ -331,6 +376,75 @@ class AdminVerifyTokenView(APIView):
         }, status=status.HTTP_200_OK)
 
 
+class AdminSessionActivityView(APIView):
+    """
+    POST /api/admin-portal/session/activity/
+    Extends an ACTIVE (non-expired) admin session after genuine admin interaction
+    or clicking "Continue Working". Background polling must NEVER call this endpoint.
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+
+    def post(self, request):
+        admin = request.admin_user
+        payload = getattr(request, 'admin_token_payload', {}) or {}
+        now_utc = datetime.now(timezone.utc).replace(microsecond=0)
+        current_expiry = getattr(request, 'admin_session_expires_at', None)
+
+        if current_expiry is None or now_utc >= current_expiry:
+            return _clear_admin_access_cookie(Response(
+                {'detail': 'Admin session expired due to inactivity. Please log in again.'},
+                status=status.HTTP_401_UNAUTHORIZED,
+            ))
+
+        new_expiry = now_utc + timedelta(minutes=settings.ADMIN_ACCESS_TOKEN_LIFETIME_MINUTES)
+        session_id = payload.get('sid') if isinstance(payload.get('sid'), str) else None
+        if not session_id:
+            session_id = uuid.uuid4().hex
+
+        update_filter = {
+            '_id': admin['_id'],
+            'role': {'$in': ['admin', 'superadmin']},
+            'token_version': admin.get('token_version', 0),
+        }
+        if isinstance(admin.get('active_session_id'), str) and payload.get('sid'):
+            update_filter['active_session_id'] = payload['sid']
+        if isinstance(admin.get('session_expires_at'), datetime):
+            update_filter['session_expires_at'] = {'$gt': now_utc}
+
+        try:
+            result = get_admin_collection().update_one(
+                update_filter,
+                {'$set': {
+                    'active_session_id': session_id,
+                    'session_last_activity_at': now_utc,
+                    'session_expires_at': new_expiry,
+                }},
+            )
+            if getattr(result, 'matched_count', 1) == 0:
+                return _clear_admin_access_cookie(Response(
+                    {'detail': 'Admin session expired due to inactivity. Please log in again.'},
+                    status=status.HTTP_401_UNAUTHORIZED,
+                ))
+        except PyMongoError:
+            return Response(
+                {'detail': 'Administrator authentication is temporarily unavailable.'},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        new_token = _build_admin_access_token(
+            admin,
+            issued_at=now_utc,
+            expires_at=new_expiry,
+            session_id=session_id,
+        )
+        response = Response({
+            'valid': True,
+            **_session_payload(new_expiry, now_utc),
+        }, status=status.HTTP_200_OK)
+        return _set_admin_access_cookie(response, new_token)
+
+
 class AdminLogoutView(APIView):
     authentication_classes = []
     permission_classes = [IsMongoDBAdminAuthenticated]
@@ -339,7 +453,14 @@ class AdminLogoutView(APIView):
         admin = request.admin_user
         result = get_admin_collection().update_one(
             {'_id': admin['_id'], 'role': {'$in': ['admin', 'superadmin']}},
-            {'$inc': {'token_version': 1}},
+            {
+                '$inc': {'token_version': 1},
+                '$unset': {
+                    'active_session_id': '',
+                    'session_last_activity_at': '',
+                    'session_expires_at': '',
+                },
+            },
         )
         if result.modified_count != 1:
             return _clear_admin_access_cookie(Response(

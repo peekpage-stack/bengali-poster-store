@@ -12,6 +12,24 @@ import {
 
 // Base API URL — configure VITE_API_URL in customer-frontend/.env
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000/api';
+const MEDIA_ORIGIN = (() => {
+  try {
+    return new URL(API_BASE_URL, typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:8000').origin;
+  } catch {
+    return '';
+  }
+})();
+
+export function resolveMediaUrl(url) {
+  if (!url || typeof url !== 'string') return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  if (/^(https?:|data:|blob:)/i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('/')) {
+    return MEDIA_ORIGIN ? `${MEDIA_ORIGIN}${trimmed}` : trimmed;
+  }
+  return MEDIA_ORIGIN ? `${MEDIA_ORIGIN}/${trimmed}` : trimmed;
+}
 
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
@@ -215,8 +233,9 @@ export function adaptProduct(poster) {
     ? poster.base_price
     : parseFloat(poster.base_price) || 0;
 
-  // Image handling: prioritize backend-provided image_url, then relative image URI
-  const image = poster.image_url || poster.image || null;
+  // Image handling: prioritize backend-provided image_url, normalize relative /media/ paths
+  const image = resolveMediaUrl(poster.image_url || poster.image || null);
+  const framedImage = resolveMediaUrl(poster.framed_image_url || poster.framed_image || null);
 
   const category = poster.category || 'Classic Cinema';
   const categoryDisplay = poster.category_display || category;
@@ -240,7 +259,7 @@ export function adaptProduct(poster) {
     categories: Array.isArray(poster.categories) ? poster.categories.map(Number) : [],
     categoryDetails: Array.isArray(poster.category_details) ? poster.category_details : [],
     image,
-    framedImage: poster.framed_image_url || poster.framed_image || null,
+    framedImage,
     hoverImage: image, // Single primary artwork image from backend
     price,
     startingPrice,

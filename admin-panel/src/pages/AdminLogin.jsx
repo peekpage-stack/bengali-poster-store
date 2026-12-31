@@ -4,7 +4,17 @@ import { useAdminAuth } from '../context/AdminAuthContext';
 import InteractiveCaptcha from '../components/InteractiveCaptcha.jsx';
 
 export default function AdminLogin() {
-  const { admin, login } = useAdminAuth();
+  const { admin, login, logoutReason } = useAdminAuth();
+  const hasRecoverableDrafts = (() => {
+    try {
+      for (let i = 0; i < sessionStorage.length; i += 1) {
+        if (sessionStorage.key(i)?.startsWith('peekpage_draft_')) return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  })();
   const navigate = useNavigate();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -55,6 +65,17 @@ export default function AdminLogin() {
         <p className="font-bangla text-sm text-terracotta">অ্যাডমিন কন্ট্রোল</p>
         <h1 className="mt-1 text-4xl">PeekPage Studio</h1>
         <p className="mt-1 text-sm text-muted">Administrator sign-in</p>
+
+        {logoutReason === 'expired' && !error && (
+          <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs font-semibold text-amber-900" role="status">
+            Your admin session expired due to inactivity. Please sign in again.
+            {hasRecoverableDrafts && (
+              <span className="mt-1 block font-normal">
+                Recoverable local form drafts are preserved in this browser tab.
+              </span>
+            )}
+          </div>
+        )}
 
         {error && (
           <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-700" role="alert">

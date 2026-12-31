@@ -71,8 +71,31 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
   const [fieldErrors, setFieldErrors] = useState({});
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const draftKey = `peekpage_draft_poster_${product?.id ?? 'new'}`;
+  const [draftDirty, setDraftDirty] = useState(false);
+  const [availableDraft, setAvailableDraft] = useState(() => {
+    try {
+      const raw = sessionStorage.getItem(`peekpage_draft_poster_${product?.id ?? 'new'}`);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
   const fileRef = useRef(null);
   const framedFileRef = useRef(null);
+
+  // Persist unsaved text edits safely inside sessionStorage so a timeout never discards work
+  useEffect(() => {
+    if (!draftDirty) return;
+    try {
+      sessionStorage.setItem(draftKey, JSON.stringify({
+        form,
+        savedAt: new Date().toISOString(),
+      }));
+    } catch {
+      // Storage may be unavailable or full.
+    }
+  }, [draftKey, draftDirty, form]);
 
   // Dynamic size & bulk pricing configuration (loaded from backend, never hardcoded)
   const [pricingMode, setPricingMode] = useState(product?.pricingMode || 'STANDARD');
@@ -213,6 +236,7 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
 
   const set = (key) => (event) => {
     const value = event.target.value;
+    setDraftDirty(true);
     setForm((current) => ({ ...current, [key]: value }));
     setFieldErrors((current) => ({ ...current, [key]: undefined }));
   };
@@ -372,6 +396,12 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
         framedImageFile: framedImageFile || undefined,
         framedImageRemoved,
       });
+      try {
+        sessionStorage.removeItem(draftKey);
+      } catch {
+        // Ignore storage cleanup errors.
+      }
+      setDraftDirty(false);
     } catch (saveError) {
       const respWarnings = saveError?.response?.data?.warnings;
       if (Array.isArray(respWarnings)) {
@@ -395,10 +425,39 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
         <div className="mb-6 flex items-center justify-between border-b border-line pb-4">
           <div>
             <h2 className="text-2xl sm:text-3xl">{product ? 'Edit poster' : 'Add a new poster'}</h2>
-            <p className="text-xs text-muted mt-0.5">Manage poster details, pricing, inventory, and single image.</p>
+            <p className="text-xs text-muted mt-0.5">Manage poster details, pricing, inventory, and unframed/framed images.</p>
           </div>
           <button type="button" onClick={onClose} aria-label="Close" disabled={saving} className="text-muted hover:text-ink"><X size={22} /></button>
         </div>
+
+        {availableDraft?.form && !draftDirty && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950" role="status">
+            <span>A local unsaved draft was preserved in this browser tab.</span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setForm((curr) => ({ ...curr, ...availableDraft.form }));
+                  setDraftDirty(true);
+                  setAvailableDraft(null);
+                }}
+                className="btn btn-primary btn-sm !h-7 text-[11px]"
+              >
+                Restore Draft
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  try { sessionStorage.removeItem(draftKey); } catch { /* ignore */ }
+                  setAvailableDraft(null);
+                }}
+                className="btn btn-outline btn-sm !h-7 text-[11px]"
+              >
+                Discard
+              </button>
+            </div>
+          </div>
+        )}
 
         {error && (
           <div className="mb-5 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700" role="alert">
@@ -410,12 +469,12 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
           {/* CRITICAL IMAGE COLUMN: Exactly ONE image */}
           <div className="flex flex-col gap-3">
             <div>
-              <span className="label">Poster Image (Single)</span>
-              <p className="text-[11px] text-muted mb-2">Each poster has exactly one image. Max 10 MB (JPG, PNG, WebP).</p>
+              <span className="label">Image 1 — Unframed Poster Image</span>
+              <p className="text-[11px] text-muted mb-2">Shown when customers select Unframed. Max 10 MB (JPG, PNG, WebP).</p>
 
               {preview ? (
                 <div className="relative aspect-[3/4] w-full overflow-hidden rounded-lg border border-line bg-white shadow-xs group">
-                  <img src={preview} alt={form.imageAlt || form.title || 'Poster preview'} className="h-full w-full object-cover" />
+                  <img src={preview} alt={form.imageAlt || form.title || 'Poster preview'} className="h-full w-full object-contain" />
                   <div className="absolute inset-0 bg-ink/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2 p-2">
                     <button
                       type="button"
@@ -490,14 +549,14 @@ export default function ProductModal({ product, categories = DEFAULT_CATEGORIES,
               />
             </div>
 
-            {/* OPTIONAL ADDITIONAL FRAMED POSTER IMAGE */}
+            {/* IMAGE 2: OPTIONAL FRAMED PRODUCT IMAGE */}
             <div className="pt-3 border-t border-line/60">
-              <span className="label">Framed Poster Image (Optional)</span>
-              <p className="text-[11px] text-muted mb-2">Shown automatically when a customer selects &ldquo;With Frame&rdquo;.</p>
+              <span className="label">Framed Product Image</span>
+              <p className="text-[11px] text-muted mb-2">Optional. Upload the actual photo showing the poster with its frame. No artificial frame border is generated. Shown when a customer selects Framed.</p>
 
               {framedPreview ? (
                 <div className="relative aspect-[3/4] w-full overflow-hidden rounded-lg border border-line bg-white shadow-xs group">
-                  <img src={framedPreview} alt="Framed poster preview" className="h-full w-full object-cover" />
+                  <img src={framedPreview} alt="Framed product preview" className="h-full w-full object-contain" />
                   <div className="absolute inset-0 bg-ink/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2 p-2">
                     <button
                       type="button"

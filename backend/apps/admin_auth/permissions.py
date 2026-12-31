@@ -5,6 +5,7 @@ Validates HttpOnly administrator cookies sent from the React Admin Panel.
 Bypasses the default Django ORM auth table and confirms validity against MongoDB.
 """
 
+from datetime import datetime, timezone
 import jwt
 from django.conf import settings
 from pymongo.errors import PyMongoError
@@ -81,17 +82,45 @@ class IsMongoDBAdminAuthenticated(BasePermission):
             ):
                 raise AuthenticationFailed('Admin account is missing or no longer authorized.')
 
+            # Server-side inactivity expiry enforcement (NEVER extended by polling/GET requests)
+            now_utc = datetime.now(timezone.utc)
+            token_exp_dt = datetime.fromtimestamp(payload['exp'], tz=timezone.utc)
+            token_sid = payload.get('sid')
+            stored_sid = admin_user.get('active_session_id')
+            stored_expiry = admin_user.get('session_expires_at')
+            if isinstance(stored_expiry, datetime):
+                if stored_expiry.tzinfo is None:
+                    stored_expiry = stored_expiry.replace(tzinfo=timezone.utc)
+            else:
+                stored_expiry = None
+
+            if isinstance(token_sid, str) and token_sid and isinstance(stored_sid, str) and stored_sid:
+                if token_sid != stored_sid:
+                    raise AuthenticationFailed('Admin session is no longer active. Please log in again.')
+                effective_expiry = min(token_exp_dt, stored_expiry) if stored_expiry else token_exp_dt
+            else:
+                effective_expiry = stored_expiry if (stored_expiry and not token_sid) else token_exp_dt
+
+            if now_utc >= effective_expiry:
+                raise AuthenticationFailed('Admin session expired due to inactivity. Please log in again.')
+
             if request.method not in ('GET', 'HEAD', 'OPTIONS', 'TRACE'):
                 SessionAuthentication().enforce_csrf(request)
 
             request.admin_user = admin_user
+            request.admin_token_payload = payload
+            request.admin_session_expires_at = effective_expiry
             role_id = get_admin_role_id(admin_user)
             admin_role = get_role(role_id)
             if not admin_role:
                 raise AuthenticationFailed('Administrator role is no longer available.')
             request.admin_role = admin_role
             is_auth_endpoint = request.path.startswith(
-                ('/api/admin-portal/verify', '/api/admin-portal/logout')
+                (
+                    '/api/admin-portal/verify',
+                    '/api/admin-portal/logout',
+                    '/api/admin-portal/session/',
+                )
             )
             is_undo_endpoint = request.path.startswith('/api/admin-portal/undo')
             if (
@@ -177,6 +206,6 @@ class IsMongoDBAdminAuthenticated(BasePermission):
             return 'products'
         if path.startswith('/api/admin-portal/undo'):
             return None
-        if path.startswith('/api/admin-portal/verify') or path.startswith('/api/admin-portal/logout'):
+        if path.startswith('/api/admin-portal/verify') or path.startswith('/api/admin-portal/logout') or path.startswith('/api/admin-portal/session'):
             return None
         return None

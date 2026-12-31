@@ -129,7 +129,7 @@ else:
     )
 ADMIN_ACCESS_TOKEN_LIFETIME_MINUTES = env_int(
     'ADMIN_ACCESS_TOKEN_LIFETIME_MINUTES',
-    30,
+    90,
     minimum=5,
     maximum=240,
 )
