@@ -74,9 +74,19 @@ class PublicPosterListView(generics.ListAPIView):
     def get_serializer_context(self):
         context = super().get_serializer_context()
         try:
-            context['global_grouped'] = _load_global_tiers_by_size(include_inactive=False)
+            from apps.merchandise.unified_views import _build_profile_cache
+            profile_cache = _build_profile_cache()
+            context['profile_cache'] = profile_cache
+            context['global_grouped'] = (
+                profile_cache['default']['tiers_map']
+                if profile_cache.get('default')
+                else _load_global_tiers_by_size(include_inactive=False)
+            )
         except Exception:
-            context['global_grouped'] = None
+            try:
+                context['global_grouped'] = _load_global_tiers_by_size(include_inactive=False)
+            except Exception:
+                context['global_grouped'] = None
         return context
 
     def get_queryset(self):
@@ -168,7 +178,18 @@ class PublicCategoryListView(generics.ListAPIView):
         return context
 
     def get_queryset(self):
-        return Category.objects.filter(is_active=True).order_by('display_order', 'name_en')
+        from django.db.models import Count
+        return (
+            Category.objects.filter(is_active=True)
+            .annotate(
+                annotated_product_count=Count(
+                    'posters',
+                    filter=Q(posters__is_active=True, posters__is_archived=False),
+                    distinct=True,
+                )
+            )
+            .order_by('display_order', 'name_en')
+        )
 
 
 @method_decorator(never_cache, name='dispatch')
@@ -189,9 +210,19 @@ class PublicPosterDetailView(generics.RetrieveAPIView):
     def get_serializer_context(self):
         context = super().get_serializer_context()
         try:
-            context['global_grouped'] = _load_global_tiers_by_size(include_inactive=False)
+            from apps.merchandise.unified_views import _build_profile_cache
+            profile_cache = _build_profile_cache()
+            context['profile_cache'] = profile_cache
+            context['global_grouped'] = (
+                profile_cache['default']['tiers_map']
+                if profile_cache.get('default')
+                else _load_global_tiers_by_size(include_inactive=False)
+            )
         except Exception:
-            context['global_grouped'] = None
+            try:
+                context['global_grouped'] = _load_global_tiers_by_size(include_inactive=False)
+            except Exception:
+                context['global_grouped'] = None
         return context
 
 

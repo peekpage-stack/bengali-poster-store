@@ -4,7 +4,7 @@ import { Heart, Eye, ShoppingBag, Check, Sparkles, Zap } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
-import { evaluatePosterPricing, formatINRPrice, getAvailableSizeOptions } from '../utils/posterPricing';
+import { computeMrpDiscount, evaluatePosterPricing, formatINRPrice, getAvailableSizeOptions } from '../utils/posterPricing';
 
 const ProductCard = memo(function ProductCard({ product, onQuickView = null, collectionSlug = null }) {
   const navigate = useNavigate();
@@ -107,6 +107,13 @@ const ProductCard = memo(function ProductCard({ product, onQuickView = null, col
     e.stopPropagation();
     onQuickView(product);
   };
+
+  const activeDisplayPrice = colMinPrice || minLivePrice;
+  const mrpInfo = computeMrpDiscount(product.mrp, activeDisplayPrice, { allowFree: true });
+  const hasValidMrp = mrpInfo.hasDiscount;
+  const mrpValue = mrpInfo.mrp || 0;
+  const mrpSaveAmt = mrpInfo.discountAmount;
+  const mrpDiscountPct = mrpInfo.discountPercentage;
 
   return (
     <article className="atelier-card group relative flex h-full min-w-0 flex-col overflow-hidden rounded-2xl hover:-translate-y-1">
@@ -220,24 +227,34 @@ const ProductCard = memo(function ProductCard({ product, onQuickView = null, col
           </Link>
         </div>
 
-        {/* Pricing & Quick Add */}
-        <div className="mt-3 flex flex-col gap-2.5 border-t border-surface-container pt-3 sm:mt-4 sm:flex-row sm:items-end sm:justify-between sm:gap-2">
-          <div className="min-w-0">
+          {/* Pricing & Quick Add */}
+        <div className="mt-3 flex flex-col gap-2 border-t border-surface-container pt-3 sm:mt-4">
+          <div className="min-w-0 space-y-0.5">
+            {hasValidMrp && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-label text-[10px] sm:text-[11px] text-on-surface-variant line-through">
+                  MRP: {formatINRPrice(mrpValue)}
+                </span>
+                <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 font-label text-[9px] font-bold uppercase tracking-wider text-emerald-800">
+                  {mrpDiscountPct}% OFF
+                </span>
+              </div>
+            )}
             <div className="flex flex-wrap items-baseline gap-1.5">
               <span className="font-headline text-lg font-semibold leading-none text-on-surface sm:text-2xl">
-                {hasMultipleSizes ? 'From ' : ''}{formatINRPrice(colMinPrice || minLivePrice)}
+                {hasMultipleSizes ? 'From ' : ''}{formatINRPrice(activeDisplayPrice)}
               </span>
-              {product.mrp && product.mrp > (colMinPrice || minLivePrice) && (
-                <span className="font-label text-[10px] line-through text-on-surface-variant">
-                  {formatINRPrice(product.mrp)}
-                </span>
-              )}
               <span className="font-label text-[10px] font-medium text-on-surface-variant">
                 {hasMultipleSizes ? availableOptions.map((o) => o.id).join(' · ') : defaultSizeOption.id}
               </span>
             </div>
+            {hasValidMrp && mrpSaveAmt > 0 && (
+              <span className="block font-label text-[10px] font-semibold text-emerald-700">
+                You Save {formatINRPrice(mrpSaveAmt)}
+              </span>
+            )}
             <span
-              className={`mt-1 block break-words font-label text-[10px] font-semibold ${
+              className={`block break-words font-label text-[10px] font-semibold ${
                 isSpecialPricing ? 'text-gold-dark' : 'text-primary'
               }`}
             >
@@ -249,27 +266,14 @@ const ProductCard = memo(function ProductCard({ product, onQuickView = null, col
             </span>
           </div>
 
-          <div className="flex items-center justify-end gap-1.5 shrink-0">
-            {onQuickView ? (
-              <button
-                type="button"
-                onClick={handleQuickViewClick}
-                aria-label={`Quick view ${product.title}`}
-                title="Quick View"
-                className="flex h-9 w-9 items-center justify-center rounded-xl border border-surface-container bg-surface-container-low text-on-surface transition-colors hover:border-primary/40 hover:bg-surface-container hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:hidden"
-              >
-                <Eye className="h-4 w-4" />
-              </button>
-            ) : (
-              <Link
-                to={productLink}
-                aria-label={`View details for ${product.title}`}
-                title="View Details & Sizes"
-                className="flex h-9 w-9 items-center justify-center rounded-xl border border-surface-container bg-surface-container-low text-on-surface transition-colors hover:border-primary/40 hover:bg-surface-container hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-              >
-                <Eye className="h-4 w-4" />
-              </Link>
-            )}
+          <div className="flex items-center gap-1.5">
+            <Link
+              to={productLink}
+              onClick={(e) => e.stopPropagation()}
+              className="flex-1 inline-flex h-8 sm:h-9 items-center justify-center gap-1 rounded-xl border border-surface-container bg-surface-container-low px-2.5 font-label text-[11px] font-semibold text-on-surface transition-colors hover:border-primary/40 hover:bg-surface-container hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              <span>View Details</span>
+            </Link>
 
             <button
               type="button"
@@ -282,7 +286,7 @@ const ProductCard = memo(function ProductCard({ product, onQuickView = null, col
                     ? `Added ${product.title} to bag`
                     : `Add ${product.title} in ${defaultSizeOption.id} size to bag`
               }
-              className={`btn-atelier-cta flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 font-label text-[11px] font-semibold tracking-wide disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1 sm:flex-initial sm:px-3.5 sm:text-xs ${
+              className={`btn-atelier-cta flex h-8 sm:h-9 flex-1 items-center justify-center gap-1 rounded-xl px-2.5 font-label text-[11px] font-semibold tracking-wide disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1 ${
                 addedNotice ? 'btn-atelier-success' : ''
               }`}
             >
@@ -293,8 +297,8 @@ const ProductCard = memo(function ProductCard({ product, onQuickView = null, col
                 </>
               ) : (
                 <>
-                  <ShoppingBag className="h-3.5 w-3.5" />
-                  <span>{isOutOfStock ? 'Sold Out' : `Add ${defaultSizeOption.id}`}</span>
+                  <ShoppingBag className="h-3.5 w-3.5 shrink-0" />
+                  <span>{isOutOfStock ? 'Sold Out' : 'Add'}</span>
                 </>
               )}
             </button>

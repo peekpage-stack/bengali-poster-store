@@ -421,6 +421,7 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None, merch_pro
     priced_items = []
     subtotal = Decimal('0.00')
     regular_subtotal = Decimal('0.00')
+    total_mrp = Decimal('0.00')
     bulk_savings = Decimal('0.00')
 
     for idx, item in enumerate(items):
@@ -436,8 +437,12 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None, merch_pro
                 m_res = resolve_merchandise_price(mp, variant=mv, quantity=qty, enforce_active=True, enforce_stock=True)
             except MerchandisePricingError as exc:
                 raise CheckoutPricingError(exc.detail, code=exc.code, status_code=exc.status_code) from exc
+            m_mrp_unit = _money(m_res['regular_unit_price']) if m_res['regular_unit_price'] > m_res['unit_price'] else _money(m_res['unit_price'])
+            m_mrp_sub = _money(m_mrp_unit * qty)
+            m_prod_disc = _money(max(Decimal('0.00'), m_mrp_sub - m_res['subtotal']))
             subtotal += m_res['subtotal']
             regular_subtotal += m_res['regular_total']
+            total_mrp += m_mrp_sub
             bulk_savings += m_res['savings']
             priced_items.append({
                 'product_type': 'MERCHANDISE',
@@ -468,6 +473,9 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None, merch_pro
                 'bundle_products_snapshot': [],
                 'quantity': qty,
                 'pricing_mode': 'MERCHANDISE',
+                'mrp_unit_price': m_mrp_unit,
+                'mrp_subtotal': m_mrp_sub,
+                'product_discount': m_prod_disc,
                 'regular_unit_price': m_res['regular_unit_price'],
                 'unit_price': m_res['unit_price'],
                 'regular_subtotal': m_res['regular_total'],
@@ -500,8 +508,14 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None, merch_pro
                 qty=qty,
                 posters_in_bundle=locked_bundle_posters,
             )
+            b_mrp_unit = _money(bundle_line['regular_unit_price']) if bundle_line['regular_unit_price'] > bundle_line['unit_price'] else _money(bundle_line['unit_price'])
+            b_mrp_sub = _money(b_mrp_unit * qty)
+            bundle_line['mrp_unit_price'] = b_mrp_unit
+            bundle_line['mrp_subtotal'] = b_mrp_sub
+            bundle_line['product_discount'] = _money(max(Decimal('0.00'), b_mrp_sub - bundle_line['subtotal']))
             subtotal += bundle_line['subtotal']
             regular_subtotal += bundle_line['regular_subtotal']
+            total_mrp += b_mrp_sub
             bulk_savings += bundle_line['bulk_savings']
             priced_items.append(bundle_line)
             continue
@@ -548,10 +562,25 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None, merch_pro
             pricing_mode = poster.pricing_mode
             disc_pct = Decimal('0.00')
 
+        # True unit MRP: NEVER invent or inflate MRP.
+        # Use configured poster.mrp when valid (> unit_price), else regular_unit_price when > unit_price, else unit_price.
+        configured_mrp = _safe_dec(getattr(poster, 'mrp', None))
+        if configured_mrp is not None and not resolved['is_framed'] and configured_mrp > unit_price and configured_mrp >= reg_unit:
+            p_mrp_unit = _money(configured_mrp)
+        elif reg_unit > unit_price:
+            p_mrp_unit = reg_unit
+        else:
+            p_mrp_unit = unit_price
+        p_mrp_sub = _money(p_mrp_unit * qty)
+
         line_reg_total = _money(reg_unit * qty)
         line_total = _money(unit_price * qty)
+        p_prod_disc = _money(max(Decimal('0.00'), p_mrp_sub - line_total))
+        if disc_pct == Decimal('0.00') and p_mrp_unit > unit_price and p_mrp_unit > Decimal('0.00'):
+            disc_pct = ((p_mrp_unit - unit_price) / p_mrp_unit * Decimal('100')).quantize(CENT, rounding=ROUND_HALF_UP)
         subtotal += line_total
         regular_subtotal += line_reg_total
+        total_mrp += p_mrp_sub
         bulk_savings += line_savings
 
         priced_items.append({
@@ -579,6 +608,9 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None, merch_pro
             'bundle_products_snapshot': [],
             'quantity': qty,
             'pricing_mode': pricing_mode,
+            'mrp_unit_price': p_mrp_unit,
+            'mrp_subtotal': p_mrp_sub,
+            'product_discount': p_prod_disc,
             'regular_unit_price': reg_unit,
             'unit_price': unit_price,
             'regular_subtotal': line_reg_total,
@@ -595,9 +627,13 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None, merch_pro
 
     subtotal = _money(subtotal)
     regular_subtotal = _money(regular_subtotal)
+    total_mrp = _money(total_mrp)
+    product_discount = _money(max(Decimal('0.00'), total_mrp - subtotal))
     bulk_savings = _money(bulk_savings)
     normalized_coupon = coupon_code.strip().upper()
     discount = Decimal('0.00')
+    eligible_subtotal = subtotal
+    coupon_discount_type = ''
     is_free_shipping_coupon = False
     coupon_obj = None
 
@@ -608,7 +644,8 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None, merch_pro
         coupon_db = None
         try:
             coupon_db = Coupon.objects.filter(code__iexact=normalized_coupon).prefetch_related(
-                'applicable_products', 'applicable_categories'
+                'applicable_products', 'applicable_categories',
+                'applicable_merchandise', 'applicable_merchandise_categories',
             ).first()
         except Exception:
             coupon_db = None
@@ -641,14 +678,22 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None, merch_pro
                     code='coupon_limit_reached',
                 )
 
-            # 4. Per-customer usage limit check
+            # 4. First-order-only & per-customer usage limit check
             if user and getattr(user, 'is_authenticated', False):
+                if getattr(coupon_db, 'first_order_only', False):
+                    from apps.orders.models import Order
+                    has_prior = Order.objects.filter(user=user, is_deleted=False).exclude(status='CANCELLED').exists()
+                    if has_prior:
+                        raise CheckoutPricingError(
+                            f"Coupon '{coupon_db.code}' is valid for your first order only.",
+                            code='coupon_first_order_only',
+                        )
                 try:
                     from apps.promotions.models import CouponUsage
                     user_usage_count = CouponUsage.objects.filter(
                         coupon=coupon_db,
                         order__user=user
-                    ).count()
+                    ).exclude(order__status='CANCELLED').count()
                     if user_usage_count >= coupon_db.per_customer_limit:
                         raise CheckoutPricingError(
                             f"You have reached the maximum usage limit ({coupon_db.per_customer_limit}) for coupon '{coupon_db.code}'.",
@@ -659,51 +704,98 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None, merch_pro
                 except Exception:
                     pass
 
-            # 5. Product & category restrictions check
+            # 5. Product type scope, poster & merchandise product/category restrictions (supports M2M categories!)
+            scope = str(getattr(coupon_db, 'product_type_scope', 'ALL') or 'ALL').upper()
             app_prod_ids = set(coupon_db.applicable_products.values_list('id', flat=True))
             app_cat_ids = set(coupon_db.applicable_categories.values_list('id', flat=True))
-            has_prod_restrictions = bool(app_prod_ids)
-            has_cat_restrictions = bool(app_cat_ids)
+            app_merch_ids = set(coupon_db.applicable_merchandise.values_list('id', flat=True))
+            app_merch_cat_ids = set(coupon_db.applicable_merchandise_categories.values_list('id', flat=True))
+            has_poster_restrictions = bool(app_prod_ids or app_cat_ids)
+            has_merch_restrictions = bool(app_merch_ids or app_merch_cat_ids)
+            has_any_restrictions = has_poster_restrictions or has_merch_restrictions or scope != 'ALL'
 
             eligible_subtotal = Decimal('0.00')
+            eligible_quantity = 0
             for item in priced_items:
-                if item.get('product_type') == 'MERCHANDISE' or not item.get('poster_id'):
-                    continue
-                poster = poster_map[item['poster_id']]
-                matches_prod = not has_prod_restrictions or (poster.id in app_prod_ids)
-                matches_cat = not has_cat_restrictions or (
-                    getattr(poster, 'category_fk_id', None) in app_cat_ids
-                )
-                if matches_prod and matches_cat:
+                it_type = item.get('product_type') or 'POSTER'
+                if it_type == 'MERCHANDISE':
+                    if scope == 'POSTER':
+                        continue
+                    mp_id = item.get('merchandise_product_id')
+                    mp = merch_map.get(mp_id)
+                    if not mp:
+                        continue
+                    mp_cats = set(mp.categories.values_list('id', flat=True))
+                    if getattr(mp, 'category_id', None):
+                        mp_cats.add(mp.category_id)
+                    if has_merch_restrictions:
+                        matches_m = (mp.id in app_merch_ids) if app_merch_ids else False
+                        matches_mc = bool(mp_cats & app_merch_cat_ids) if app_merch_cat_ids else False
+                        if not (matches_m or matches_mc):
+                            continue
+                    elif has_poster_restrictions and scope == 'ALL':
+                        # Poster-only restrictions were configured, so merchandise is excluded
+                        continue
                     eligible_subtotal += item['subtotal']
+                    eligible_quantity += item['quantity']
+                else:
+                    if scope == 'MERCHANDISE':
+                        continue
+                    p_id = item.get('poster_id')
+                    poster = poster_map.get(p_id)
+                    if not poster:
+                        continue
+                    p_cats = set(poster.categories.values_list('id', flat=True))
+                    if getattr(poster, 'category_fk_id', None):
+                        p_cats.add(poster.category_fk_id)
+                    if has_poster_restrictions:
+                        matches_p = (poster.id in app_prod_ids) if app_prod_ids else False
+                        matches_pc = bool(p_cats & app_cat_ids) if app_cat_ids else False
+                        if not (matches_p or matches_pc):
+                            continue
+                    elif has_merch_restrictions and scope == 'ALL':
+                        # Merchandise-only restrictions were configured, so posters are excluded
+                        continue
+                    eligible_subtotal += item['subtotal']
+                    eligible_quantity += item['quantity']
 
-            if (has_prod_restrictions or has_cat_restrictions) and eligible_subtotal <= Decimal('0.00'):
+            if has_any_restrictions and eligible_subtotal <= Decimal('0.00'):
                 raise CheckoutPricingError(
                     f"None of the items in your cart are eligible for coupon '{coupon_db.code}'.",
                     code='coupon_items_not_eligible',
                 )
 
-            applicable_base = eligible_subtotal if (has_prod_restrictions or has_cat_restrictions) else subtotal
+            applicable_base = eligible_subtotal if has_any_restrictions else subtotal
 
-            # 6. Minimum order amount check
+            # 6. Minimum quantity check
+            min_qty_req = int(getattr(coupon_db, 'min_quantity', 0) or 0)
+            check_qty = eligible_quantity if has_any_restrictions else total_quantity
+            if min_qty_req > 0 and check_qty < min_qty_req:
+                raise CheckoutPricingError(
+                    f"Add at least {min_qty_req} eligible item(s) to use coupon '{coupon_db.code}'.",
+                    code='coupon_min_quantity',
+                )
+
+            # 7. Minimum order amount check (against selling-price subtotal, NEVER MRP)
             if subtotal < coupon_db.min_order_amount:
                 raise CheckoutPricingError(
                     f"Minimum order amount ₹{coupon_db.min_order_amount} required to use coupon '{coupon_db.code}'.",
                     code='coupon_min_amount',
                 )
 
-            # 7. Discount calculation
+            # 8. Discount calculation strictly on eligible SELLING-PRICE subtotal (NEVER MRP or shipping)
+            coupon_discount_type = coupon_db.discount_type
             if coupon_db.discount_type == 'PERCENTAGE':
                 pct = coupon_db.discount_value / Decimal('100.00')
                 calc_discount = applicable_base * pct
                 if coupon_db.max_discount_amount:
                     calc_discount = min(calc_discount, coupon_db.max_discount_amount)
-                discount = _money(calc_discount)
+                discount = _money(min(calc_discount, applicable_base))
             elif coupon_db.discount_type == 'FIXED':
                 calc_discount = min(coupon_db.discount_value, applicable_base)
                 if coupon_db.max_discount_amount:
                     calc_discount = min(calc_discount, coupon_db.max_discount_amount)
-                discount = _money(calc_discount)
+                discount = _money(max(Decimal('0.00'), calc_discount))
             elif coupon_db.discount_type == 'FREE_SHIPPING':
                 discount = Decimal('0.00')
                 is_free_shipping_coupon = True
@@ -712,10 +804,11 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None, merch_pro
 
         elif normalized_coupon in SUPPORTED_COUPONS:
             # Fallback legacy static coupon
+            coupon_discount_type = 'PERCENTAGE'
             discount = _money(subtotal * COUPON_DISCOUNT_RATE)
         else:
             raise CheckoutPricingError(
-                'This coupon code is not supported.',
+                'This coupon code is invalid or no longer available.',
                 code='unsupported_coupon',
             )
 
@@ -747,6 +840,7 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None, merch_pro
         (it['subtotal'] for it in priced_items if it.get('is_bundle')),
         Decimal('0.00'),
     ))
+    total_savings = _money(product_discount + discount)
     total_amount = _money(max(Decimal('0.00'), subtotal - discount) + shipping_charge + tax_amount)
 
     return {
@@ -756,11 +850,17 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None, merch_pro
         'merchandise_subtotal': merchandise_subtotal,
         'bundle_subtotal': bundle_subtotal,
         'regular_subtotal': regular_subtotal,
+        'total_mrp': total_mrp,
+        'product_discount': product_discount,
         'bulk_savings': bulk_savings,
         'subtotal': subtotal,
+        'eligible_subtotal': _money(eligible_subtotal),
         'shipping_charge': shipping_charge,
         'tax_amount': tax_amount,
         'discount': discount,
+        'total_savings': total_savings,
+        'is_free_shipping': is_free_shipping_coupon,
+        'coupon_discount_type': coupon_discount_type,
         'coupon_code': normalized_coupon,
         'coupon_name': coupon_obj.description[:80] if (coupon_obj and getattr(coupon_obj, 'description', '')) else normalized_coupon,
         'coupon_obj': coupon_obj,
@@ -776,6 +876,9 @@ def quote_response(quote):
         'items': [
             {
                 **item,
+                'mrp_unit_price': f"{item.get('mrp_unit_price', item['unit_price']):.2f}",
+                'mrp_subtotal': f"{item.get('mrp_subtotal', item['subtotal']):.2f}",
+                'product_discount': f"{item.get('product_discount', Decimal('0.00')):.2f}",
                 'regular_unit_price': f"{item.get('regular_unit_price', item['unit_price']):.2f}",
                 'unit_price': f"{item['unit_price']:.2f}",
                 'frame_price': f"{item.get('frame_price', Decimal('0.00')):.2f}",
@@ -791,11 +894,17 @@ def quote_response(quote):
         'merchandise_subtotal': f"{quote.get('merchandise_subtotal', Decimal('0.00')):.2f}",
         'bundle_subtotal': f"{quote.get('bundle_subtotal', Decimal('0.00')):.2f}",
         'regular_subtotal': f"{quote.get('regular_subtotal', quote['subtotal']):.2f}",
+        'total_mrp': f"{quote.get('total_mrp', quote['subtotal']):.2f}",
+        'product_discount': f"{quote.get('product_discount', Decimal('0.00')):.2f}",
         'bulk_savings': f"{quote.get('bulk_savings', Decimal('0.00')):.2f}",
         'subtotal': f"{quote['subtotal']:.2f}",
+        'eligible_subtotal': f"{quote.get('eligible_subtotal', quote['subtotal']):.2f}",
         'shipping_charge': f"{quote['shipping_charge']:.2f}",
         'tax_amount': f"{quote.get('tax_amount', Decimal('0.00')):.2f}",
         'discount': f"{quote['discount']:.2f}",
+        'total_savings': f"{quote.get('total_savings', quote['discount']):.2f}",
+        'is_free_shipping': bool(quote.get('is_free_shipping', False)),
+        'coupon_discount_type': quote.get('coupon_discount_type', ''),
         'coupon_code': quote['coupon_code'],
         'coupon_name': quote.get('coupon_name', quote['coupon_code']),
         'total_amount': f"{quote['total_amount']:.2f}",

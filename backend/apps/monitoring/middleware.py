@@ -1,3 +1,7 @@
+import atexit
+import collections
+import os
+import threading
 import time
 from .models import ApiRequestMetric
 
@@ -9,12 +13,50 @@ EXCLUDED_PREFIXES = (
     '/health/',
 )
 
+_BATCH_SIZE = max(1, int(os.getenv('MONITORING_METRICS_BATCH_SIZE', '50')))
+_FLUSH_INTERVAL_SEC = max(1.0, float(os.getenv('MONITORING_METRICS_FLUSH_INTERVAL', '5.0')))
+_MAX_BUFFER_SIZE = 2000
+
+_buffer = collections.deque(maxlen=_MAX_BUFFER_SIZE)
+_buffer_lock = threading.Lock()
+_last_flush = time.monotonic()
+_flushing = False
+
+
+def flush_metrics_buffer():
+    """Persists queued ApiRequestMetric entries in one single bulk_create() query."""
+    global _last_flush, _flushing
+    with _buffer_lock:
+        if _flushing or not _buffer:
+            return
+        _flushing = True
+        batch = list(_buffer)
+        _buffer.clear()
+        _last_flush = time.monotonic()
+
+    try:
+        ApiRequestMetric.objects.bulk_create(batch, batch_size=100)
+    except Exception:
+        # Telemetry must never disrupt customer traffic or leak memory
+        pass
+    finally:
+        with _buffer_lock:
+            _flushing = False
+
+
+def _trigger_async_flush():
+    thread = threading.Thread(target=flush_metrics_buffer, daemon=True)
+    thread.start()
+
+
+atexit.register(flush_metrics_buffer)
+
 
 class MonitoringMetricsMiddleware:
     """
-    Lightweight API latency and HTTP error tracker.
-    All persistence is wrapped in try/except so monitoring can NEVER fail or break
-    normal customer shopping or admin workflows.
+    High-throughput, non-blocking API latency and HTTP error tracker.
+    Buffers metrics in memory and flushes asynchronously via bulk_create() so normal
+    customer requests never suffer a synchronous PostgreSQL INSERT per call.
     """
     def __init__(self, get_response):
         self.get_response = get_response
@@ -30,15 +72,20 @@ class MonitoringMetricsMiddleware:
             try:
                 elapsed_ms = max(0.0, (time.perf_counter() - start) * 1000.0)
                 status_code = int(getattr(response, 'status_code', 200))
-                ApiRequestMetric.objects.create(
-                    method=(request.method or 'GET')[:10],
-                    path=path[:255],
-                    status_code=status_code,
-                    duration_ms=round(elapsed_ms, 2),
-                    is_error=status_code >= 400,
-                )
+                should_flush = False
+                with _buffer_lock:
+                    _buffer.append(ApiRequestMetric(
+                        method=(request.method or 'GET')[:10],
+                        path=path[:255],
+                        status_code=status_code,
+                        duration_ms=round(elapsed_ms, 2),
+                        is_error=status_code >= 400,
+                    ))
+                    if len(_buffer) >= _BATCH_SIZE or (time.monotonic() - _last_flush) >= _FLUSH_INTERVAL_SEC:
+                        should_flush = True
+                if should_flush:
+                    _trigger_async_flush()
             except Exception:
-                # Never disrupt user requests due to telemetry write errors
                 pass
 
         return response

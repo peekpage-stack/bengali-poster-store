@@ -830,18 +830,17 @@ class PosterSerializer(serializers.ModelSerializer):
 
     def get_discount_pct(self, obj):
         """
-        Returns the discount percentage relative to MRP.
-        If MRP is not set or equals base_price, returns None.
+        Returns the exact ROUND_HALF_UP discount percentage relative to MRP using Decimal.
+        Returns None if MRP is missing, <= 0, equals selling price, or selling price > MRP.
         """
-        try:
-            if obj.mrp is not None and obj.base_price is not None:
-                mrp = float(obj.mrp)
-                price = float(obj.base_price)
-                if mrp > 0 and price < mrp:
-                    return round((1 - price / mrp) * 100)
-        except (ValueError, TypeError):
-            pass
-        return None
+        from utils.discount import calculate_mrp_discount
+        res = calculate_mrp_discount(
+            getattr(obj, 'mrp', None),
+            getattr(obj, 'base_price', None),
+            allow_free=True,
+            log_label=f"Poster#{getattr(obj, 'pk', None)}",
+        )
+        return res['discount_percentage'] if res['has_discount'] else None
 
     def validate_base_price(self, value):
         """

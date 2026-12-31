@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
-import { formatINRPrice, getAvailableSizeOptions } from '../utils/posterPricing';
+import { computeMrpDiscount, formatINRPrice, getAvailableSizeOptions } from '../utils/posterPricing';
 import BulkDiscountProgress from '../components/BulkDiscountProgress';
 import CelebrationOverlay from '../components/CelebrationOverlay';
 
@@ -49,8 +49,13 @@ export default function Cart() {
     subtotal,
     total,
     coupon,
-    couponDiscountPercent,
+    couponQuote,
+    couponApplying,
     couponError,
+    couponSuccess,
+    selectedMrpTotal,
+    selectedProductDiscount,
+    selectedTotalSavings,
     applyCoupon,
     removeCoupon,
     updateQuantity,
@@ -69,6 +74,7 @@ export default function Cart() {
   const [selectionNotice, setSelectionNotice] = useState('');
   const [removingIds, setRemovingIds] = useState(() => new Set());
   const [expandedBundles, setExpandedBundles] = useState(() => new Set());
+  const [proceeding, setProceeding] = useState(false);
   const selectAllRef = useRef(null);
 
   useEffect(() => {
@@ -91,11 +97,11 @@ export default function Cart() {
     refreshPricing({ includeCartItems: true, force: true });
   }, [refreshPricing]);
 
-  const handleApplyCoupon = (e) => {
+  const handleApplyCoupon = async (e) => {
     e.preventDefault();
     if (inputCoupon.trim()) {
-      applyCoupon(inputCoupon.trim());
-      setInputCoupon('');
+      const ok = await applyCoupon(inputCoupon.trim());
+      if (ok) setInputCoupon('');
     }
   };
 
@@ -112,16 +118,18 @@ export default function Cart() {
   };
 
   const handleCheckout = () => {
+    if (proceeding) return;
     if (selectedItems.length === 0) {
-      setSelectionNotice('Select at least one item to proceed to checkout.');
+      setSelectionNotice('Please select at least one product to continue.');
       return;
     }
+    setProceeding(true);
     setSelectionNotice('');
     startSelectedCheckout();
     if (!isAuthenticated) {
       navigate('/login?redirect=/checkout', { state: { from: '/checkout' } });
     } else {
-      navigate('/checkout');
+      navigate('/checkout', { state: { expandSummary: true } });
     }
   };
 
@@ -273,6 +281,13 @@ export default function Cart() {
               const sizeOptions = isBundle ? [] : getAvailableSizeOptions(item);
               const currentSizeId = item.selectedSize?.id || 'A4';
               const isSpecial = !isBundle && item.pricingMode === 'SPECIAL';
+              const rawMrpUnit = Number(
+                item.productType === 'MERCHANDISE' ? item.originalPrice : (item.isFramed ? 0 : item.mrp)
+              ) || 0;
+              const mrpInfo = computeMrpDiscount(rawMrpUnit, item.unitPrice, { allowFree: false });
+              const mrpLineSavings = mrpInfo.hasDiscount
+                ? Number((mrpInfo.discountAmount * item.quantity).toFixed(2))
+                : 0;
 
               return (
                 <article
@@ -411,16 +426,31 @@ export default function Cart() {
                           {formatINRPrice(item.lineTotal ?? item.unitPrice * item.quantity)}
                         </p>
                         <p className="font-label text-[11px] text-on-surface-variant">
-                          {formatINRPrice(item.unitPrice)} each
-                          {!isSpecial && item.bulkDiscountApplied && item.regularUnitPrice > item.unitPrice && (
+                          {mrpInfo.hasDiscount && (
+                            <span className="inline-flex items-center gap-1 mr-1.5">
+                              <span className="line-through opacity-75">MRP {formatINRPrice(mrpInfo.mrp)}</span>
+                              <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-800">
+                                {mrpInfo.discountPercent}% OFF
+                              </span>
+                            </span>
+                          )}
+                          <span className={mrpInfo.hasDiscount ? 'font-semibold text-on-surface' : ''}>
+                            {formatINRPrice(item.unitPrice)} each
+                          </span>
+                          {!mrpInfo.hasDiscount && !isSpecial && item.bulkDiscountApplied && item.regularUnitPrice > item.unitPrice && (
                             <span className="ml-1 line-through opacity-70">{formatINRPrice(item.regularUnitPrice)}</span>
                           )}
                         </p>
-                        {item.bulkSavings > 0 && (
+                        {mrpLineSavings > 0 ? (
+                          <p className="font-label text-[10px] font-bold text-emerald-700 mt-0.5">
+                            You Save {formatINRPrice(mrpLineSavings)}
+                            {item.bulkSavings > 0 ? ` (incl. ${formatINRPrice(item.bulkSavings)} bulk)` : ''}
+                          </p>
+                        ) : item.bulkSavings > 0 ? (
                           <p className="font-label text-[10px] font-bold text-emerald-700 mt-0.5">
                             Saved {formatINRPrice(item.bulkSavings)}
                           </p>
-                        )}
+                        ) : null}
                       </div>
                     </div>
 
@@ -575,14 +605,22 @@ export default function Cart() {
               </div>
             )}
 
-            {/* Promo Code */}
+            {/* Promo Code (Server-Validated) */}
             <div className="border-t border-surface-container pt-4">
               {coupon ? (
                 <div className="flex items-center justify-between rounded-xl border border-primary/20 bg-primary/10 px-3 py-2 text-xs font-label">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-primary">
-                    <Tag className="w-3.5 h-3.5" /> {coupon} ({couponDiscountPercent}% OFF)
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-primary min-w-0">
+                    <Tag className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      {coupon}
+                      {couponQuote?.is_free_shipping
+                        ? ' (FREE SHIPPING)'
+                        : selectedDiscount > 0
+                          ? ` (-${formatINRPrice(selectedDiscount)})`
+                          : ''}
+                    </span>
                   </span>
-                  <button type="button" onClick={removeCoupon} className="text-on-surface-variant underline hover:text-error">
+                  <button type="button" onClick={removeCoupon} className="text-on-surface-variant underline hover:text-error shrink-0 ml-2">
                     Remove
                   </button>
                 </div>
@@ -592,47 +630,59 @@ export default function Cart() {
                     type="text"
                     value={inputCoupon}
                     onChange={(e) => setInputCoupon(e.target.value)}
-                    placeholder="Promo code (BENGAL10)"
+                    placeholder="Enter coupon code"
                     className="flex-1 rounded-xl border border-outline-variant bg-surface px-3 py-2 text-xs uppercase text-on-surface outline-none focus:border-primary"
                   />
                   <button
                     type="submit"
-                    className="rounded-xl bg-surface-container-high px-4 py-2 font-label text-xs font-semibold text-on-surface hover:bg-surface-container-highest transition-colors"
+                    disabled={couponApplying}
+                    className="rounded-xl bg-surface-container-high px-4 py-2 font-label text-xs font-semibold text-on-surface hover:bg-surface-container-highest transition-colors disabled:opacity-50"
                   >
-                    Apply
+                    {couponApplying ? 'Checking…' : 'Apply'}
                   </button>
                 </form>
               )}
+              {couponSuccess && !couponError && (
+                <p className="mt-1.5 text-[11px] font-semibold text-emerald-700" role="status">{couponSuccess}</p>
+              )}
               {couponError && (
                 <p className="mt-1.5 text-[11px] text-error flex items-center gap-1" role="alert">
-                  <AlertCircle className="w-3 h-3" /> {couponError}
+                  <AlertCircle className="w-3 h-3 shrink-0" /> {couponError}
                 </p>
               )}
             </div>
 
-            {/* Totals */}
+            {/* Totals Breakdown (Total MRP -> Product Discount -> Subtotal -> Coupon -> Shipping -> Final) */}
             <dl className="space-y-2 border-t border-surface-container pt-4 text-sm font-label">
               <div className="flex justify-between text-xs text-on-surface-variant">
-                <dt>Cart Items (All)</dt>
-                <dd>{itemsCount} item{itemsCount === 1 ? '' : 's'} ({formatINRPrice(subtotal)})</dd>
-              </div>
-              <div className="flex justify-between text-xs font-semibold text-on-surface">
                 <dt>Selected Items</dt>
-                <dd className="text-primary">{selectedItemsCount} item{selectedItemsCount === 1 ? '' : 's'}</dd>
+                <dd className="font-semibold text-on-surface">{selectedItemsCount} item{selectedItemsCount === 1 ? '' : 's'}</dd>
               </div>
-              <div className="flex justify-between pt-1 border-t border-surface-container/60">
-                <dt className="text-on-surface-variant">Selected Subtotal</dt>
-                <dd className="font-semibold text-on-surface">{formatINRPrice(selectedSubtotal)}</dd>
-              </div>
+              {selectedMrpTotal > selectedSubtotal + 0.009 && (
+                <>
+                  <div className="flex justify-between text-xs text-on-surface-variant">
+                    <dt>Total MRP</dt>
+                    <dd>{formatINRPrice(selectedMrpTotal)}</dd>
+                  </div>
+                  <div className="flex justify-between text-xs text-emerald-700 font-semibold">
+                    <dt>Product Discount</dt>
+                    <dd>-{formatINRPrice(selectedProductDiscount)}</dd>
+                  </div>
+                </>
+              )}
               {selectedBulkSavings > 0 && (
-                <div className="flex justify-between text-emerald-700 font-semibold">
-                  <dt>Bulk Discount Savings</dt>
-                  <dd>-{formatINRPrice(selectedBulkSavings)}</dd>
+                <div className="flex justify-between text-xs text-emerald-700">
+                  <dt>Bulk Discount (included)</dt>
+                  <dd className="font-semibold">-{formatINRPrice(selectedBulkSavings)}</dd>
                 </div>
               )}
+              <div className="flex justify-between pt-1 border-t border-surface-container/60">
+                <dt className="text-on-surface-variant">Subtotal</dt>
+                <dd className="font-semibold text-on-surface">{formatINRPrice(selectedSubtotal)}</dd>
+              </div>
               {selectedDiscount > 0 && (
-                <div className="flex justify-between text-tertiary">
-                  <dt>Promo Discount ({coupon})</dt>
+                <div className="flex justify-between text-emerald-700 font-semibold">
+                  <dt>Coupon Discount ({coupon})</dt>
                   <dd>-{formatINRPrice(selectedDiscount)}</dd>
                 </div>
               )}
@@ -645,17 +695,22 @@ export default function Cart() {
                 </dd>
               </div>
               <div className="flex items-baseline justify-between border-t border-surface-container pt-3">
-                <dt className="font-headline text-xl font-semibold text-on-surface">Selected Total</dt>
+                <dt className="font-headline text-xl font-semibold text-on-surface">Final Payable</dt>
                 <dd key={`ctot-${selectedTotal}`} className="font-headline text-3xl font-bold text-primary animate-price-pop">
                   {formatINRPrice(selectedTotal)}
                 </dd>
               </div>
+              {selectedTotalSavings > 0 && (
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-center text-xs font-bold text-emerald-800">
+                  You Save {formatINRPrice(selectedTotalSavings)} on this order!
+                </div>
+              )}
             </dl>
 
             {selectedItems.length === 0 && (
               <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-label text-amber-900 flex items-start gap-2" role="status">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{selectionNotice || 'Select at least one item using the checkboxes to proceed to checkout.'}</span>
+                <span>{selectionNotice || 'Please select at least one product to continue.'}</span>
               </div>
             )}
 
@@ -668,16 +723,18 @@ export default function Cart() {
             <button
               type="button"
               onClick={handleCheckout}
-              disabled={selectedItems.length === 0}
+              disabled={selectedItems.length === 0 || proceeding}
               className="btn-atelier-cta w-full py-3.5 px-6 rounded-xl font-label text-xs sm:text-sm font-semibold tracking-wider flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
             >
               {!isAuthenticated && <Lock className="w-3.5 h-3.5 opacity-80" />}
               <span>
                 {selectedItems.length === 0
                   ? 'Select Items to Checkout'
-                  : isAuthenticated
-                    ? `Proceed to Checkout (${selectedItemsCount} ${selectedItemsCount === 1 ? 'Item' : 'Items'})`
-                    : `Sign In & Checkout (${selectedItemsCount} ${selectedItemsCount === 1 ? 'Item' : 'Items'})`}
+                  : proceeding
+                    ? 'Opening Order Summary…'
+                    : isAuthenticated
+                      ? `Proceed to Checkout (${selectedItemsCount} ${selectedItemsCount === 1 ? 'Item' : 'Items'})`
+                      : `Sign In & Checkout (${selectedItemsCount} ${selectedItemsCount === 1 ? 'Item' : 'Items'})`}
               </span>
               <ArrowRight className="w-4 h-4" />
             </button>

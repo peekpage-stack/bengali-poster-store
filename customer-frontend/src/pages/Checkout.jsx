@@ -949,22 +949,40 @@ export default function Checkout() {
                 type={celebration?.type || 'coupon'}
                 message={celebration?.message || ''}
               />
-              <div className="flex items-center justify-between pb-3 border-b border-surface-container">
-                <h2 className="font-headline text-lg sm:text-xl text-on-surface font-medium">Order Summary</h2>
-                <span className="text-xs font-label font-bold text-primary">{items.length} {items.length === 1 ? 'line' : 'lines'}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-surface-container">
+                <div>
+                  <h2 className="font-headline text-lg sm:text-xl text-on-surface font-medium">Expanded Order Summary</h2>
+                  <p className="text-[10px] font-label text-on-surface-variant">
+                    {items.length} selected {items.length === 1 ? 'item' : 'items'} · Unselected bag items remain saved in your Bag
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 text-[11px] font-label">
+                  <Link to="/cart" className="font-semibold text-primary hover:underline">Back to Bag</Link>
+                  <span className="text-outline-variant">·</span>
+                  <Link to="/shop" className="text-on-surface-variant hover:text-primary">Shop</Link>
+                </div>
               </div>
 
               <BulkDiscountProgress sizeGroups={activeSizeGroups} compact />
 
-              <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+              <div className="space-y-3 max-h-[520px] overflow-y-auto pr-1">
                 {items.map((item, idx) => {
                   const quotedLine = preview?.items?.[idx];
+                  const isMerch = item.productType === 'MERCHANDISE' || Boolean(item.merchandiseProductId);
                   const sizeId = item.selectedSize?.id || 'A4';
                   const isBundle = Boolean(item.isBundle);
                   const isBundleOpen = expandedBundles.has(item.cartItemId);
-                  const sizeOptions = isBundle ? [] : getAvailableSizeOptions(item);
-                  const unitPrice = quotedLine ? quotedLine.unit_price : item.unitPrice;
+                  const sizeOptions = (isBundle || isMerch) ? [] : getAvailableSizeOptions(item);
+                  const unitPrice = quotedLine ? Number(quotedLine.unit_price) : Number(item.unitPrice || 0);
+                  const mrpUnit = quotedLine?.mrp_unit_price !== undefined
+                    ? Number(quotedLine.mrp_unit_price)
+                    : Number(isMerch ? item.originalPrice : (!item.isFramed ? item.mrp : 0)) || 0;
+                  const showItemMrp = mrpUnit > unitPrice + 0.009;
+                  const itemMrpPct = showItemMrp ? Math.max(0, Math.round(((mrpUnit - unitPrice) / mrpUnit) * 100)) : 0;
                   const lineTotal = quotedLine ? quotedLine.subtotal : (item.lineTotal ?? item.unitPrice * item.quantity);
+                  const itemProdDisc = quotedLine?.product_discount !== undefined
+                    ? Number(quotedLine.product_discount)
+                    : (showItemMrp ? (mrpUnit - unitPrice) * item.quantity : 0);
                   const savings = quotedLine ? Number(quotedLine.bulk_savings || 0) : Number(item.bulkSavings || 0);
                   const tierLabel = quotedLine ? quotedLine.applied_tier_label : item.appliedTierLabel;
                   const pricingMode = quotedLine ? (quotedLine.pricing_mode || 'STANDARD') : (item.pricingMode || 'STANDARD');
@@ -978,7 +996,12 @@ export default function Checkout() {
                         <img src={item.image} alt={item.title} className="w-12 h-16 object-cover rounded-md bg-surface-container shrink-0" />
                         <div className="flex-1 min-w-0">
                           <div className="flex items-start justify-between gap-1.5">
-                            <h3 className="font-headline text-xs sm:text-sm font-medium text-on-surface truncate">{item.title}</h3>
+                            <div className="min-w-0">
+                              <span className="inline-block rounded bg-surface-container px-1.5 py-0.2 font-label text-[8px] font-bold uppercase tracking-wider text-on-surface-variant mb-0.5">
+                                {isBundle ? 'COLLECTION' : isMerch ? 'MERCHANDISE' : 'POSTER'}
+                              </span>
+                              <h3 className="font-headline text-xs sm:text-sm font-medium text-on-surface truncate">{item.title}</h3>
+                            </div>
                             <button
                               type="button"
                               onClick={() => setConfirmRemoveItem(item)}
@@ -990,12 +1013,23 @@ export default function Checkout() {
                             </button>
                           </div>
                           <p className="text-[10px] font-label text-on-surface-variant">
-                            {sizeId} · {item.productType === 'MERCHANDISE' ? 'Merchandise' : (item.isFramed ? `With Frame (${item.selectedFrame?.name || 'Standard Frame'})` : 'Without Frame')} ·{' '}
-                            {savings > 0 && Number(item.regularUnitPrice) > Number(unitPrice) && (
-                              <span className="line-through mr-1 opacity-75">{formatINR(item.regularUnitPrice)}</span>
+                            {isMerch
+                              ? (item.variantLabel || sizeId || 'Standard variant')
+                              : `${sizeId} · ${item.isFramed ? `With Frame (${item.selectedFrame?.name || 'Standard Frame'})` : 'Without Frame'}`}
+                            {' · '}
+                            {showItemMrp && (
+                              <>
+                                <span className="line-through mr-1 opacity-75">MRP {formatINR(mrpUnit)}</span>
+                                <span className="mr-1 rounded bg-emerald-100 px-1 py-0.2 text-[9px] font-bold text-emerald-800">{itemMrpPct}% OFF</span>
+                              </>
                             )}
-                            <span className={savings > 0 ? 'font-bold text-emerald-700' : ''}>{formatINR(unitPrice)} each</span>
+                            <span className={(showItemMrp || savings > 0) ? 'font-bold text-emerald-700' : ''}>{formatINR(unitPrice)} each</span>
                           </p>
+                          {itemProdDisc > 0 && !isBundle && (
+                            <p className="text-[9px] font-label font-semibold text-emerald-700">
+                              Product savings: {formatINR(itemProdDisc)}
+                            </p>
+                          )}
                           {materialsText && (
                             <p className="text-[9px] font-label text-on-surface-variant truncate">
                               Materials: {materialsText}
@@ -1093,8 +1127,8 @@ export default function Checkout() {
                             </button>
                           </div>
 
-                          {/* Size selector */}
-                          {!isBundle && sizeOptions.length > 1 && (
+                          {/* Size selector (Posters only — NEVER shown on merchandise or bundles) */}
+                          {!isBundle && !isMerch && sizeOptions.length > 1 && (
                             <select
                               aria-label={`Change size for ${item.title}`}
                               value={sizeId}
@@ -1107,8 +1141,8 @@ export default function Checkout() {
                             </select>
                           )}
 
-                          {/* Frame toggle */}
-                          {!isBundle && (
+                          {/* Frame toggle (Posters only — NEVER shown on merchandise or bundles) */}
+                          {!isBundle && !isMerch && (
                             <select
                               aria-label={`Change frame for ${item.title}`}
                               value={item.isFramed ? 'framed' : 'unframed'}
@@ -1199,40 +1233,80 @@ export default function Checkout() {
                     )}
                   </div>
                 )}
-                {!isLoadingPreview && preview && (
-                  <div className="space-y-1.5 text-xs font-label text-on-surface-variant">
-                    {Number(preview.bundle_subtotal) > 0 ? (
-                      <>
-                        {Number(preview.product_subtotal) > 0 && (
-                          <div className="flex justify-between"><span>Product subtotal</span><span>{formatINR(preview.product_subtotal)}</span></div>
-                        )}
-                        <div className="flex justify-between"><span>Collection bundle subtotal</span><span>{formatINR(preview.bundle_subtotal)}</span></div>
-                      </>
-                    ) : (
-                      <div className="flex justify-between"><span>Product subtotal</span><span>{formatINR(preview.subtotal)}</span></div>
-                    )}
-                    {Number(preview.bulk_savings) > 0 && (
-                      <div className="flex justify-between text-emerald-700 font-semibold">
-                        <span>Bulk discount (included)</span>
-                        <span>-{formatINR(preview.bulk_savings)}</span>
+                {!isLoadingPreview && preview && (() => {
+                  const pMrp = Number(preview.total_mrp ?? preview.subtotal ?? 0);
+                  const pSub = Number(preview.subtotal ?? 0);
+                  const pProdDisc = Number(preview.product_discount ?? Math.max(0, pMrp - pSub));
+                  const pCouponDisc = Number(preview.discount ?? 0);
+                  const pTotalSavings = Number(preview.total_savings ?? (pProdDisc + pCouponDisc));
+                  const pShip = Number(preview.shipping_charge ?? 0);
+                  return (
+                    <div className="space-y-1.5 text-xs font-label text-on-surface-variant">
+                      {pMrp > pSub + 0.009 && (
+                        <>
+                          <div className="flex justify-between">
+                            <span>Total MRP</span>
+                            <span>{formatINR(pMrp)}</span>
+                          </div>
+                          <div className="flex justify-between text-emerald-700 font-semibold">
+                            <span>Product Discount</span>
+                            <span>-{formatINR(pProdDisc)}</span>
+                          </div>
+                        </>
+                      )}
+                      {Number(preview.bulk_savings) > 0 && (
+                        <div className="flex justify-between text-primary font-semibold">
+                          <span>Bulk Discount (included)</span>
+                          <span>-{formatINR(preview.bulk_savings)}</span>
+                        </div>
+                      )}
+                      {Number(preview.bundle_subtotal) > 0 ? (
+                        <>
+                          {Number(preview.product_subtotal) > 0 && (
+                            <div className="flex justify-between"><span>Posters subtotal</span><span>{formatINR(preview.product_subtotal)}</span></div>
+                          )}
+                          {Number(preview.merchandise_subtotal) > 0 && (
+                            <div className="flex justify-between"><span>Merchandise subtotal</span><span>{formatINR(preview.merchandise_subtotal)}</span></div>
+                          )}
+                          <div className="flex justify-between"><span>Collection bundle subtotal</span><span>{formatINR(preview.bundle_subtotal)}</span></div>
+                        </>
+                      ) : (
+                        <div className="flex justify-between pt-1 border-t border-surface-container/60 text-on-surface font-medium">
+                          <span>Subtotal (after product discounts)</span>
+                          <span>{formatINR(pSub)}</span>
+                        </div>
+                      )}
+                      {preview.coupon_code && (pCouponDisc > 0 || preview.is_free_shipping) && (
+                        <div className="flex justify-between text-emerald-700 font-semibold">
+                          <span>Coupon ({preview.coupon_code})</span>
+                          <span>{preview.is_free_shipping && pCouponDisc === 0 ? 'FREE SHIPPING' : `-${formatINR(pCouponDisc)}`}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between">
+                        <span>Shipping Charges</span>
+                        <span>{pShip === 0 ? <span className="text-emerald-700 font-bold">FREE</span> : formatINR(pShip)}</span>
                       </div>
-                    )}
-                    {Number(preview.discount) > 0 && (
-                      <div className="flex justify-between text-emerald-700 font-semibold">
-                        <span>Coupon discount ({preview.coupon_code})</span>
-                        <span>-{formatINR(preview.discount)}</span>
+                      {Number(preview.tax_amount) > 0 && (
+                        <div className="flex justify-between"><span>Applicable tax</span><span>{formatINR(preview.tax_amount)}</span></div>
+                      )}
+                      {pTotalSavings > 0 && (
+                        <div className="flex justify-between pt-1 border-t border-surface-container/60 text-emerald-800 font-bold">
+                          <span>Total Discount</span>
+                          <span>-{formatINR(pTotalSavings)}</span>
+                        </div>
+                      )}
+                      <div className="pt-2 border-t border-surface-container flex justify-between items-baseline text-on-surface">
+                        <span className="font-headline text-base font-semibold">Final Payable Amount</span>
+                        <span className="font-headline text-xl sm:text-2xl font-bold text-primary">{formatINR(preview.total_amount)}</span>
                       </div>
-                    )}
-                    <div className="flex justify-between"><span>Shipping charge</span><span>{formatINR(preview.shipping_charge)}</span></div>
-                    {Number(preview.tax_amount) > 0 && (
-                      <div className="flex justify-between"><span>Applicable tax</span><span>{formatINR(preview.tax_amount)}</span></div>
-                    )}
-                    <div className="pt-2 border-t border-surface-container flex justify-between items-baseline text-on-surface">
-                      <span className="font-headline text-base font-semibold">Final payable amount</span>
-                      <span className="font-headline text-xl sm:text-2xl font-bold text-primary">{formatINR(preview.total_amount)}</span>
+                      {pTotalSavings > 0 && (
+                        <div className="mt-2 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-center text-[11px] font-bold text-emerald-800">
+                          You Saved {formatINR(pTotalSavings)} on this order!
+                        </div>
+                      )}
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
                 {!isLoadingPreview && !preview && !previewError && (
                   <p className="text-xs text-on-surface-variant">A live server quote is required before an order can be placed.</p>
                 )}

@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useCart } from '../context/CartContext';
-import { useAuth } from '../context/AuthContext';
 import { formatINRPrice, getAvailableSizeOptions } from '../utils/posterPricing';
 import BulkDiscountProgress from './BulkDiscountProgress';
 import CelebrationOverlay from './CelebrationOverlay';
@@ -15,7 +14,6 @@ import {
   ShieldCheck,
   Tag,
   AlertCircle,
-  Lock,
   RefreshCw,
   ChevronDown,
   ChevronUp,
@@ -55,9 +53,10 @@ function EmptyPosterArt({ onBrowse }) {
 
 export default function CartDrawer() {
   const navigate = useNavigate();
-  const { isAuthenticated } = useAuth();
   const {
     items,
+    selectedItems,
+    selectedItemsCount,
     sizeGroups,
     isCartOpen,
     closeCart,
@@ -133,12 +132,11 @@ export default function CartDrawer() {
   };
 
   const handleCheckoutClick = () => {
-    closeCart();
-    if (!isAuthenticated) {
-      navigate('/login?redirect=/checkout', { state: { from: '/checkout' } });
-    } else {
-      navigate('/checkout');
+    if (!items.length || selectedItems.length === 0) {
+      return;
     }
+    closeCart();
+    navigate('/cart');
   };
 
   return (
@@ -544,14 +542,25 @@ export default function CartDrawer() {
                 </div>
               </div>
 
+              {selectedItems.length === 0 && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-label text-amber-900 flex items-center gap-1.5" role="status">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>Please select at least one product to continue.</span>
+                </div>
+              )}
+
               <div className="flex flex-col gap-2">
                 <button
                   type="button"
                   onClick={handleCheckoutClick}
-                  className="btn-atelier-cta w-full py-3.5 px-6 rounded-xl font-label text-xs sm:text-sm font-semibold tracking-wider flex items-center justify-center gap-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+                  disabled={selectedItems.length === 0}
+                  className="btn-atelier-cta w-full py-3.5 px-6 rounded-xl font-label text-xs sm:text-sm font-semibold tracking-wider flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
                 >
-                  {!isAuthenticated && <Lock className="w-3.5 h-3.5 opacity-80" />}
-                  <span>{isAuthenticated ? 'Proceed to Checkout' : 'Sign In & Checkout'}</span>
+                  <span>
+                    {selectedItems.length === 0
+                      ? 'Proceed to Checkout'
+                      : `Proceed to Checkout (${selectedItemsCount} ${selectedItemsCount === 1 ? 'Item' : 'Items'})`}
+                  </span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
                 <Link
@@ -559,7 +568,7 @@ export default function CartDrawer() {
                   onClick={closeCart}
                   className="text-center font-label text-[11px] font-semibold text-on-surface-variant hover:text-primary underline transition-colors"
                 >
-                  Open full Shopping Cart page
+                  {selectedItems.length === 0 ? 'Review & Select Items in Full Cart' : 'Open full Shopping Cart page'}
                 </Link>
               </div>
 

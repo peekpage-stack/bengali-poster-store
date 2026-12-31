@@ -4,7 +4,7 @@ import { Heart, ShoppingBag, Check, Package, Zap } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
-import { formatINRPrice } from '../utils/posterPricing';
+import { computeMrpDiscount, formatINRPrice } from '../utils/posterPricing';
 
 const MerchandiseCard = memo(function MerchandiseCard({ product }) {
   const navigate = useNavigate();
@@ -24,7 +24,13 @@ const MerchandiseCard = memo(function MerchandiseCard({ product }) {
   const minPrice = Number(product.priceRange?.min ?? product.sellingPrice ?? product.price) || 0;
   const maxPrice = Number(product.priceRange?.max ?? product.sellingPrice ?? product.price) || minPrice;
   const showRange = maxPrice > minPrice + 0.01;
-  const hasValidDiscount = Number(product.originalPrice) > minPrice && !showRange;
+  const mrpInfo = !showRange
+    ? computeMrpDiscount(product.originalPrice, minPrice, { allowFree: true })
+    : { hasDiscount: false, mrp: null, discountAmount: 0, discountPercentage: 0, isInvalidPricing: false };
+  const rawOriginal = mrpInfo.mrp || 0;
+  const hasValidDiscount = mrpInfo.hasDiscount;
+  const discountPct = mrpInfo.discountPercentage;
+  const saveAmt = mrpInfo.discountAmount;
   const primaryCategory = product.categoryDetails?.[0]?.name || 'Merchandise';
 
   const handleQuickAdd = (e) => {
@@ -96,9 +102,9 @@ const MerchandiseCard = memo(function MerchandiseCard({ product }) {
             <span className="rounded-full bg-ink/88 px-2 py-0.5 font-label text-[9px] font-bold uppercase tracking-wider text-surface shadow-sm backdrop-blur-sm">
               MERCHANDISE
             </span>
-            {hasValidDiscount && product.discountPct > 0 && (
+            {hasValidDiscount && discountPct > 0 && (
               <span className="rounded-full bg-emerald-700 px-2 py-0.5 font-label text-[9px] font-bold uppercase tracking-wider text-white shadow-sm">
-                {product.discountPct}% OFF
+                {discountPct}% OFF
               </span>
             )}
             {Array.isArray(product.badges) && product.badges[0] && (
@@ -149,23 +155,44 @@ const MerchandiseCard = memo(function MerchandiseCard({ product }) {
         </div>
 
         <div className="mt-3 space-y-2.5 border-t border-surface-container pt-2.5">
-          <div className="flex items-baseline flex-wrap gap-1.5">
-            <span className="font-headline text-base sm:text-lg font-semibold text-on-surface">
-              {showRange ? `${formatINRPrice(minPrice)} – ${formatINRPrice(maxPrice)}` : formatINRPrice(minPrice)}
-            </span>
+          <div className="flex flex-col gap-0.5">
             {hasValidDiscount && (
-              <span className="font-label text-xs text-on-surface-variant line-through">
-                {formatINRPrice(product.originalPrice)}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-label text-[10px] sm:text-[11px] text-on-surface-variant line-through">
+                  MRP: {formatINRPrice(rawOriginal)}
+                </span>
+                {discountPct > 0 && (
+                  <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 font-label text-[9px] font-bold uppercase tracking-wider text-emerald-800">
+                    {discountPct}% OFF
+                  </span>
+                )}
+              </div>
+            )}
+            <div className="flex items-baseline flex-wrap gap-1.5">
+              <span className="font-headline text-base sm:text-lg font-semibold text-on-surface">
+                {showRange ? `${formatINRPrice(minPrice)} – ${formatINRPrice(maxPrice)}` : formatINRPrice(minPrice)}
+              </span>
+            </div>
+            {hasValidDiscount && saveAmt > 0 && (
+              <span className="font-label text-[10px] font-semibold text-emerald-700">
+                You Save {formatINRPrice(saveAmt)}
               </span>
             )}
           </div>
 
           <div className="flex items-center gap-1.5">
+            <Link
+              to={detailUrl}
+              onClick={(e) => e.stopPropagation()}
+              className="flex-1 inline-flex h-8 sm:h-9 items-center justify-center rounded-xl border border-surface-container bg-surface-container-low px-2.5 font-label text-[11px] font-semibold text-on-surface transition-colors hover:border-primary/40 hover:bg-surface-container hover:text-primary"
+            >
+              <span>View Details</span>
+            </Link>
             <button
               type="button"
               onClick={handleQuickAdd}
               disabled={isOutOfStock}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-primary px-3 py-2 font-label text-[11px] font-semibold text-on-primary transition-all hover:bg-primary-hover disabled:opacity-45 disabled:cursor-not-allowed"
+              className="flex-1 inline-flex h-8 sm:h-9 items-center justify-center gap-1 rounded-xl bg-primary px-2.5 font-label text-[11px] font-semibold text-on-primary transition-all hover:bg-primary-hover disabled:opacity-45 disabled:cursor-not-allowed"
             >
               {added ? (
                 <>
@@ -173,10 +200,10 @@ const MerchandiseCard = memo(function MerchandiseCard({ product }) {
                   <span>Added</span>
                 </>
               ) : hasVariants ? (
-                <span>Select Options</span>
+                <span>Options</span>
               ) : (
                 <>
-                  <ShoppingBag className="h-3.5 w-3.5" />
+                  <ShoppingBag className="h-3.5 w-3.5 shrink-0" />
                   <span>{isOutOfStock ? 'Sold Out' : 'Add'}</span>
                 </>
               )}

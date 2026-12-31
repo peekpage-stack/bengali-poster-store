@@ -169,6 +169,9 @@ class Order(models.Model):
     tax_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0, help_text="Tax / VAT component.")
     shipping_charge = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     discount_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    total_mrp = models.DecimalField(max_digits=10, decimal_places=2, default=0, help_text="Snapshot total MRP across all line items.")
+    product_discount_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0, help_text="Snapshot product-level savings (Total MRP - Selling Subtotal).")
+    total_savings = models.DecimalField(max_digits=10, decimal_places=2, default=0, help_text="Snapshot total savings (Product Discount + Coupon Discount).")
     coupon_code = models.CharField(max_length=32, blank=True)
     idempotency_key = models.CharField(max_length=128, null=True, blank=True)
     checkout_fingerprint = models.CharField(max_length=64, blank=True)
@@ -308,6 +311,9 @@ class Order(models.Model):
         indexes = [
             models.Index(fields=['created_at', 'status'], name='order_created_status_idx'),
             models.Index(fields=['is_deleted', 'deletion_scheduled_for'], name='order_del_sched_idx'),
+            models.Index(fields=['user', 'created_at'], name='order_user_created_idx'),
+            models.Index(fields=['payment_status', 'created_at'], name='order_paystatus_crt_idx'),
+            models.Index(fields=['razorpay_order_id'], name='order_rzp_order_id_idx'),
         ]
 
     def save(self, *args, **kwargs):
@@ -552,6 +558,20 @@ class OrderItem(models.Model):
         null=True,
         blank=True,
         help_text="Regular single-poster price in INR for the selected size at checkout."
+    )
+    mrp_unit_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Configured unit MRP in INR at checkout (never artificially inflated)."
+    )
+    mrp_subtotal = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Total MRP for this line item (mrp_unit_price * quantity) at checkout."
     )
     applied_tier_label = models.CharField(
         max_length=100,

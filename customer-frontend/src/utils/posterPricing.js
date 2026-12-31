@@ -382,3 +382,86 @@ export function getMinOrderQuantity(product, sizeId = 'A4') {
   }
   return 2;
 }
+
+/**
+ * Shared exact MRP discount calculation mirroring backend `utils.discount.calculate_mrp_discount`.
+ * Uses integer paise arithmetic + ROUND_HALF_UP whole-number percentage rounding.
+ *
+ * Rules:
+ * - MRP null/0/invalid -> hasDiscount: false
+ * - sellingPrice == MRP -> hasDiscount: false
+ * - sellingPrice == 0 -> 100% OFF only if allowFree is true
+ * - sellingPrice > MRP -> isInvalidPricing: true, hasDiscount: false (never negative!)
+ */
+export function computeMrpDiscount(mrp, sellingPrice, { allowFree = true } = {}) {
+  const mrpNum = Number(mrp);
+  const sellNum = Number(sellingPrice);
+  const validMrp = mrp !== null && mrp !== undefined && mrp !== '' && Number.isFinite(mrpNum) && mrpNum > 0;
+  const validSell = sellingPrice !== null && sellingPrice !== undefined && sellingPrice !== '' && Number.isFinite(sellNum) && sellNum >= 0;
+
+  if (!validMrp || !validSell) {
+    return {
+      mrp: validMrp ? mrpNum : null,
+      sellingPrice: validSell ? sellNum : null,
+      discountAmount: 0,
+      discountPercentageExact: 0,
+      discountPercentage: 0,
+      hasDiscount: false,
+      isInvalidPricing: false,
+    };
+  }
+
+  if (sellNum === 0 && !allowFree) {
+    return {
+      mrp: mrpNum,
+      sellingPrice: 0,
+      discountAmount: 0,
+      discountPercentageExact: 0,
+      discountPercentage: 0,
+      hasDiscount: false,
+      isInvalidPricing: false,
+    };
+  }
+
+  const mrpPaise = Math.round(mrpNum * 100);
+  const sellPaise = Math.round(sellNum * 100);
+
+  if (sellPaise > mrpPaise) {
+    return {
+      mrp: mrpPaise / 100,
+      sellingPrice: sellPaise / 100,
+      discountAmount: 0,
+      discountPercentageExact: 0,
+      discountPercentage: 0,
+      hasDiscount: false,
+      isInvalidPricing: true,
+    };
+  }
+
+  if (sellPaise === mrpPaise) {
+    return {
+      mrp: mrpPaise / 100,
+      sellingPrice: sellPaise / 100,
+      discountAmount: 0,
+      discountPercentageExact: 0,
+      discountPercentage: 0,
+      hasDiscount: false,
+      isInvalidPricing: false,
+    };
+  }
+
+  const diffPaise = mrpPaise - sellPaise;
+  const exactPct = (diffPaise / mrpPaise) * 100;
+  // ROUND_HALF_UP matching Django Decimal.quantize(Decimal('1'), ROUND_HALF_UP)
+  const displayPct = Math.floor(exactPct + 0.5);
+
+  return {
+    mrp: mrpPaise / 100,
+    sellingPrice: sellPaise / 100,
+    discountAmount: diffPaise / 100,
+    discountPercentageExact: Number(exactPct.toFixed(4)),
+    discountPercentage: displayPct,
+    hasDiscount: diffPaise > 0 && displayPct > 0,
+    isInvalidPricing: false,
+  };
+}

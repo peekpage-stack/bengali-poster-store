@@ -420,6 +420,9 @@ class CustomerOrderCreateView(APIView):
                     total_amount=quote['total_amount'],
                     shipping_charge=quote['shipping_charge'],
                     discount_amount=quote['discount'],
+                    total_mrp=quote.get('total_mrp', quote['subtotal']),
+                    product_discount_amount=quote.get('product_discount', 0),
+                    total_savings=quote.get('total_savings', quote['discount']),
                     coupon_code=quote['coupon_code'],
                     payment_method=selected_payment_method,
                     payment_status='PENDING',
@@ -495,17 +498,34 @@ class CustomerOrderCreateView(APIView):
                             )
 
                 if quote.get('coupon_obj'):
-                    try:
-                        from apps.promotions.models import CouponUsage
-                        CouponUsage.objects.create(
-                            coupon=quote['coupon_obj'],
-                            order=order,
+                    from django.db.models import F
+                    from apps.promotions.models import Coupon, CouponUsage
+
+                    locked_coupon = Coupon.objects.select_for_update().get(pk=quote['coupon_obj'].pk)
+                    if not locked_coupon.is_active:
+                        raise CheckoutPricingError(
+                            f"Coupon '{locked_coupon.code}' is no longer active.",
+                            code='coupon_inactive',
+                            status_code=409,
                         )
-                        c_obj = quote['coupon_obj']
-                        c_obj.usage_count = (c_obj.usage_count or 0) + 1
-                        c_obj.save(update_fields=['usage_count', 'updated_at'])
-                    except Exception:
-                        pass
+                    if locked_coupon.usage_limit is not None and locked_coupon.usage_count >= locked_coupon.usage_limit:
+                        raise CheckoutPricingError(
+                            f"Coupon '{locked_coupon.code}' has reached its maximum usage limit.",
+                            code='coupon_limit_reached',
+                            status_code=409,
+                        )
+                    user_used = CouponUsage.objects.filter(
+                        coupon=locked_coupon,
+                        order__user=request.user,
+                    ).exclude(order__status='CANCELLED').count()
+                    if user_used >= locked_coupon.per_customer_limit:
+                        raise CheckoutPricingError(
+                            f"You have reached the maximum usage limit ({locked_coupon.per_customer_limit}) for coupon '{locked_coupon.code}'.",
+                            code='coupon_customer_limit_reached',
+                            status_code=409,
+                        )
+                    CouponUsage.objects.create(coupon=locked_coupon, order=order)
+                    Coupon.objects.filter(pk=locked_coupon.pk).update(usage_count=F('usage_count') + 1)
 
                 OrderStatusHistory.objects.create(
                     order=order,
@@ -552,6 +572,8 @@ class CustomerOrderCreateView(APIView):
                             pricing_source='MERCHANDISE',
                             selected_image_url=item.get('selected_image_url', ''),
                             pricing_mode='MERCHANDISE',
+                            mrp_unit_price=item.get('mrp_unit_price', item['unit_price']),
+                            mrp_subtotal=item.get('mrp_subtotal', item['subtotal']),
                             regular_unit_price=item.get('regular_unit_price', item['unit_price']),
                             price=item['unit_price'],
                             applied_tier_label=item.get('applied_tier_label', 'Fixed Price')[:100],
@@ -588,6 +610,8 @@ class CustomerOrderCreateView(APIView):
                         bundle_item_count=int(item.get('bundle_item_count', 0) or 0),
                         bundle_products_snapshot=item.get('bundle_products_snapshot') or [],
                         pricing_mode=item.get('pricing_mode', 'STANDARD'),
+                        mrp_unit_price=item.get('mrp_unit_price', item['unit_price']),
+                        mrp_subtotal=item.get('mrp_subtotal', item['subtotal']),
                         regular_unit_price=item.get('regular_unit_price', item['unit_price']),
                         price=item['unit_price'],
                         applied_tier_label=item.get('applied_tier_label', ''),

@@ -107,13 +107,14 @@ def _build_profile_cache():
 
 def _normalize_poster(poster_data):
     """Converts serialized Poster dict into the unified product response shape."""
+    from utils.discount import calculate_mrp_discount
+
     starting = poster_data.get('starting_price') or poster_data.get('base_price') or 0
     price = float(starting) if starting not in (None, '') else 0.0
     mrp = poster_data.get('mrp')
-    orig_price = float(mrp) if mrp not in (None, '') and float(mrp) > price else None
-    disc_pct = poster_data.get('discount_pct') or (
-        round((orig_price - price) / orig_price * 100) if (orig_price and orig_price > price) else 0
-    )
+    disc = calculate_mrp_discount(mrp, starting, allow_free=True)
+    orig_price = float(disc['mrp']) if disc['has_discount'] and disc['mrp'] is not None else None
+    disc_pct = disc['discount_percentage'] if disc['has_discount'] else 0
     stock = int(poster_data.get('stock') or 0)
     return {
         'id': poster_data['id'],
@@ -126,8 +127,10 @@ def _normalize_poster(poster_data):
         'image_url': poster_data.get('image_url') or poster_data.get('image'),
         'framed_image_url': poster_data.get('framed_image_url'),
         'price': round(price, 2),
-        'original_price': round(orig_price, 2) if orig_price else None,
-        'discount_percentage': int(disc_pct or 0),
+        'original_price': round(orig_price, 2) if orig_price is not None else None,
+        'discount_amount': float(disc['discount_amount']),
+        'discount_percentage': int(disc_pct),
+        'pricing_invalid': bool(disc['is_invalid_pricing']),
         'is_available': bool(poster_data.get('is_active', True) and stock > 0),
         'in_stock': stock > 0,
         'stock': stock,
@@ -156,12 +159,14 @@ def _normalize_poster(poster_data):
 
 def _normalize_merchandise(merch_data):
     """Converts serialized MerchandiseProduct dict into the unified product response shape."""
-    price = float(merch_data.get('selling_price') or 0)
+    from utils.discount import calculate_mrp_discount
+
+    raw_sell = merch_data.get('selling_price')
+    price = float(raw_sell) if raw_sell not in (None, '') else 0.0
     orig = merch_data.get('original_price')
-    orig_price = float(orig) if orig not in (None, '') and float(orig) > price else None
-    disc_pct = merch_data.get('discount_pct') or (
-        round((orig_price - price) / orig_price * 100) if (orig_price and orig_price > price) else 0
-    )
+    disc = calculate_mrp_discount(orig, raw_sell, allow_free=True)
+    orig_price = float(disc['mrp']) if disc['has_discount'] and disc['mrp'] is not None else None
+    disc_pct = disc['discount_percentage'] if disc['has_discount'] else 0
     eff_stock = int(merch_data.get('effective_stock') or 0)
     cats = merch_data.get('category_details') or []
     cat_name = cats[0]['name'] if cats else 'Merchandise'
@@ -175,8 +180,10 @@ def _normalize_merchandise(merch_data):
         'image': merch_data.get('primary_image_url'),
         'image_url': merch_data.get('primary_image_url'),
         'price': round(price, 2),
-        'original_price': round(orig_price, 2) if orig_price else None,
-        'discount_percentage': int(disc_pct or 0),
+        'original_price': round(orig_price, 2) if orig_price is not None else None,
+        'discount_amount': float(disc['discount_amount']),
+        'discount_percentage': int(disc_pct),
+        'pricing_invalid': bool(disc['is_invalid_pricing']),
         'is_available': bool(merch_data.get('is_active', True) and eff_stock > 0),
         'in_stock': eff_stock > 0,
         'stock': eff_stock,

@@ -118,6 +118,8 @@ class AdminOrderItemSerializer(serializers.ModelSerializer):
             'bundle_item_count',
             'bundle_products_snapshot',
             'pricing_mode',
+            'mrp_unit_price',
+            'mrp_subtotal',
             'regular_unit_price',
             'price',
             'applied_tier_label',
@@ -360,6 +362,9 @@ class AdminOrderDetailSerializer(AdminOrderListSerializer):
             'billing_address',
             'shipping_charge',
             'discount_amount',
+            'total_mrp',
+            'product_discount_amount',
+            'total_savings',
             'tax_amount',
             'coupon_code',
             'delivery_notes',
@@ -385,10 +390,16 @@ class AdminOrderDetailSerializer(AdminOrderListSerializer):
             for item in obj.items.all()
         )
         bulk_savings = sum((item.discount_amount or 0) for item in obj.items.all())
+        snap_mrp = float(obj.total_mrp or 0) or float(round(items_subtotal + bulk_savings, 2))
+        snap_prod_disc = float(obj.product_discount_amount or 0) or float(round(max(0, snap_mrp - float(items_subtotal)), 2))
+        snap_total_sav = float(obj.total_savings or 0) or float(round(snap_prod_disc + float(obj.discount_amount or 0), 2))
         return {
+            'total_mrp': snap_mrp,
+            'product_discount': snap_prod_disc,
             'subtotal': float(round(items_subtotal, 2)),
             'bulk_savings': float(round(bulk_savings, 2)),
             'discount_amount': float(obj.discount_amount),
+            'total_savings': snap_total_sav,
             'shipping_charge': float(obj.shipping_charge),
             'tax_amount': float(obj.tax_amount),
             'total_amount': float(obj.total_amount),
@@ -438,6 +449,8 @@ class CustomerOrderItemSerializer(serializers.ModelSerializer):
             'bundle_item_count',
             'bundle_products_snapshot',
             'pricing_mode',
+            'mrp_unit_price',
+            'mrp_subtotal',
             'regular_unit_price',
             'price',
             'applied_tier_label',
@@ -501,6 +514,9 @@ class CustomerOrderSerializer(serializers.ModelSerializer):
             'total_amount',
             'shipping_charge',
             'discount_amount',
+            'total_mrp',
+            'product_discount_amount',
+            'total_savings',
             'coupon_code',
             'status',
             'status_display',

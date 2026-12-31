@@ -6,6 +6,7 @@ import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
 import { FRAME_FINISHES, MAT_OPTIONS, productsApi } from '../services/api';
 import {
+  computeMrpDiscount,
   evaluatePosterPricing,
   formatINRPrice,
   formatTierLabel,
@@ -341,11 +342,27 @@ function QuickViewContent({ product, collectionId = null, collectionName = '', o
                       / {selectedSize?.name || 'A4'} · {effectiveIsFramed ? 'Framed' : 'Unframed'}
                     </span>
                   </div>
-                  {displayDiscountApplied && displayRegularUnitPrice > displayUnitPrice && (
-                    <span className="font-label text-xs text-on-surface-variant line-through">
-                      {formatINRPrice(displayRegularUnitPrice)}
-                    </span>
-                  )}
+                  {(() => {
+                    const mrpInfo = !effectiveIsFramed
+                      ? computeMrpDiscount(product.mrp, displayUnitPrice, { allowFree: true })
+                      : { hasDiscount: false, mrp: null, discountPercentage: 0 };
+                    const showMrp = mrpInfo.hasDiscount;
+                    const strikeVal = showMrp ? mrpInfo.mrp : (displayDiscountApplied && displayRegularUnitPrice > displayUnitPrice ? displayRegularUnitPrice : 0);
+                    const discPct = mrpInfo.discountPercentage;
+                    if (!strikeVal) return null;
+                    return (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="font-label text-xs text-on-surface-variant line-through">
+                          {showMrp ? `MRP: ${formatINRPrice(strikeVal)}` : formatINRPrice(strikeVal)}
+                        </span>
+                        {showMrp && discPct > 0 && (
+                          <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 font-label text-[9px] font-bold uppercase text-emerald-800">
+                            {discPct}% OFF
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
                 <p className="mt-1 font-label text-[11px] text-on-surface-variant">
                   {displaySavings > 0 ? (

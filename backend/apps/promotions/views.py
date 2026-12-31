@@ -49,7 +49,10 @@ class CouponListView(generics.ListCreateAPIView):
         return CouponSerializer
 
     def get_queryset(self):
-        queryset = Coupon.objects.all().prefetch_related('applicable_products', 'applicable_categories').order_by('-created_at')
+        queryset = Coupon.objects.all().prefetch_related(
+            'applicable_products', 'applicable_categories',
+            'applicable_merchandise', 'applicable_merchandise_categories',
+        ).order_by('-created_at')
 
         search = self.request.query_params.get('search', '').strip()
         discount_type = self.request.query_params.get('discount_type')
@@ -103,7 +106,10 @@ class CouponDetailView(generics.RetrieveUpdateDestroyAPIView):
         return CouponSerializer
 
     def get_queryset(self):
-        return Coupon.objects.prefetch_related('applicable_products', 'applicable_categories')
+        return Coupon.objects.prefetch_related(
+            'applicable_products', 'applicable_categories',
+            'applicable_merchandise', 'applicable_merchandise_categories',
+        )
 
     def get_object(self):
         queryset = self.filter_queryset(self.get_queryset())

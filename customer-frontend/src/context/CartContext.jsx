@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from './AuthContext';
-import { productsApi, siteContentApi } from '../services/api';
+import { getApiErrorMessage, ordersApi, productsApi, siteContentApi } from '../services/api';
 import { trackMonitoringEvent } from '../utils/monitoring';
 import {
   evaluateCartPricing,
@@ -1269,7 +1269,43 @@ export const CartProvider = ({ children }) => {
     setItems(remaining);
   };
 
-  const applyCoupon = (code = '') => {
+  const [couponQuote, setCouponQuote] = useState(null);
+  const [couponApplying, setCouponApplying] = useState(false);
+
+  const buildPreviewItemsPayload = (list = []) => (
+    (list || []).map((item) => {
+      if (item.productType === 'MERCHANDISE' || item.merchandiseProductId) {
+        return {
+          product_type: 'MERCHANDISE',
+          merchandise_product_id: Number(item.merchandiseProductId || item.id),
+          merchandise_variant_id: item.merchandiseVariantId ? Number(item.merchandiseVariantId) : null,
+          quantity: Number(item.quantity) || 1,
+        };
+      }
+      if (item.isBundle && item.bundleCollectionId) {
+        return {
+          product_type: 'COLLECTION',
+          bundle_collection_id: Number(item.bundleCollectionId),
+          size: item.size?.id || item.size || 'A4',
+          is_framed: Boolean(item.isFramed),
+          frame_type: item.frame?.id || 'None',
+          quantity: Number(item.quantity) || 1,
+        };
+      }
+      return {
+        product_type: 'POSTER',
+        poster_id: Number(item.id),
+        size: item.size?.id || item.size || 'A4',
+        is_framed: Boolean(item.isFramed),
+        frame_type: item.frame?.id || 'None',
+        custom_option_id: item.customOptionId || null,
+        collection_id: item.collectionId || null,
+        quantity: Number(item.quantity) || 1,
+      };
+    })
+  );
+
+  const applyCoupon = async (code = '') => {
     if (!cartReady) return false;
     const clean = normalizeCoupon(code);
     if (!clean) {
@@ -1277,18 +1313,54 @@ export const CartProvider = ({ children }) => {
       setCouponSuccess('');
       return false;
     }
-    setCoupon(clean);
-    setCouponError('');
-    setCouponSuccess(`Coupon ${clean} selected — validated by server at checkout.`);
-    if (PROMO_CODES.has(clean)) {
-      triggerCelebration('coupon', `Coupon ${clean} applied! You saved 10%! 🎉`);
+
+    const activeItems = selectedItems.length > 0 ? selectedItems : dynamicItems;
+    // Guests cannot call authenticated previewCheckout yet — NEVER fake 10% off!
+    if (!isAuthenticated || activeItems.length === 0) {
+      setCoupon(clean);
+      setCouponQuote(null);
+      setCouponError('');
+      setCouponSuccess(
+        activeItems.length === 0
+          ? `Coupon ${clean} saved — add items and proceed to checkout to apply.`
+          : `Coupon ${clean} saved — sign in at checkout to verify your discount.`
+      );
+      return true;
     }
-    return true;
+
+    setCouponApplying(true);
+    setCouponError('');
+    try {
+      const preview = await ordersApi.previewCheckout({
+        items: buildPreviewItemsPayload(activeItems),
+        coupon_code: clean,
+      });
+      setCoupon(clean);
+      setCouponQuote(preview);
+      const disc = Number(preview?.discount || 0);
+      const isFreeShip = Boolean(preview?.is_free_shipping);
+      const msg = isFreeShip
+        ? `Coupon ${clean} applied! Free shipping unlocked! 🎉`
+        : disc > 0
+          ? `Coupon ${clean} applied! You saved ₹${disc.toFixed(0)}! 🎉`
+          : `Coupon ${clean} applied!`;
+      setCouponSuccess(msg);
+      triggerCelebration('coupon', msg);
+      return true;
+    } catch (err) {
+      setCouponQuote(null);
+      setCouponError(getApiErrorMessage(err, 'This coupon cannot be applied to your cart.'));
+      setCouponSuccess('');
+      return false;
+    } finally {
+      setCouponApplying(false);
+    }
   };
 
   const removeCoupon = () => {
     if (!cartReady) return;
     setCoupon('');
+    setCouponQuote(null);
     setCouponError('');
     setCouponSuccess('');
   };
@@ -1301,28 +1373,97 @@ export const CartProvider = ({ children }) => {
     const currentCoupon = normalizeCoupon(storedCoupon === null ? coupon : storedCoupon);
     if (currentCoupon !== normalizeCoupon(expectedCoupon)) return;
     setCoupon('');
+    setCouponQuote(null);
     setCouponError('');
     setCouponSuccess('');
     memoryCoupons.current.set(identity, '');
     writeStoredValue(storage, key, '');
   };
 
-  const couponDiscountPercent = coupon ? 10 : 0;
-  const { itemsCount, subtotal, bulkSavings, discount, shipping, total } = computeCartTotals(
+  // Re-validate coupon against Django whenever selected items or quantities change (NEVER hardcode 10%!)
+  const selectedFingerprint = selectedItems
+    .map((it) => `${it.cartItemId}:${it.quantity}:${it.size?.id || it.size || ''}:${it.isFramed ? 1 : 0}`)
+    .join('|');
+  useEffect(() => {
+    if (!cartReady || !coupon || !isAuthenticated || selectedItems.length === 0) {
+      if (!coupon || selectedItems.length === 0) setCouponQuote(null);
+      return undefined;
+    }
+    let active = true;
+    ordersApi.previewCheckout({
+      items: buildPreviewItemsPayload(selectedItems),
+      coupon_code: coupon,
+    })
+      .then((res) => {
+        if (!active) return;
+        setCouponQuote(res);
+        setCouponError('');
+      })
+      .catch((err) => {
+        if (!active) return;
+        setCouponQuote(null);
+        setCouponError(getApiErrorMessage(err, `Coupon ${coupon} is no longer eligible.`));
+      });
+    return () => { active = false; };
+  }, [cartReady, coupon, isAuthenticated, selectedFingerprint]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Compute genuine MRP totals from backend product metadata (NEVER invent MRP)
+  const computeMrpTotals = (list = []) => {
+    let totalMrp = 0;
+    let sellSubtotal = 0;
+    (list || []).forEach((it) => {
+      const qty = Number(it.quantity) || 1;
+      const unitSell = Number(it.unitPrice ?? it.price) || 0;
+      const lineSell = Number(it.lineSubtotal ?? unitSell * qty) || 0;
+      const rawMrp = Number(
+        it.productType === 'MERCHANDISE' ? it.originalPrice : (it.isFramed ? 0 : it.mrp)
+      ) || 0;
+      const regUnit = Number(it.regularUnitPrice) || unitSell;
+      const unitMrp = rawMrp > unitSell && rawMrp >= regUnit
+        ? rawMrp
+        : (regUnit > unitSell ? regUnit : unitSell);
+      totalMrp += unitMrp * qty;
+      sellSubtotal += lineSell;
+    });
+    totalMrp = Number(totalMrp.toFixed(2));
+    sellSubtotal = Number(sellSubtotal.toFixed(2));
+    const productDiscount = Number(Math.max(0, totalMrp - sellSubtotal).toFixed(2));
+    return { totalMrp, productDiscount };
+  };
+
+  // Authoritative server coupon discount — NEVER hardcoded to 10%!
+  const serverCouponValid = Boolean(coupon && couponQuote && String(couponQuote.coupon_code || '').toUpperCase() === coupon);
+  const couponDiscountPercent = 0;
+  const { itemsCount, subtotal, bulkSavings, shipping: baseShipping } = computeCartTotals(
     dynamicItems,
-    { couponDiscountPercent, freeShippingThreshold, shippingCharge }
+    { couponDiscountPercent: 0, freeShippingThreshold, shippingCharge }
   );
   const {
     itemsCount: selectedItemsCount,
-    subtotal: selectedSubtotal,
-    bulkSavings: selectedBulkSavings,
-    discount: selectedDiscount,
-    shipping: selectedShipping,
-    total: selectedTotal,
+    subtotal: selectedSubtotalRaw,
+    bulkSavings: selectedBulkSavingsRaw,
+    shipping: selectedShippingRaw,
   } = computeCartTotals(
     selectedItems,
-    { couponDiscountPercent, freeShippingThreshold, shippingCharge }
+    { couponDiscountPercent: 0, freeShippingThreshold, shippingCharge }
   );
+
+  const clientSelectedMrp = computeMrpTotals(selectedItems);
+  const selectedMrpTotal = serverCouponValid ? Number(couponQuote.total_mrp ?? clientSelectedMrp.totalMrp) : clientSelectedMrp.totalMrp;
+  const selectedSubtotal = serverCouponValid ? Number(couponQuote.subtotal ?? selectedSubtotalRaw) : selectedSubtotalRaw;
+  const selectedProductDiscount = serverCouponValid
+    ? Number(couponQuote.product_discount ?? Math.max(0, selectedMrpTotal - selectedSubtotal))
+    : clientSelectedMrp.productDiscount;
+  const selectedBulkSavings = serverCouponValid ? Number(couponQuote.bulk_savings ?? selectedBulkSavingsRaw) : selectedBulkSavingsRaw;
+  const selectedDiscount = serverCouponValid ? Number(couponQuote.discount || 0) : 0;
+  const selectedShipping = serverCouponValid ? Number(couponQuote.shipping_charge ?? selectedShippingRaw) : selectedShippingRaw;
+  const selectedTotal = serverCouponValid
+    ? Number(couponQuote.total_amount ?? Math.max(0, selectedSubtotal - selectedDiscount) + selectedShipping)
+    : Number((selectedSubtotal + selectedShipping).toFixed(2));
+  const selectedTotalSavings = Number((selectedProductDiscount + selectedDiscount).toFixed(2));
+  const discount = selectedDiscount;
+  const shipping = baseShipping;
+  const total = Number((Math.max(0, subtotal - selectedDiscount) + baseShipping).toFixed(2));
   const allCartItemsSelected = dynamicItems.length > 0 && selectedItems.length === dynamicItems.length;
   const someCartItemsSelected = selectedItems.length > 0 && selectedItems.length < dynamicItems.length;
 
@@ -1415,9 +1556,14 @@ export const CartProvider = ({ children }) => {
         clearCart,
         removeOrderedItems,
         coupon: cartReady ? coupon : '',
+        couponQuote: cartReady ? couponQuote : null,
+        couponApplying: cartReady ? couponApplying : false,
         couponDiscountPercent: cartReady ? couponDiscountPercent : 0,
         couponError: cartReady ? couponError : '',
         couponSuccess: cartReady ? couponSuccess : '',
+        selectedMrpTotal: cartReady ? selectedMrpTotal : 0,
+        selectedProductDiscount: cartReady ? selectedProductDiscount : 0,
+        selectedTotalSavings: cartReady ? selectedTotalSavings : 0,
         applyCoupon,
         removeCoupon,
         removeCouponIfMatches,

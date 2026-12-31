@@ -4,7 +4,7 @@ import { Heart, Trash2, ShoppingBag, ArrowRight, Eye, Check, AlertCircle, Packag
 import { useWishlist, normalizeWishlistType, getWishlistKey } from '../context/WishlistContext';
 import { useCart } from '../context/CartContext';
 import QuickViewModal from '../components/QuickViewModal';
-import { evaluatePosterPricing, formatINRPrice, getAvailableSizeOptions } from '../utils/posterPricing';
+import { computeMrpDiscount, evaluatePosterPricing, formatINRPrice, getAvailableSizeOptions } from '../utils/posterPricing';
 
 export default function Wishlist() {
   const navigate = useNavigate();
@@ -233,31 +233,69 @@ export default function Wishlist() {
                       )}
                     </div>
 
-                    <div className="mt-3 flex flex-col gap-2 border-t border-surface-container pt-3 sm:mt-4 sm:flex-row sm:items-center sm:justify-between">
-                      <span className="font-headline text-lg font-semibold text-on-surface sm:text-2xl">
-                        {hasMultipleOptions ? 'From ' : ''}{formatINRPrice(displayPrice)}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={isOutOfStock}
-                        onClick={() => handleMoveToBag(product)}
-                        className={`btn-atelier-cta inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 font-label text-[11px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed sm:text-xs ${
-                          isMoved ? 'btn-atelier-success' : ''
-                        }`}
-                      >
-                        {isMoved ? (
-                          <>
-                            <Check className="h-3.5 w-3.5" />
-                            <span>Added</span>
-                          </>
-                        ) : (
-                          <>
-                            <ShoppingBag className="h-3.5 w-3.5" />
-                            <span>{ctaLabel}</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
+                    {(() => {
+                      const mrpInfo = !hasMultipleOptions
+                        ? computeMrpDiscount(isMerch ? product.originalPrice : product.mrp, displayPrice, { allowFree: true })
+                        : { hasDiscount: false, mrp: null, discountAmount: 0, discountPercentage: 0 };
+                      const showMrp = mrpInfo.hasDiscount;
+                      const rawMrp = mrpInfo.mrp || 0;
+                      const discPct = mrpInfo.discountPercentage;
+                      const saveAmt = mrpInfo.discountAmount;
+                      return (
+                        <div className="mt-3 space-y-2 border-t border-surface-container pt-3 sm:mt-4">
+                          <div className="space-y-0.5">
+                            {showMrp && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-label text-[10px] sm:text-[11px] text-on-surface-variant line-through">
+                                  MRP: {formatINRPrice(rawMrp)}
+                                </span>
+                                {discPct > 0 && (
+                                  <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 font-label text-[9px] font-bold uppercase text-emerald-800">
+                                    {discPct}% OFF
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            <span className="block font-headline text-lg font-semibold text-on-surface sm:text-2xl">
+                              {hasMultipleOptions ? 'From ' : ''}{formatINRPrice(displayPrice)}
+                            </span>
+                            {showMrp && saveAmt > 0 && (
+                              <span className="block font-label text-[10px] font-semibold text-emerald-700">
+                                You Save {formatINRPrice(saveAmt)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Link
+                              to={detailLink}
+                              className="flex-1 inline-flex h-8 sm:h-9 items-center justify-center rounded-xl border border-surface-container bg-surface-container-low px-2.5 font-label text-[11px] font-semibold text-on-surface hover:border-primary/40 hover:text-primary"
+                            >
+                              View Details
+                            </Link>
+                            <button
+                              type="button"
+                              disabled={isOutOfStock}
+                              onClick={() => handleMoveToBag(product)}
+                              className={`btn-atelier-cta flex-1 inline-flex h-8 sm:h-9 items-center justify-center gap-1 rounded-xl px-2.5 font-label text-[11px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed ${
+                                isMoved ? 'btn-atelier-success' : ''
+                              }`}
+                            >
+                              {isMoved ? (
+                                <>
+                                  <Check className="h-3.5 w-3.5" />
+                                  <span>Added</span>
+                                </>
+                              ) : (
+                                <>
+                                  <ShoppingBag className="h-3.5 w-3.5 shrink-0" />
+                                  <span>{ctaLabel}</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 </article>
               );

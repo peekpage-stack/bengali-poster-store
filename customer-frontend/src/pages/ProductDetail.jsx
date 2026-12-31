@@ -33,6 +33,7 @@ import {
   MAT_OPTIONS
 } from '../services/api';
 import {
+  computeMrpDiscount,
   evaluatePosterPricing,
   formatINRPrice,
   formatTierLabel,
@@ -582,11 +583,27 @@ export default function ProductDetail() {
                     >
                       {formatINRPrice(totalPrice)}
                     </span>
-                    {bulkDiscountApplied && (
-                      <span className="text-xs sm:text-sm line-through text-on-surface-variant">
-                        {formatINRPrice(regularUnitPrice * quantity)}
-                      </span>
-                    )}
+                    {(() => {
+                      const mrpInfo = !effIsFramedNow
+                        ? computeMrpDiscount(product.mrp, unitPrice, { allowFree: true })
+                        : { hasDiscount: false, mrp: null, discountPercentage: 0 };
+                      const showConfiguredMrp = mrpInfo.hasDiscount;
+                      const refTotal = showConfiguredMrp ? (mrpInfo.mrp * quantity) : (bulkDiscountApplied ? regularUnitPrice * quantity : 0);
+                      const discPct = mrpInfo.discountPercentage;
+                      if (!refTotal) return null;
+                      return (
+                        <>
+                          <span className="text-xs sm:text-sm line-through text-on-surface-variant">
+                            {showConfiguredMrp ? `MRP: ${formatINRPrice(refTotal)}` : formatINRPrice(refTotal)}
+                          </span>
+                          {showConfiguredMrp && discPct > 0 && (
+                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-label text-[10px] font-bold uppercase text-emerald-800">
+                              {discPct}% OFF
+                            </span>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                   <p className="text-xs font-label text-on-surface-variant mt-0.5">
                     {quantity} × <strong className="text-on-surface">{formatINRPrice(unitPrice)}</strong> each

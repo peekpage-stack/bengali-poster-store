@@ -286,6 +286,14 @@ class Poster(models.Model):
                 condition=models.Q(is_active=True),
                 name='active_poster_stock_idx',
             ),
+            models.Index(
+                fields=['is_active', 'is_archived', 'created_at'],
+                name='poster_active_arch_crt_idx',
+            ),
+            models.Index(
+                fields=['is_active', 'is_archived', 'is_featured'],
+                name='poster_active_arch_feat_idx',
+            ),
         ]
 
     def __str__(self):

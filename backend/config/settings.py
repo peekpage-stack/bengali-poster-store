@@ -164,6 +164,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
+    'django.middleware.gzip.GZipMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -318,18 +319,29 @@ SIMPLE_JWT = {
     'SIGNING_KEY': SECRET_KEY,
 }
 
-CACHES = {
-    'default': {
-        'BACKEND': (
-            'django.core.cache.backends.db.DatabaseCache'
-            if APP_ENV == 'production'
-            else 'django.core.cache.backends.locmem.LocMemCache'
-        ),
-        'LOCATION': 'django_cache' if APP_ENV == 'production' else 'peekpage-local',
-        'TIMEOUT': 600,
-        'OPTIONS': {'MAX_ENTRIES': 50000},
-    },
-}
+REDIS_URL = os.getenv('REDIS_URL', '').strip()
+if REDIS_URL:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': REDIS_URL,
+            'TIMEOUT': env_int('CACHE_DEFAULT_TIMEOUT', 300, minimum=10, maximum=86400),
+            'KEY_PREFIX': 'peekpage',
+        },
+    }
+else:
+    CACHES = {
+        'default': {
+            'BACKEND': (
+                'django.core.cache.backends.db.DatabaseCache'
+                if APP_ENV == 'production'
+                else 'django.core.cache.backends.locmem.LocMemCache'
+            ),
+            'LOCATION': 'django_cache' if APP_ENV == 'production' else 'peekpage-local',
+            'TIMEOUT': 600,
+            'OPTIONS': {'MAX_ENTRIES': 50000},
+        },
+    }
 
 AUTH_PASSWORD_VALIDATORS = [
     {

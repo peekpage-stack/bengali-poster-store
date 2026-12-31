@@ -46,10 +46,14 @@ export default function CouponModal({ coupon, onSave, onClose }) {
 
   const [form, setForm] = useState(() => ({
     code: coupon?.code || '',
+    description: coupon?.description || '',
     discount_type: coupon?.discount_type || 'PERCENTAGE',
     discount_value: coupon?.discount_value ?? '10.00',
     min_order_amount: coupon?.min_order_amount ?? '0.00',
+    min_quantity: coupon?.min_quantity ?? 0,
     max_discount_amount: coupon?.max_discount_amount ?? '',
+    first_order_only: Boolean(coupon?.first_order_only),
+    product_type_scope: coupon?.product_type_scope || 'ALL',
     start_date: formatDatetimeLocal(coupon?.start_date) || defaultStart(),
     expiry_date: formatDatetimeLocal(coupon?.expiry_date) || defaultExpiry(),
     usage_limit: coupon?.usage_limit ?? '',
@@ -57,9 +61,13 @@ export default function CouponModal({ coupon, onSave, onClose }) {
     is_active: coupon?.is_active ?? true,
     product_ids: coupon?.product_ids || [],
     category_ids: coupon?.category_ids || [],
+    merchandise_ids: coupon?.merchandise_ids || [],
+    merchandise_category_ids: coupon?.merchandise_category_ids || [],
   }));
 
-  const [catalogOptions, setCatalogOptions] = useState({ products: [], categories: [] });
+  const [catalogOptions, setCatalogOptions] = useState({
+    products: [], categories: [], merchandise: [], merchandiseCategories: [],
+  });
   const [loadingOptions, setLoadingOptions] = useState(true);
   const [productSearch, setProductSearch] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
@@ -129,6 +137,30 @@ export default function CouponModal({ coupon, onSave, onClose }) {
     });
   };
 
+  const toggleMerchCategory = (catId) => {
+    setForm((curr) => {
+      const exists = curr.merchandise_category_ids.includes(catId);
+      return {
+        ...curr,
+        merchandise_category_ids: exists
+          ? curr.merchandise_category_ids.filter((id) => id !== catId)
+          : [...curr.merchandise_category_ids, catId],
+      };
+    });
+  };
+
+  const toggleMerch = (merchId) => {
+    setForm((curr) => {
+      const exists = curr.merchandise_ids.includes(merchId);
+      return {
+        ...curr,
+        merchandise_ids: exists
+          ? curr.merchandise_ids.filter((id) => id !== merchId)
+          : [...curr.merchandise_ids, merchId],
+      };
+    });
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
@@ -153,10 +185,14 @@ export default function CouponModal({ coupon, onSave, onClose }) {
     try {
       const payload = {
         code: form.code.trim(),
+        description: form.description.trim(),
         discount_type: form.discount_type,
         discount_value: form.discount_type === 'FREE_SHIPPING' ? '0.00' : String(form.discount_value),
         min_order_amount: String(form.min_order_amount || '0.00'),
+        min_quantity: Math.max(0, Number(form.min_quantity) || 0),
         max_discount_amount: form.max_discount_amount ? String(form.max_discount_amount) : null,
+        first_order_only: Boolean(form.first_order_only),
+        product_type_scope: form.product_type_scope || 'ALL',
         start_date: new Date(form.start_date).toISOString(),
         expiry_date: new Date(form.expiry_date).toISOString(),
         usage_limit: form.usage_limit ? Number(form.usage_limit) : null,
@@ -164,6 +200,8 @@ export default function CouponModal({ coupon, onSave, onClose }) {
         is_active: form.is_active,
         product_ids: form.product_ids,
         category_ids: form.category_ids,
+        merchandise_ids: form.merchandise_ids,
+        merchandise_category_ids: form.merchandise_category_ids,
       };
 
       await onSave(payload, coupon?.id || coupon?.code);
@@ -496,7 +534,127 @@ export default function CouponModal({ coupon, onSave, onClose }) {
             </div>
           </div>
 
-          {/* Section 4: Active Toggle */}
+          {/* Section 4: Product Scope, Description, First Order & Merchandise */}
+          <div className="space-y-4 pt-4 border-t border-line/60">
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-muted mb-1">
+                  Description (shown at checkout)
+                </label>
+                <input
+                  type="text"
+                  value={form.description}
+                  onChange={set('description')}
+                  placeholder="e.g. Festive 10% off eligible prints"
+                  className="w-full rounded-lg border border-line bg-paper px-3 py-2 text-sm text-ink focus:border-terracotta focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-muted mb-1">
+                  Product Type Scope
+                </label>
+                <select
+                  value={form.product_type_scope}
+                  onChange={set('product_type_scope')}
+                  className="w-full rounded-lg border border-line bg-paper px-3 py-2 text-sm text-ink focus:border-terracotta focus:outline-none"
+                >
+                  <option value="ALL">All Products (Posters &amp; Merchandise)</option>
+                  <option value="POSTER">Posters Only</option>
+                  <option value="MERCHANDISE">Merchandise Only</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-3 items-center">
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-muted mb-1">
+                  Minimum Eligible Quantity
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={form.min_quantity}
+                  onChange={set('min_quantity')}
+                  className="w-full rounded-lg border border-line bg-paper px-3 py-2 text-sm text-ink focus:border-terracotta focus:outline-none"
+                />
+              </div>
+              <label className="inline-flex items-center gap-2 cursor-pointer text-sm text-ink pt-4">
+                <input
+                  type="checkbox"
+                  checked={form.first_order_only}
+                  onChange={(e) => setForm((c) => ({ ...c, first_order_only: e.target.checked }))}
+                  className="h-4 w-4 rounded border-line text-terracotta focus:ring-terracotta"
+                />
+                <span>First-order-only coupon</span>
+              </label>
+            </div>
+
+            {(catalogOptions.merchandiseCategories || []).length > 0 && (
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-muted mb-2">
+                  Eligible Merchandise Categories ({form.merchandise_category_ids.length} selected)
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {catalogOptions.merchandiseCategories.map((mc) => {
+                    const isSelected = form.merchandise_category_ids.includes(mc.id);
+                    return (
+                      <button
+                        key={mc.id}
+                        type="button"
+                        onClick={() => toggleMerchCategory(mc.id)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                          isSelected
+                            ? 'border-terracotta bg-terracotta text-white shadow-xs'
+                            : 'border-line bg-paper text-ink hover:bg-linen'
+                        }`}
+                      >
+                        {isSelected && <Check className="h-3 w-3" />}
+                        <span>{mc.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {(catalogOptions.merchandise || []).length > 0 && (
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-muted mb-2">
+                  Eligible Merchandise Products ({form.merchandise_ids.length} selected)
+                </label>
+                <div className="max-h-36 overflow-y-auto border border-line rounded-xl bg-paper p-2 space-y-1">
+                  {catalogOptions.merchandise.slice(0, 50).map((m) => {
+                    const isSelected = form.merchandise_ids.includes(m.id);
+                    return (
+                      <div
+                        key={m.id}
+                        onClick={() => toggleMerch(m.id)}
+                        className={`flex items-center justify-between p-2 rounded-lg text-xs cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-terracotta/10 border border-terracotta/30 text-ink'
+                            : 'hover:bg-linen/60 text-muted hover:text-ink'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 truncate">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => {}}
+                            className="h-3.5 w-3.5 rounded border-line text-terracotta focus:ring-terracotta"
+                          />
+                          <span className="font-medium text-ink truncate">{m.title}</span>
+                          <span className="text-[10px] font-mono text-muted">{m.sku}</span>
+                        </div>
+                        <span className="font-mono text-[11px] text-muted flex-shrink-0">₹{m.selling_price}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Section 5: Active Toggle */}
           <div className="pt-4 border-t border-line/60">
             <label className="inline-flex items-center gap-2 cursor-pointer text-sm text-ink">
               <input

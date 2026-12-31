@@ -41,20 +41,21 @@ export const couponApi = {
   },
 
   async getCatalogOptions() {
-    const [productsRes, categoriesRes] = await Promise.all([
+    const [productsRes, categoriesRes, merchRes, merchCatsRes] = await Promise.all([
       api.get('/products/manage/', { params: { page_size: 100, is_archived: false } }),
       api.get('/admin-portal/categories/', { params: { is_active: 'true' } }),
+      api.get('/admin-portal/merchandise/products/', { params: { page_size: 100, status: 'active' } }).catch(() => ({ data: [] })),
+      api.get('/admin-portal/merchandise/categories/').catch(() => ({ data: [] })),
     ]);
 
-    const products = Array.isArray(productsRes.data)
-      ? productsRes.data
-      : productsRes.data?.results || [];
+    const extract = (data) => (Array.isArray(data) ? data : data?.results || []);
 
-    const categories = Array.isArray(categoriesRes.data)
-      ? categoriesRes.data
-      : categoriesRes.data?.results || [];
-
-    return { products, categories };
+    return {
+      products: extract(productsRes.data),
+      categories: extract(categoriesRes.data),
+      merchandise: extract(merchRes.data),
+      merchandiseCategories: extract(merchCatsRes.data),
+    };
   },
 
   async undoAction(actionId) {

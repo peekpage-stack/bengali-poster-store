@@ -241,10 +241,14 @@ class MerchandiseVariantPublicSerializer(serializers.ModelSerializer):
         return None
 
     def get_discount_pct(self, obj):
-        orig = obj.effective_original_price
-        if orig is not None and orig > obj.effective_price and orig > Decimal('0'):
-            return round(float((orig - obj.effective_price) / orig * 100))
-        return None
+        from utils.discount import calculate_mrp_discount
+        res = calculate_mrp_discount(
+            obj.effective_original_price,
+            obj.effective_price,
+            allow_free=True,
+            log_label=f"MerchVariant#{getattr(obj, 'pk', None)}",
+        )
+        return res['discount_percentage'] if res['has_discount'] else None
 
     def get_in_stock(self, obj):
         return bool(obj.is_active and obj.stock_quantity > 0)
@@ -330,9 +334,14 @@ class MerchandiseProductPublicSerializer(serializers.ModelSerializer):
         return [{'id': c.id, 'name': c.name, 'slug': c.slug} for c in cats]
 
     def get_discount_pct(self, obj):
-        if obj.original_price and obj.selling_price and obj.original_price > obj.selling_price and obj.original_price > 0:
-            return round(float((obj.original_price - obj.selling_price) / obj.original_price * 100))
-        return None
+        from utils.discount import calculate_mrp_discount
+        res = calculate_mrp_discount(
+            getattr(obj, 'original_price', None),
+            getattr(obj, 'selling_price', None),
+            allow_free=True,
+            log_label=f"MerchProduct#{getattr(obj, 'pk', None)}",
+        )
+        return res['discount_percentage'] if res['has_discount'] else None
 
     def get_effective_stock(self, obj):
         if obj.has_variants:
