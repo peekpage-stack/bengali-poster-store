@@ -1088,3 +1088,123 @@ class CustomerBulkActionView(APIView):
 
         return Response(response_body, status=status.HTTP_200_OK)
 
+
+
+ONGOING_ORDER_STATUSES = (
+    'PENDING',
+    'CONFIRMED',
+    'PROCESSING',
+    'PACKED',
+    'SHIPPED',
+    'OUT_FOR_DELIVERY',
+    'FAILED_DELIVERY',
+)
+
+
+class CustomerAddressDeleteView(APIView):
+    """
+    DELETE /api/admin-portal/customers/<pk>/addresses/<address_id>/
+    Safely deletes a customer's saved shipping address (CustomerAddress).
+    - Blocks deletion (409) if any ongoing order references source_address_id.
+    - Allows deletion for addresses only referenced by completed/delivered/cancelled orders.
+    - NEVER modifies or deletes Order or OrderShippingAddressSnapshot rows.
+    - Safely promotes another saved address to default if the deleted one was default.
+    - Records deletion metadata in MongoDB admin audit logs.
+    """
+    authentication_classes = []
+    permission_classes = [IsMongoDBAdminAuthenticated]
+
+    def delete(self, request, pk, address_id):
+        from apps.orders.models import Order
+        from .models import CustomerAddress
+
+        with transaction.atomic():
+            address = (
+                CustomerAddress.objects.select_for_update()
+                .filter(pk=address_id, user_id=pk)
+                .first()
+            )
+            if not address:
+                return Response(
+                    {'error': 'Saved shipping address not found for this customer.'},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            ongoing_orders = list(
+                Order.objects.filter(
+                    user_id=pk,
+                    source_address_id=address.id,
+                    status__in=ONGOING_ORDER_STATUSES,
+                ).values('id', 'order_number', 'status')
+            )
+            if ongoing_orders:
+                refs = [o['order_number'] or f"#{o['id']}" for o in ongoing_orders[:5]]
+                return Response(
+                    {
+                        'error': (
+                            'Cannot delete this shipping address because it is linked to '
+                            f"{len(ongoing_orders)} active/ongoing order(s): {', '.join(refs)}. "
+                            'Wait until those orders are completed or cancelled before deleting.'
+                        ),
+                        'code': 'address_in_use_by_ongoing_order',
+                        'ongoing_order_numbers': refs,
+                        'ongoing_orders_count': len(ongoing_orders),
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            completed_count = Order.objects.filter(
+                user_id=pk,
+                source_address_id=address.id,
+            ).exclude(status__in=ONGOING_ORDER_STATUSES).count()
+
+            was_default = bool(address.is_default)
+            audit_meta = {
+                'customer_id': pk,
+                'address_id': address.id,
+                'address_type': address.address_type,
+                'city': address.city,
+                'pincode': address.pincode,
+                'was_default': was_default,
+                'completed_orders_count': completed_count,
+            }
+            address.delete()
+
+            new_default_id = None
+            if was_default:
+                replacement = (
+                    CustomerAddress.objects.filter(user_id=pk)
+                    .order_by('-updated_at', '-id')
+                    .first()
+                )
+                if replacement:
+                    replacement.is_default = True
+                    replacement.save(update_fields=['is_default', 'updated_at'])
+                    new_default_id = replacement.id
+
+        try:
+            from apps.admin_auth.mongo import get_admin_logs_collection
+            admin_username = getattr(request, 'admin_user', {}).get('username', 'admin')
+            get_admin_logs_collection().insert_one({
+                'admin': admin_username,
+                'action': 'CUSTOMER_ADDRESS_DELETED',
+                **audit_meta,
+                'new_default_address_id': new_default_id,
+                'timestamp': timezone.now(),
+            })
+        except Exception:
+            pass
+
+        return Response(
+            {
+                'message': (
+                    'Saved shipping address deleted successfully. '
+                    'Existing order records and invoices remain unchanged.'
+                ),
+                'deleted_address_id': address_id,
+                'was_default': was_default,
+                'new_default_address_id': new_default_id,
+                'preserved_completed_orders_count': completed_count,
+            },
+            status=status.HTTP_200_OK,
+        )

@@ -30,6 +30,11 @@ export const customerApi = {
     return response.data;
   },
 
+  async deleteCustomerAddress(customerId, addressId) {
+    const response = await api.delete(`/admin-portal/customers/${customerId}/addresses/${addressId}/`);
+    return response.data;
+  },
+
   async banCustomer({ userId, email, banType, durationHours, expiresAt, reason }) {
     const payload = {
       ban_type: banType,

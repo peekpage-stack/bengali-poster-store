@@ -45,6 +45,43 @@ export default function CustomerProfileModal({
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileError, setProfileError] = useState('');
   const [profileSavedToast, setProfileSavedToast] = useState(false);
+  const [addressToDelete, setAddressToDelete] = useState(null);
+  const [deletingAddress, setDeletingAddress] = useState(false);
+  const [addressNotice, setAddressNotice] = useState(null);
+
+  const handleConfirmDeleteAddress = async () => {
+    if (!addressToDelete || !customer) return;
+    setDeletingAddress(true);
+    setAddressNotice(null);
+    try {
+      const resp = await customerApi.deleteCustomerAddress(customer.id, addressToDelete.id);
+      setCustomer((prev) => {
+        if (!prev) return prev;
+        const remaining = (prev.saved_addresses || [])
+          .filter((a) => a.id !== addressToDelete.id)
+          .map((a) => (
+            resp?.new_default_address_id
+              ? { ...a, is_default: a.id === resp.new_default_address_id }
+              : a
+          ));
+        return { ...prev, saved_addresses: remaining };
+      });
+      setAddressNotice({
+        type: 'success',
+        text: resp?.message || 'Saved shipping address deleted successfully. Existing order records and invoices remain unchanged.',
+      });
+      setAddressToDelete(null);
+      onCustomerUpdated?.();
+    } catch (err) {
+      setAddressNotice({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Could not delete this shipping address.'),
+      });
+      setAddressToDelete(null);
+    } finally {
+      setDeletingAddress(false);
+    }
+  };
 
   useEffect(() => {
     if (!isOpen || !customerId) {
@@ -282,7 +319,7 @@ export default function CustomerProfileModal({
               {[
                 { id: 'overview', label: 'Overview & Notes', icon: FileText },
                 { id: 'orders', label: `Orders (${customer.recent_orders?.length || 0})`, icon: ShoppingBag },
-                { id: 'addresses', label: `Shipping Addresses (${customer.shipping_addresses?.length || 0})`, icon: MapPin },
+                { id: 'addresses', label: `Shipping Addresses (${customer.saved_addresses?.length ?? customer.shipping_addresses?.length ?? 0})`, icon: MapPin },
                 { id: 'bans', label: `Ban History (${customer.ban_history?.length || 0})`, icon: Shield },
               ].map((tab) => {
                 const Icon = tab.icon;
@@ -790,43 +827,165 @@ export default function CustomerProfileModal({
 
               {/* TAB 3: SHIPPING ADDRESSES */}
               {activeTab === 'addresses' && (
-                <div className="space-y-4">
-                  {customer.shipping_addresses && customer.shipping_addresses.length > 0 ? (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      {customer.shipping_addresses.map((addr, idx) => (
-                        <div key={idx} className="rounded-xl border border-line bg-white p-4 space-y-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-ink flex items-center gap-1.5">
-                              <MapPin size={14} className="text-terracotta" /> {addr.recipient_name || 'Recipient'}
-                            </span>
-                            <span className="text-[10px] text-muted">
-                              {addr.order_id ? `Order #${addr.order_id} • ` : ''}
-                              Last used: {new Date(addr.last_used_at).toLocaleDateString('en-GB')}
-                            </span>
-                          </div>
-                          <p className="text-xs text-ink/80 leading-relaxed">{addr.address}</p>
-                          {addr.billing_address && (
-                            <p className="text-[11px] text-muted">
-                              <span className="font-semibold">Billing:</span> {addr.billing_address}
-                            </p>
-                          )}
-                          <p className="text-xs font-medium text-muted">
-                            {addr.city}{addr.pincode ? ` - ${addr.pincode}` : ''}
-                          </p>
-                          {addr.phone && (
-                            <p className="text-[11px] text-muted flex items-center gap-1">
-                              <Phone size={11} /> {addr.phone}
-                            </p>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="rounded-xl border border-line bg-white p-8 text-center text-muted">
-                      <MapPin size={28} className="mx-auto mb-2 text-faint" />
-                      <p className="text-xs">No shipping addresses recorded from past orders.</p>
+                <div className="space-y-6">
+                  {addressNotice && (
+                    <div
+                      role="status"
+                      className={`rounded-xl border p-3 text-xs flex items-start gap-2 ${
+                        addressNotice.type === 'success'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                          : 'border-red-200 bg-red-50 text-red-900'
+                      }`}
+                    >
+                      {addressNotice.type === 'success' ? (
+                        <CheckCircle2 size={15} className="shrink-0 mt-0.5 text-emerald-600" />
+                      ) : (
+                        <AlertCircle size={15} className="shrink-0 mt-0.5 text-red-600" />
+                      )}
+                      <span>{addressNotice.text}</span>
                     </div>
                   )}
+
+                  {/* SAVED ADDRESS BOOK (Deletable when not linked to ongoing orders) */}
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-muted">
+                        Saved Shipping Addresses ({customer.saved_addresses?.length || 0})
+                      </h3>
+                      <span className="text-[11px] text-muted">
+                        Deleting a saved address never modifies historical orders or invoices.
+                      </span>
+                    </div>
+
+                    {Array.isArray(customer.saved_addresses) && customer.saved_addresses.length > 0 ? (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {customer.saved_addresses.map((addr) => {
+                          const hasOngoing = Number(addr.ongoing_orders_count || 0) > 0;
+                          const completedCount = Number(addr.completed_orders_count || 0);
+                          return (
+                            <div key={`saved-${addr.id}`} className="rounded-xl border border-line bg-white p-4 space-y-2.5">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0 space-y-1">
+                                  <span className="text-xs font-semibold text-ink flex items-center gap-1.5 flex-wrap">
+                                    <MapPin size={14} className="text-terracotta shrink-0" />
+                                    <span>{addr.full_name || 'Recipient'}</span>
+                                    <span className="rounded bg-sand px-1.5 py-0.5 text-[10px] font-medium uppercase text-ink/80">
+                                      {addr.address_type || 'HOME'}
+                                    </span>
+                                    {addr.is_default && (
+                                      <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                                        Default
+                                      </span>
+                                    )}
+                                  </span>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (hasOngoing) {
+                                      setAddressNotice({
+                                        type: 'error',
+                                        text: `Cannot delete this address because it is used by ${addr.ongoing_orders_count} ongoing order(s)${addr.ongoing_order_numbers?.length ? `: ${addr.ongoing_order_numbers.join(', ')}` : ''}. Wait until those orders are completed or cancelled.`,
+                                      });
+                                      return;
+                                    }
+                                    setAddressNotice(null);
+                                    setAddressToDelete(addr);
+                                  }}
+                                  className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                                    hasOngoing
+                                      ? 'border-amber-200 bg-amber-50 text-amber-800 cursor-not-allowed opacity-80'
+                                      : 'border-red-200 bg-white text-red-700 hover:bg-red-50'
+                                  }`}
+                                  title={hasOngoing ? 'Used by active/ongoing order(s)' : 'Delete saved shipping address'}
+                                >
+                                  <Trash2 size={12} />
+                                  <span>Delete</span>
+                                </button>
+                              </div>
+
+                              <p className="text-xs text-ink/80 leading-relaxed">{addr.formatted_address || addr.street_area}</p>
+                              <p className="text-xs font-medium text-muted">
+                                {addr.city}{addr.state ? `, ${addr.state}` : ''}{addr.pincode ? ` - ${addr.pincode}` : ''}
+                              </p>
+                              {addr.phone && (
+                                <p className="text-[11px] text-muted flex items-center gap-1">
+                                  <Phone size={11} /> {addr.phone}
+                                  {addr.alternate_phone ? ` / ${addr.alternate_phone}` : ''}
+                                </p>
+                              )}
+
+                              {(hasOngoing || completedCount > 0) && (
+                                <div className="pt-1 flex flex-wrap gap-1.5 text-[10px]">
+                                  {hasOngoing && (
+                                    <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 font-semibold text-amber-900">
+                                      <AlertCircle size={10} />
+                                      In use by {addr.ongoing_orders_count} ongoing order{addr.ongoing_orders_count === 1 ? '' : 's'}
+                                    </span>
+                                  )}
+                                  {completedCount > 0 && (
+                                    <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
+                                      <CheckCircle2 size={10} />
+                                      {completedCount} completed order{completedCount === 1 ? '' : 's'} (snapshot preserved)
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-line bg-white p-6 text-center text-muted">
+                        <MapPin size={24} className="mx-auto mb-1.5 text-faint" />
+                        <p className="text-xs">No saved shipping addresses in this customer&rsquo;s address book.</p>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* IMMUTABLE HISTORICAL ORDER ADDRESS SNAPSHOTS */}
+                  <div className="space-y-3 pt-2 border-t border-line">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-muted">
+                      Historical Order Shipping Snapshots ({customer.shipping_addresses?.length || 0}) — Read-Only
+                    </h3>
+                    {customer.shipping_addresses && customer.shipping_addresses.length > 0 ? (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {customer.shipping_addresses.map((addr, idx) => (
+                          <div key={idx} className="rounded-xl border border-line bg-paper/60 p-4 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-ink flex items-center gap-1.5">
+                                <MapPin size={14} className="text-muted" /> {addr.recipient_name || 'Recipient'}
+                              </span>
+                              <span className="text-[10px] text-muted">
+                                {addr.order_id ? `Order #${addr.order_id} • ` : ''}
+                                Last used: {new Date(addr.last_used_at).toLocaleDateString('en-GB')}
+                              </span>
+                            </div>
+                            <p className="text-xs text-ink/80 leading-relaxed">{addr.address}</p>
+                            {addr.billing_address && (
+                              <p className="text-[11px] text-muted">
+                                <span className="font-semibold">Billing:</span> {addr.billing_address}
+                              </p>
+                            )}
+                            <p className="text-xs font-medium text-muted">
+                              {addr.city}{addr.pincode ? ` - ${addr.pincode}` : ''}
+                            </p>
+                            {addr.phone && (
+                              <p className="text-[11px] text-muted flex items-center gap-1">
+                                <Phone size={11} /> {addr.phone}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-line bg-white p-6 text-center text-muted">
+                        <MapPin size={24} className="mx-auto mb-1.5 text-faint" />
+                        <p className="text-xs">No shipping addresses recorded from past orders.</p>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -941,6 +1100,52 @@ export default function CustomerProfileModal({
           </div>
         ) : null}
       </div>
+
+      {/* Confirmation Dialog for Deleting Saved Shipping Address */}
+      {addressToDelete && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-ink/50 p-4 backdrop-blur-xs" role="alertdialog" aria-modal="true" aria-labelledby="delete-address-title">
+          <div className="w-full max-w-md rounded-2xl border border-line bg-linen p-6 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-red-100 text-red-700">
+                <Trash2 size={16} />
+              </div>
+              <div className="space-y-1.5">
+                <h3 id="delete-address-title" className="font-serif text-lg text-ink">
+                  Delete Saved Shipping Address
+                </h3>
+                <p className="text-xs leading-relaxed text-muted">
+                  Are you sure you want to delete this saved shipping address? This action will remove it from the customer&rsquo;s saved address list. Existing order records and invoices will remain unchanged.
+                </p>
+                <div className="mt-2 rounded-lg border border-line bg-white p-2.5 text-[11px] text-ink/85">
+                  <p className="font-semibold text-ink">{addressToDelete.full_name}</p>
+                  <p>{addressToDelete.formatted_address || addressToDelete.street_area}</p>
+                  <p className="text-muted">
+                    {addressToDelete.city}{addressToDelete.pincode ? ` - ${addressToDelete.pincode}` : ''}
+                  </p>
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setAddressToDelete(null)}
+                disabled={deletingAddress}
+                className="btn btn-outline btn-sm"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteAddress}
+                disabled={deletingAddress}
+                className="btn btn-sm bg-red-600 text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                {deletingAddress ? 'Deleting…' : 'Delete Address'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

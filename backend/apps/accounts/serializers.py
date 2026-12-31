@@ -800,6 +800,7 @@ class AdminCustomerDetailSerializer(AdminCustomerListSerializer):
     internal admin notes, and ban history.
     """
     ban_history = serializers.SerializerMethodField()
+    saved_addresses = serializers.SerializerMethodField()
     shipping_addresses = serializers.SerializerMethodField()
     recent_orders = serializers.SerializerMethodField()
     cancelled_orders_count = serializers.SerializerMethodField()
@@ -814,6 +815,7 @@ class AdminCustomerDetailSerializer(AdminCustomerListSerializer):
             'deleted_at',
             'cancelled_orders_count',
             'delivered_orders_count',
+            'saved_addresses',
             'shipping_addresses',
             'recent_orders',
             'ban_history',
@@ -883,6 +885,53 @@ class AdminCustomerDetailSerializer(AdminCustomerListSerializer):
     def get_ban_history(self, obj):
         bans = obj.ban_history.all().order_by('-banned_at')
         return CustomerBanHistorySerializer(bans, many=True).data
+
+    def get_saved_addresses(self, obj):
+        """
+        Returns the customer's saved address book (CustomerAddress rows) with
+        order-usage eligibility metadata. Orders never cascade-delete with addresses.
+        """
+        from .models import CustomerAddress
+
+        ongoing_statuses = {
+            'PENDING',
+            'CONFIRMED',
+            'PROCESSING',
+            'PACKED',
+            'SHIPPED',
+            'OUT_FOR_DELIVERY',
+            'FAILED_DELIVERY',
+        }
+        orders = list(obj.orders.all())
+        results = []
+        for addr in CustomerAddress.objects.filter(user=obj).order_by('-is_default', '-updated_at', '-id'):
+            linked = [o for o in orders if o.source_address_id == addr.id]
+            ongoing = [o for o in linked if o.status in ongoing_statuses]
+            completed = [o for o in linked if o.status not in ongoing_statuses]
+            results.append({
+                'id': addr.id,
+                'full_name': addr.full_name,
+                'phone': addr.phone,
+                'alternate_phone': addr.alternate_phone,
+                'house_flat': addr.house_flat,
+                'street_area': addr.street_area,
+                'landmark': addr.landmark,
+                'city': addr.city,
+                'district': addr.district,
+                'state': addr.state,
+                'pincode': addr.pincode,
+                'country': addr.country,
+                'address_type': addr.address_type,
+                'is_default': addr.is_default,
+                'formatted_address': addr.format_full_address(),
+                'ongoing_orders_count': len(ongoing),
+                'ongoing_order_numbers': [o.order_number or f'#{o.id}' for o in ongoing[:5]],
+                'completed_orders_count': len(completed),
+                'can_delete': len(ongoing) == 0,
+                'created_at': addr.created_at.isoformat() if addr.created_at else None,
+                'updated_at': addr.updated_at.isoformat() if addr.updated_at else None,
+            })
+        return results
 
     def get_shipping_addresses(self, obj):
         """Extracts all unique delivery addresses used across customer's order history."""
