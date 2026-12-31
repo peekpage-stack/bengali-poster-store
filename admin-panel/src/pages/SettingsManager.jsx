@@ -36,6 +36,8 @@ const EMPTY_SETTINGS = {
   invoice_footer_note: '',
   default_shipping_charge: '49.00',
   free_shipping_threshold: '299.00',
+  free_shipping_enabled: true,
+  shipping_is_active: true,
   estimated_delivery_days: '3–5 business days',
   order_id_prefix: 'ORD-',
   minimum_order_amount: '0.00',
@@ -151,6 +153,8 @@ export default function SettingsManager() {
         invoice_footer_note: form.invoice_footer_note.trim(),
         default_shipping_charge: Number(form.default_shipping_charge || 0).toFixed(2),
         free_shipping_threshold: Number(form.free_shipping_threshold || 0).toFixed(2),
+        free_shipping_enabled: Boolean(form.free_shipping_enabled),
+        shipping_is_active: Boolean(form.shipping_is_active),
         estimated_delivery_days: form.estimated_delivery_days.trim(),
         order_id_prefix: form.order_id_prefix.trim(),
         minimum_order_amount: Number(form.minimum_order_amount || 0).toFixed(2),
@@ -165,6 +169,17 @@ export default function SettingsManager() {
       const resp = await settingsApi.updateSettings(payload);
       if (resp?.settings) {
         setForm({ ...EMPTY_SETTINGS, ...resp.settings });
+      }
+      // Notify open same-origin customer tabs immediately
+      try {
+        localStorage.setItem('peekpage_shipping_config_updated', String(Date.now()));
+        if (typeof BroadcastChannel !== 'undefined') {
+          const ch = new BroadcastChannel('peekpage_shipping_config');
+          ch.postMessage({ type: 'shipping_updated', ts: Date.now() });
+          ch.close();
+        }
+      } catch {
+        // Ignore broadcast errors in restricted browsers.
       }
       setNotice({
         type: 'success',
@@ -493,14 +508,59 @@ export default function SettingsManager() {
 
         {/* 5. Shipping & Delivery */}
         <section className="card p-6 space-y-4">
-          <div className="flex items-center gap-2 border-b border-line pb-3">
-            <Truck size={18} className="text-terracotta" />
-            <h2 className="font-serif text-xl text-ink">Shipping & Delivery Estimates</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
+            <div className="flex items-center gap-2">
+              <Truck size={18} className="text-terracotta" />
+              <h2 className="font-serif text-xl text-ink">Centralized Delivery Charge & Shipping</h2>
+            </div>
+            {form.updated_at && (
+              <span className="text-[11px] text-muted">
+                Last updated: {new Date(form.updated_at).toLocaleString('en-IN')}
+                {form.updated_by ? ` by ${form.updated_by}` : ''}
+              </span>
+            )}
+          </div>
+
+          <div className="rounded-lg border border-line bg-paper p-3 text-xs text-ink flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>Active rule:</strong>{' '}
+              {!form.shipping_is_active
+                ? 'Shipping disabled (FREE on all orders)'
+                : Number(form.default_shipping_charge || 0) <= 0
+                  ? 'Free shipping on all orders'
+                  : (form.free_shipping_enabled && Number(form.free_shipping_threshold || 0) > 0
+                    ? `₹${Number(form.default_shipping_charge).toFixed(2)} flat (Free at ₹${Number(form.free_shipping_threshold).toFixed(2)}+)`
+                    : `₹${Number(form.default_shipping_charge).toFixed(2)} flat per order`)}
+            </span>
+            <span className="text-[11px] text-muted">
+              Changes reflect across all customer pages automatically. Confirmed orders keep their original shipping snapshot.
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-6 text-sm">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(form.shipping_is_active)}
+                onChange={(e) => setField('shipping_is_active', e.target.checked)}
+                className="h-4 w-4 accent-terracotta"
+              />
+              <span className="font-medium text-ink">Shipping Configuration Active</span>
+            </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(form.free_shipping_enabled)}
+                onChange={(e) => setField('free_shipping_enabled', e.target.checked)}
+                className="h-4 w-4 accent-terracotta"
+              />
+              <span className="font-medium text-ink">Enable Free Shipping Threshold</span>
+            </label>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
-              <label htmlFor="default_shipping_charge" className="label">Default Shipping Charge (₹)</label>
+              <label htmlFor="default_shipping_charge" className="label">Standard Delivery Charge (₹)</label>
               <input
                 id="default_shipping_charge"
                 type="number"

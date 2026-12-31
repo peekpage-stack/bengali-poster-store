@@ -419,6 +419,7 @@ class CustomerOrderCreateView(APIView):
                     source_address_id=source_address_id,
                     total_amount=quote['total_amount'],
                     shipping_charge=quote['shipping_charge'],
+                    shipping_rule=quote.get('shipping_rule', 'FLAT_RATE'),
                     discount_amount=quote['discount'],
                     total_mrp=quote.get('total_mrp', quote['subtotal']),
                     product_discount_amount=quote.get('product_discount', 0),

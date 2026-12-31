@@ -4,7 +4,7 @@ import { useLocation } from 'react-router-dom';
 const SITE_NAME = 'PeekPage';
 const DEFAULT_TITLE = 'PeekPage – Bengali Posters Online | Shop Beautiful Bengali Art';
 const DEFAULT_DESCRIPTION =
-  'Discover beautiful Bengali posters at PeekPage. Explore unique Bengali artwork, typography, cultural designs, and decorative posters with flat ₹69 shipping across India.';
+  'Discover beautiful Bengali posters at PeekPage. Explore unique Bengali artwork, typography, cultural designs, and decorative posters with transparent India-wide shipping.';
 
 function getSiteOrigin() {
   const envUrl = (import.meta.env.VITE_SITE_URL || '').trim().replace(/\/+$/, '');

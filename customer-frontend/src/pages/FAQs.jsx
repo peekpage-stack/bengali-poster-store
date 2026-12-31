@@ -3,12 +3,13 @@ import { Link } from 'react-router-dom';
 import { ChevronDown, HelpCircle, Search } from 'lucide-react';
 import SeoHead from '../components/SeoHead';
 import { OFFICIAL_BUSINESS } from '../utils/businessInfo';
+import { useShipping } from '../context/ShippingContext';
 
 const FAQ_ITEMS = [
   {
     category: 'Shipping & Delivery',
     q: 'What are the shipping charges across India?',
-    a: 'PeekPage charges a flat shipping fee of ₹69 across India per order, displayed in Indian Rupees (INR). The exact shipping charge is calculated on our backend and shown clearly in your cart and checkout summary before you place an order.',
+    a: '{{SHIPPING_INFORMATION}} The exact shipping charge is calculated on our backend and shown clearly in your cart and checkout summary before you place an order.',
   },
   {
     category: 'Shipping & Delivery',
@@ -48,6 +49,7 @@ const FAQ_ITEMS = [
 ];
 
 export default function FAQs() {
+  const { shippingInformation, replacePlaceholders } = useShipping();
   const [openIndex, setOpenIndex] = useState(0);
   const [search, setSearch] = useState('');
 
@@ -69,7 +71,7 @@ export default function FAQs() {
       name: item.q,
       acceptedAnswer: {
         '@type': 'Answer',
-        text: item.a,
+        text: replacePlaceholders(item.a),
       },
     })),
   };
@@ -86,7 +88,7 @@ export default function FAQs() {
     <div className="min-h-screen pb-16 sm:pb-24 bg-surface w-full max-w-full overflow-x-hidden">
       <SeoHead
         title="Frequently Asked Questions | PeekPage"
-        description="Answers about PeekPage ₹69 India-wide shipping, mixed-design bulk poster discounts, pre-dispatch cancellations, damaged poster replacements, and privacy."
+        description={`Answers about PeekPage India-wide shipping (${shippingInformation || 'calculated at checkout'}), mixed-design bulk poster discounts, pre-dispatch cancellations, damaged poster replacements, and privacy.`}
         canonicalPath="/faqs"
         schemas={[faqSchema, breadcrumbSchema]}
       />
@@ -101,7 +103,7 @@ export default function FAQs() {
             Frequently Asked Questions
           </h1>
           <p className="text-xs sm:text-sm font-body text-on-surface-variant max-w-xl mx-auto">
-            Answers about ₹69 India-wide shipping, bulk poster pricing, pre-dispatch cancellations, damaged item replacements, and customer privacy.
+            Answers about India-wide shipping ({shippingInformation || 'calculated dynamically'}), bulk poster pricing, pre-dispatch cancellations, damaged item replacements, and customer privacy.
           </p>
 
           {/* Search Box */}
@@ -159,7 +161,7 @@ export default function FAQs() {
                       id={`faq-answer-${idx}`}
                       className="px-4 sm:px-6 pb-5 sm:pb-6 pt-1 text-xs sm:text-sm font-body text-on-surface-variant leading-relaxed border-t border-surface-container/60 animate-in fade-in"
                     >
-                      {faq.a}
+                      {replacePlaceholders(faq.a)}
                     </div>
                   )}
                 </div>

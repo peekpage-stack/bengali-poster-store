@@ -7,7 +7,6 @@ export const OFFICIAL_BUSINESS = {
   whatsappUrl: 'https://wa.me/8697876239',
   instagramHandle: '@peekpage_',
   instagramUrl: 'https://www.instagram.com/peekpage_/',
-  shippingCharge: '₹69',
   currency: 'INR (₹)',
   deliveryDatePolicy: 'The expected delivery date will be confirmed and communicated to the customer after order confirmation.',
   effectiveDate: '22 December 2026',

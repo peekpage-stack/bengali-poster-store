@@ -26,6 +26,7 @@ import SeoHead from '../components/SeoHead';
 import { PromotionalBannerStrip } from '../components/DynamicPromotionsAndNotices';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
+import { useShipping } from '../context/ShippingContext';
 import { useWishlist } from '../context/WishlistContext';
 import {
   productsApi,
@@ -48,6 +49,7 @@ export default function ProductDetail() {
   const navigate = useNavigate();
   const { isAuthenticated } = useAuth();
   const { addToCart, startBuyNow, globalPricingTable, getStandardCartQtyForSize, priceRevision } = useCart();
+  const { deliveryChargeLabel, shippingSummary, shippingInformation, ready: shippingReady } = useShipping();
   const { toggleWishlist, isInWishlist } = useWishlist();
 
   const [product, setProduct] = useState(null);
@@ -429,7 +431,7 @@ export default function ProductDetail() {
   const seoPrice = Number(unitPrice || product.price || 0).toFixed(2);
   const seoDescription = (
     product.description ||
-    `Shop ${product.title} at PeekPage. Explore Bengali poster art and culture designs with flat ₹69 shipping across India.`
+    `Shop ${product.title} at PeekPage. Explore Bengali poster art and culture designs. ${shippingInformation || ''}`.trim()
   ).slice(0, 160);
   const productSchema = {
     '@context': 'https://schema.org',
@@ -563,7 +565,7 @@ export default function ProductDetail() {
               ) : (
                 <div className="pt-1">
                   <span className="text-xs font-label text-on-surface-variant italic">
-                    Unframed poster print • Ships across India (₹69 flat)
+                    Unframed poster print • {shippingInformation || 'Ships across India'}
                   </span>
                 </div>
               )}
@@ -1095,7 +1097,7 @@ export default function ProductDetail() {
             <div className="grid grid-cols-2 gap-2.5 sm:gap-3 pt-4 border-t border-surface-container text-[11px] sm:text-xs font-label text-on-surface-variant">
               <div className="flex items-center gap-2 rounded-xl bg-surface-container-low/80 px-3 py-2">
                 <Truck className="w-4 h-4 text-primary flex-shrink-0" />
-                <span className="truncate">₹69 Flat Shipping</span>
+                <span className="truncate">{shippingReady && deliveryChargeLabel ? `${deliveryChargeLabel} Flat Shipping` : shippingSummary}</span>
               </div>
               <div className="flex items-center gap-2 rounded-xl bg-surface-container-low/80 px-3 py-2">
                 <Award className="w-4 h-4 text-primary flex-shrink-0" />
@@ -1194,7 +1196,7 @@ export default function ProductDetail() {
                 {activeTab === 'transit' && (
                   <div>
                     <p>
-                      Standard shipping is a flat <strong>₹69 across India</strong>. Please retain the original packaging until any delivery or damage review is complete.
+                      {shippingInformation || 'Standard shipping is calculated dynamically by our server at checkout.'} Please retain the original packaging until any delivery or damage review is complete.
                     </p>
                     <p className="mt-2 text-primary font-semibold">
                       The expected delivery date will be confirmed and communicated after order confirmation.

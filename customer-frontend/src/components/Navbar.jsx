@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
+import { useShipping } from '../context/ShippingContext';
 import { useWishlist } from '../context/WishlistContext';
 import {
   ShoppingBag,
@@ -25,6 +26,7 @@ export default function Navbar() {
   const navigate = useNavigate();
   const { openCart, itemsCount, priceRevision } = useCart();
   const { user, isAuthenticated } = useAuth();
+  const { shippingInformation, shippingSummary } = useShipping();
   const { count: wishlistCount } = useWishlist();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -268,7 +270,7 @@ export default function Navbar() {
               )
             ) : (
               <>
-                <span className="hidden md:inline">Flat ₹69 Shipping Across India</span>
+                <span className="hidden md:inline">{shippingInformation || shippingSummary}</span>
                 <span className="hidden md:inline opacity-60">•</span>
                 <span>Curated Bengali Posters</span>
                 <span className="opacity-60">•</span>
@@ -618,7 +620,7 @@ export default function Navbar() {
             <div className="space-y-1.5 rounded-2xl border border-surface-container bg-surface-container-low p-4 font-label text-xs">
               <div className="flex items-center gap-2 font-semibold text-primary">
                 <ShieldCheck className="h-4 w-4 shrink-0" />
-                <span>Flat ₹69 India-Wide Shipping</span>
+                <span>{shippingInformation || shippingSummary}</span>
               </div>
               <p className="text-[11px] leading-relaxed text-on-surface-variant">
                 Curated Bengali posters in A5, A4 &amp; A3 with automatic mixed-design bulk pricing.

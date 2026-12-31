@@ -35,6 +35,12 @@ from .serializers import (
     SiteContentSerializer,
     SocialMediaLinkSerializer,
 )
+from .shipping import (
+    build_shipping_information,
+    build_shipping_placeholders,
+    get_shipping_config,
+    replace_shipping_placeholders,
+)
 from utils.rate_limiting import TokenBucketThrottle, BotProtectionService
 from utils.security_validation import sanitize_text
 
@@ -135,14 +141,15 @@ class PublicSiteContentView(generics.ListAPIView):
     permission_classes = [AllowAny]
 
     def get(self, request, *args, **kwargs):
+        shipping_cfg = get_shipping_config()
         site_content = SiteContent.objects.filter(is_published=True).order_by('key')
         content_dict = {}
         for item in site_content:
             content_dict[item.key] = {
-                'title_en': item.title_en,
-                'title_bn': item.title_bn,
-                'content_en': item.content_en,
-                'content_bn': item.content_bn,
+                'title_en': replace_shipping_placeholders(item.title_en, cfg=shipping_cfg),
+                'title_bn': replace_shipping_placeholders(item.title_bn, cfg=shipping_cfg),
+                'content_en': replace_shipping_placeholders(item.content_en, cfg=shipping_cfg, escape_html=True),
+                'content_bn': replace_shipping_placeholders(item.content_bn, cfg=shipping_cfg, escape_html=True),
                 'effective_date': item.effective_date.isoformat() if item.effective_date else None,
                 'updated_at': item.updated_at.isoformat() if item.updated_at else None,
             }
@@ -160,8 +167,13 @@ class PublicSiteContentDetailView(generics.RetrieveAPIView):
         content = SiteContent.objects.filter(key=key, is_published=True).first()
         if not content:
             return Response({'error': 'Content not found'}, status=404)
-        serializer = SiteContentSerializer(content)
-        return Response(serializer.data)
+        shipping_cfg = get_shipping_config()
+        data = SiteContentSerializer(content).data
+        data['title_en'] = replace_shipping_placeholders(data.get('title_en'), cfg=shipping_cfg)
+        data['title_bn'] = replace_shipping_placeholders(data.get('title_bn'), cfg=shipping_cfg)
+        data['content_en'] = replace_shipping_placeholders(data.get('content_en'), cfg=shipping_cfg, escape_html=True)
+        data['content_bn'] = replace_shipping_placeholders(data.get('content_bn'), cfg=shipping_cfg, escape_html=True)
+        return Response(data)
 
 
 @method_decorator(never_cache, name='dispatch')
@@ -189,7 +201,13 @@ class PublicSettingsView(generics.ListAPIView):
                 'tax_inclusive': store.tax_inclusive,
                 'default_shipping_charge': f'{store.default_shipping_charge:.2f}',
                 'free_shipping_threshold': f'{store.free_shipping_threshold:.2f}',
+                'free_shipping_enabled': bool(getattr(store, 'free_shipping_enabled', True)),
+                'shipping_is_active': bool(getattr(store, 'shipping_is_active', True)),
                 'estimated_delivery_days': store.estimated_delivery_days,
+                'shipping_config_updated_at': store.updated_at.isoformat() if store.updated_at else None,
+                'shipping_version': f'{store.updated_at.timestamp():.6f}' if store.updated_at else '1',
+                'shipping_information': build_shipping_information(get_shipping_config(store_cfg=store)),
+                'shipping_placeholders': build_shipping_placeholders(get_shipping_config(store_cfg=store)),
                 'cod_enabled': store.cod_enabled,
                 'cancellation_window_hours': store.cancellation_window_hours,
             })
@@ -233,7 +251,11 @@ class PublicAnnouncementsView(APIView):
         if location:
             qs = qs.filter(Q(display_location=location) | Q(display_location='ALL_PAGES'))
 
+        shipping_cfg = get_shipping_config()
         structured = AnnouncementSerializer(qs, many=True, context={'request': request}).data
+        for ann in structured:
+            ann['title'] = replace_shipping_placeholders(ann.get('title'), cfg=shipping_cfg)
+            ann['content'] = replace_shipping_placeholders(ann.get('content'), cfg=shipping_cfg, escape_html=True)
 
         # Also include existing legacy SiteSetting snippets ("Announcements & Snippets")
         # that contain non-empty display text and are not internal config keys.
@@ -253,8 +275,8 @@ class PublicAnnouncementsView(APIView):
                     'source': 'snippet',
                     'name': s.name,
                     'title': s.name.replace('_', ' ').title(),
-                    'content': val,
-                    'description': s.description or '',
+                    'content': replace_shipping_placeholders(val, cfg=shipping_cfg, escape_html=True),
+                    'description': replace_shipping_placeholders(s.description or '', cfg=shipping_cfg),
                     'announcement_type': 'MAINTENANCE' if is_maint else 'GENERAL',
                     'display_location': 'MAINTENANCE_BANNER' if is_maint else 'TOP_BAR',
                     'is_active': True,
@@ -297,6 +319,11 @@ class PublicPromotionalBannersView(APIView):
             valid_banners.append(b)
 
         data = PromotionalBannerSerializer(valid_banners, many=True, context={'request': request}).data
+        shipping_cfg = get_shipping_config()
+        for banner in data:
+            for field in ('title', 'subtitle', 'badge_text', 'cta_text'):
+                if banner.get(field):
+                    banner[field] = replace_shipping_placeholders(banner[field], cfg=shipping_cfg)
         return Response({
             'banners': data,
             'server_time': now.isoformat(),

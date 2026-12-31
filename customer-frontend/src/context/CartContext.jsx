@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from './AuthContext';
-import { getApiErrorMessage, ordersApi, productsApi, siteContentApi } from '../services/api';
+import { useShipping } from './ShippingContext';
+import { getApiErrorMessage, ordersApi, productsApi } from '../services/api';
 import { trackMonitoringEvent } from '../utils/monitoring';
 import {
   evaluateCartPricing,
@@ -78,7 +79,7 @@ const evaluateItemsWithOverrides = (rawItems, globalPricingTable) => {
   return { items: mergedItems, sizeGroups: evaluated.sizeGroups };
 };
 
-const computeCartTotals = (evaluatedItems, { couponDiscountPercent, freeShippingThreshold, shippingCharge }) => {
+const computeCartTotals = (evaluatedItems, { couponDiscountPercent, freeShippingThreshold, freeShippingEnabled, shippingIsActive, shippingCharge }) => {
   const safeList = Array.isArray(evaluatedItems) ? evaluatedItems : [];
   const itemsCount = safeList.reduce((sum, item) => sum + (Number(item?.quantity) || 0), 0);
   const subtotal = Number(
@@ -94,10 +95,19 @@ const computeCartTotals = (evaluatedItems, { couponDiscountPercent, freeShipping
     ) / 100).toFixed(2)
   );
   const discount = Number(((subtotal * couponDiscountPercent) / 100).toFixed(2));
-  const shipping = safeList.length === 0
-    ? 0
-    : (freeShippingThreshold > 0 && subtotal >= freeShippingThreshold ? 0 : shippingCharge);
-  const total = Number(Math.max(0, subtotal - discount + shipping).toFixed(2));
+  let shipping = 0;
+  if (safeList.length > 0) {
+    if (shippingCharge === null || shippingCharge === undefined) {
+      shipping = null;
+    } else if (!shippingIsActive || shippingCharge <= 0) {
+      shipping = 0;
+    } else if (freeShippingEnabled && freeShippingThreshold > 0 && subtotal >= freeShippingThreshold) {
+      shipping = 0;
+    } else {
+      shipping = shippingCharge;
+    }
+  }
+  const total = Number(Math.max(0, subtotal - discount + (shipping ?? 0)).toFixed(2));
   return { itemsCount, subtotal, bulkSavings, discount, shipping, total };
 };
 
@@ -206,8 +216,12 @@ export const CartProvider = ({ children }) => {
   const [coupon, setCoupon] = useState('');
   const [couponError, setCouponError] = useState('');
   const [couponSuccess, setCouponSuccess] = useState('');
-  const [shippingCharge, setShippingCharge] = useState(69);
-  const [freeShippingThreshold, setFreeShippingThreshold] = useState(0);
+  const {
+    shippingCharge,
+    freeShippingThreshold,
+    freeShippingEnabled,
+    shippingIsActive,
+  } = useShipping();
   const identityRef = useRef(null);
   const memoryCarts = useRef(new Map());
   const memoryCoupons = useRef(new Map());
@@ -522,17 +536,9 @@ export const CartProvider = ({ children }) => {
     }
   }, []);
 
-  // Initial fetch on mount
+  // Initial fetch on mount (shipping config comes from centralized ShippingContext)
   useEffect(() => {
     refreshPricing({ includeCartItems: true, force: true });
-    siteContentApi.getSettings()
-      .then((cfg) => {
-        const flat = Number(cfg?.default_shipping_charge);
-        const free = Number(cfg?.free_shipping_threshold);
-        if (Number.isFinite(flat) && flat >= 0) setShippingCharge(flat);
-        if (Number.isFinite(free) && free >= 0) setFreeShippingThreshold(free);
-      })
-      .catch(() => {});
   }, [refreshPricing]);
 
   // Refetch existing cart items once storage hydrates for active identity
@@ -1436,7 +1442,7 @@ export const CartProvider = ({ children }) => {
   const couponDiscountPercent = 0;
   const { itemsCount, subtotal, bulkSavings, shipping: baseShipping } = computeCartTotals(
     dynamicItems,
-    { couponDiscountPercent: 0, freeShippingThreshold, shippingCharge }
+    { couponDiscountPercent: 0, freeShippingThreshold, freeShippingEnabled, shippingIsActive, shippingCharge }
   );
   const {
     itemsCount: selectedItemsCount,
@@ -1445,7 +1451,7 @@ export const CartProvider = ({ children }) => {
     shipping: selectedShippingRaw,
   } = computeCartTotals(
     selectedItems,
-    { couponDiscountPercent: 0, freeShippingThreshold, shippingCharge }
+    { couponDiscountPercent: 0, freeShippingThreshold, freeShippingEnabled, shippingIsActive, shippingCharge }
   );
 
   const clientSelectedMrp = computeMrpTotals(selectedItems);
@@ -1458,12 +1464,12 @@ export const CartProvider = ({ children }) => {
   const selectedDiscount = serverCouponValid ? Number(couponQuote.discount || 0) : 0;
   const selectedShipping = serverCouponValid ? Number(couponQuote.shipping_charge ?? selectedShippingRaw) : selectedShippingRaw;
   const selectedTotal = serverCouponValid
-    ? Number(couponQuote.total_amount ?? Math.max(0, selectedSubtotal - selectedDiscount) + selectedShipping)
-    : Number((selectedSubtotal + selectedShipping).toFixed(2));
+    ? Number(couponQuote.total_amount ?? Math.max(0, selectedSubtotal - selectedDiscount) + (selectedShipping ?? 0))
+    : Number((selectedSubtotal + (selectedShipping ?? 0)).toFixed(2));
   const selectedTotalSavings = Number((selectedProductDiscount + selectedDiscount).toFixed(2));
   const discount = selectedDiscount;
   const shipping = baseShipping;
-  const total = Number((Math.max(0, subtotal - selectedDiscount) + baseShipping).toFixed(2));
+  const total = Number((Math.max(0, subtotal - selectedDiscount) + (baseShipping ?? 0)).toFixed(2));
   const allCartItemsSelected = dynamicItems.length > 0 && selectedItems.length === dynamicItems.length;
   const someCartItemsSelected = selectedItems.length > 0 && selectedItems.length < dynamicItems.length;
 

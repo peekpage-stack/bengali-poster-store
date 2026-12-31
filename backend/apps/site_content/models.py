@@ -121,9 +121,11 @@ class StoreSettings(models.Model):
         default='Thank you for supporting independent Bengali art.',
     )
 
-    # Shipping & Delivery
+    # Shipping & Delivery (single authoritative configuration)
     default_shipping_charge = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal('49.00'))
     free_shipping_threshold = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal('299.00'))
+    free_shipping_enabled = models.BooleanField(default=True)
+    shipping_is_active = models.BooleanField(default=True)
     estimated_delivery_days = models.CharField(max_length=60, default='3–5 business days')
 
     # Order & COD Configuration
@@ -150,6 +152,11 @@ class StoreSettings(models.Model):
     def save(self, *args, **kwargs):
         self.pk = 1
         super().save(*args, **kwargs)
+        try:
+            from .shipping import invalidate_shipping_cache
+            invalidate_shipping_cache(self.updated_at)
+        except Exception:
+            pass
 
     @classmethod
     def get_solo(cls):

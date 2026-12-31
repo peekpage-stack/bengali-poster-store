@@ -2,8 +2,10 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, ShieldCheck, Truck, Clock, MessageCircle } from 'lucide-react';
 import SeoHead from '../components/SeoHead';
 import { OFFICIAL_BUSINESS } from '../utils/businessInfo';
+import { useShipping } from '../context/ShippingContext';
 
 export default function OurStory() {
+  const { shippingInformation } = useShipping();
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const breadcrumbSchema = {
     '@context': 'https://schema.org',
@@ -18,7 +20,7 @@ export default function OurStory() {
     <div className="min-h-screen pb-16 sm:pb-24 bg-surface w-full max-w-full overflow-x-hidden">
       <SeoHead
         title="About Us | PeekPage"
-        description="About PeekPage — an independently operated Bengali poster e-commerce store based in Rishra, West Bengal, India with flat ₹69 India-wide shipping."
+        description={`About PeekPage — an independently operated Bengali poster e-commerce store based in Rishra, West Bengal, India. ${shippingInformation || 'Transparent India-wide shipping.'}`}
         canonicalPath="/about-us"
         schemas={[breadcrumbSchema]}
       />
@@ -53,7 +55,7 @@ export default function OurStory() {
                 <span>Simple India-Wide Shipping</span>
               </div>
               <p className="text-sm text-on-surface-variant">
-                Every order uses a straightforward flat shipping charge of <strong>₹69 across India</strong>. {OFFICIAL_BUSINESS.deliveryDatePolicy}
+                {shippingInformation || 'Shipping charges are calculated dynamically and shown clearly at checkout.'} {OFFICIAL_BUSINESS.deliveryDatePolicy}
               </p>
             </div>
 

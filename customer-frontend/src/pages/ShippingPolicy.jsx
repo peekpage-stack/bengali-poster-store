@@ -4,6 +4,7 @@ import { Truck, Clock, MapPin, PackageCheck } from 'lucide-react';
 import PolicyLayout from '../components/PolicyLayout';
 import { OFFICIAL_BUSINESS } from '../utils/businessInfo';
 import { siteContentApi } from '../services/api';
+import { useShipping } from '../context/ShippingContext';
 
 const SECTIONS = [
   { id: 'charges', label: '1. Shipping Charges Across India' },
@@ -15,6 +16,7 @@ const SECTIONS = [
 ];
 
 export default function ShippingPolicy() {
+  const { deliveryChargeLabel, shippingInformation, freeShippingEnabled, freeShippingThresholdLabel, estimatedDeliveryDays, ready, replacePlaceholders } = useShipping();
   const [effectiveDate, setEffectiveDate] = useState(OFFICIAL_BUSINESS.effectiveDate);
 
   useEffect(() => {
@@ -35,7 +37,7 @@ export default function ShippingPolicy() {
       title="Shipping & Delivery Policy"
       eyebrow="Shipping Information"
       subtitle="Transparent shipping charges across India, order confirmation timelines, and tracking information for PeekPage poster orders."
-      metaDescription="PeekPage Shipping & Delivery Policy: Flat ₹69 shipping across India. Expected delivery date is confirmed and communicated after order confirmation."
+      metaDescription={replacePlaceholders(`PeekPage Shipping & Delivery Policy: ${shippingInformation || 'Transparent India-wide shipping.'} Expected delivery date is confirmed and communicated after order confirmation.`)}
       effectiveDate={effectiveDate}
       lastUpdated={effectiveDate}
       sections={SECTIONS}
@@ -46,7 +48,9 @@ export default function ShippingPolicy() {
             <Truck className="w-4 h-4" />
             <span>Shipping Charge</span>
           </div>
-          <p className="font-headline text-3xl text-on-surface font-semibold">₹69 Flat</p>
+          <p className="font-headline text-3xl text-on-surface font-semibold">
+            {ready ? (deliveryChargeLabel === 'FREE' ? 'FREE' : `${deliveryChargeLabel} Flat`) : '—'}
+          </p>
           <p className="text-xs text-on-surface-variant">Across India (INR)</p>
         </div>
 
@@ -64,7 +68,11 @@ export default function ShippingPolicy() {
       <section id="charges" className="scroll-mt-28 space-y-3">
         <h2 className="font-headline text-2xl sm:text-3xl text-on-surface font-normal">1. Shipping Charges Across India</h2>
         <p>
-          PeekPage charges a flat shipping fee of <strong>₹69 across India</strong> per order (displayed in Indian Rupees / INR). The applicable shipping charge is calculated by the server and shown clearly in your shopping bag and checkout order summary before you place an order.
+          {shippingInformation || 'Applicable shipping charges are calculated dynamically by the server and shown clearly in your shopping bag and checkout order summary before you place an order.'}
+          {ready && freeShippingEnabled && freeShippingThresholdLabel && freeShippingThresholdLabel !== 'Disabled' && freeShippingThresholdLabel !== 'All orders' ? (
+            <> Free shipping automatically applies on orders of <strong>{freeShippingThresholdLabel}</strong> or more.</>
+          ) : null}
+          {' '}Estimated delivery window: <strong>{estimatedDeliveryDays}</strong>. The exact charge is calculated by the server and shown clearly in your shopping bag and checkout order summary before you place an order.
         </p>
         <p>
           We do not charge hidden handling fees at checkout. All orders ship from our base at <strong>{OFFICIAL_BUSINESS.address}</strong>.

@@ -4,8 +4,10 @@ import { Mail, MapPin, Clock, Send, MessageCircle, CheckCircle2, AlertCircle, Ex
 import SeoHead from '../components/SeoHead';
 import { OFFICIAL_BUSINESS } from '../utils/businessInfo';
 import { siteContentApi } from '../services/api';
+import { useShipping } from '../context/ShippingContext';
 
 export default function Contact() {
+  const { deliveryChargeLabel, ready } = useShipping();
   const [formData, setFormData] = useState({
     name: '',
     email: '',
@@ -336,7 +338,9 @@ export default function Contact() {
             <div className="p-5 rounded-2xl bg-surface-container-low border border-surface-container text-xs font-body text-on-surface-variant space-y-2">
               <p className="font-label font-bold text-on-surface uppercase tracking-wider text-[11px]">Helpful Links</p>
               <div className="flex flex-wrap gap-x-4 gap-y-1.5 font-label">
-                <Link to="/shipping-policy" className="text-primary hover:underline">Shipping (₹69 flat)</Link>
+                <Link to="/shipping-policy" className="text-primary hover:underline">
+                  {ready && deliveryChargeLabel ? `Shipping (${deliveryChargeLabel})` : 'Shipping Policy'}
+                </Link>
                 <Link to="/return-refund-policy" className="text-primary hover:underline">Replacements &amp; Cancellation</Link>
                 <Link to="/privacy-policy" className="text-primary hover:underline">Privacy Policy</Link>
                 <Link to="/terms-and-conditions" className="text-primary hover:underline">Terms &amp; Conditions</Link>

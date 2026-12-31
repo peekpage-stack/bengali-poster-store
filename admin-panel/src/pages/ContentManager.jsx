@@ -15,7 +15,38 @@ import {
 } from 'lucide-react';
 import DeleteConfirmationModal from '../components/DeleteConfirmationModal.jsx';
 import { contentApi } from '../services/contentApi';
+import { settingsApi } from '../services/settingsApi';
 import { getApiErrorMessage } from '../services/api';
+
+const SHIPPING_PLACEHOLDERS = [
+  '{{DELIVERY_CHARGE}}',
+  '{{FREE_SHIPPING_THRESHOLD}}',
+  '{{SHIPPING_INFORMATION}}',
+];
+
+function previewPlaceholders(text, cfg) {
+  if (!text || !text.includes('{{')) return text || '';
+  if (!cfg) return text;
+  const active = cfg.shipping_is_active !== false;
+  const chargeNum = active ? Number(cfg.default_shipping_charge || 0) : 0;
+  const threshNum = Number(cfg.free_shipping_threshold || 0);
+  const freeOn = cfg.free_shipping_enabled !== false && threshNum > 0;
+  const chargeLabel = chargeNum <= 0 ? 'FREE' : (Number.isInteger(chargeNum) ? `₹${chargeNum}` : `₹${chargeNum.toFixed(2)}`);
+  const threshLabel = !active || chargeNum <= 0
+    ? 'All orders'
+    : (freeOn ? (Number.isInteger(threshNum) ? `₹${threshNum}` : `₹${threshNum.toFixed(2)}`) : 'Disabled');
+  const info = !active
+    ? 'Shipping is currently FREE across India.'
+    : chargeNum <= 0
+      ? 'Free shipping across India on all orders.'
+      : (freeOn
+        ? `Flat ${chargeLabel} shipping across India (Free on orders of ${threshLabel} or more).`
+        : `Flat ${chargeLabel} shipping across India per order.`);
+  return text
+    .replace(/\{\{\s*DELIVERY_CHARGE\s*\}\}/g, chargeLabel)
+    .replace(/\{\{\s*FREE_SHIPPING_THRESHOLD\s*\}\}/g, threshLabel)
+    .replace(/\{\{\s*SHIPPING_INFORMATION\s*\}\}/g, info);
+}
 
 const SUGGESTED_KEYS = [
   ['homepage_hero_banner', 'Homepage Hero Banner'],
@@ -67,6 +98,7 @@ export default function ContentManager() {
   const [snippets, setSnippets] = useState([]);
   const [socialLinks, setSocialLinks] = useState([]);
   const [inquiries, setInquiries] = useState([]);
+  const [shippingSettings, setShippingSettings] = useState(null);
   const [inquiryFilter, setInquiryFilter] = useState('ALL');
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState(null);
@@ -81,13 +113,14 @@ export default function ContentManager() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [b, s, l, inq, ann, promos] = await Promise.all([
+      const [b, s, l, inq, ann, promos, storeCfg] = await Promise.all([
         contentApi.getBlocks(),
         contentApi.getSiteSettings(),
         contentApi.getSocialLinks(),
         contentApi.getInquiries().catch(() => []),
         contentApi.getAnnouncements().catch(() => []),
         contentApi.getPromoBanners().catch(() => []),
+        settingsApi.getSettings().catch(() => null),
       ]);
       setBlocks(b);
       setSnippets(s);
@@ -95,6 +128,7 @@ export default function ContentManager() {
       setInquiries(inq);
       setAnnouncements(ann);
       setPromoBanners(promos);
+      setShippingSettings(storeCfg);
     } catch (err) {
       setNotice({ type: 'error', text: getApiErrorMessage(err, 'Could not load website content.') });
     } finally {
@@ -1040,6 +1074,22 @@ export default function ContentManager() {
             </div>
             <div>
               <label className="label">English Content *</label>
+              <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="text-muted">Insert dynamic shipping placeholder:</span>
+                {SHIPPING_PLACEHOLDERS.map((ph) => (
+                  <button
+                    key={ph}
+                    type="button"
+                    onClick={() => setBlockModal((m) => ({
+                      ...m,
+                      data: { ...m.data, content_en: `${m.data.content_en || ''}${m.data.content_en ? ' ' : ''}${ph}` },
+                    }))}
+                    className="rounded border border-line bg-paper px-1.5 py-0.5 font-mono text-[10px] font-semibold text-terracotta hover:bg-sand"
+                  >
+                    {ph}
+                  </button>
+                ))}
+              </div>
               <textarea
                 rows={4}
                 className="field"
@@ -1047,6 +1097,14 @@ export default function ContentManager() {
                 onChange={(e) => setBlockModal((m) => ({ ...m, data: { ...m.data, content_en: e.target.value } }))}
                 required
               />
+              {String(blockModal.data.content_en || '').includes('{{') && (
+                <div className="mt-2 rounded-lg border border-line bg-paper p-2.5 text-xs text-ink">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-muted mb-1">
+                    Live Placeholder Preview
+                  </span>
+                  <p className="whitespace-pre-wrap">{previewPlaceholders(blockModal.data.content_en, shippingSettings)}</p>
+                </div>
+              )}
             </div>
             <div>
               <label className="label">Bengali Content (optional)</label>

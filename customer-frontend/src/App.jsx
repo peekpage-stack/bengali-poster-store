@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import { CartProvider } from './context/CartContext';
+import { ShippingProvider } from './context/ShippingContext';
 import { WishlistProvider } from './context/WishlistContext';
 
 import Navbar from './components/Navbar';
@@ -73,9 +74,10 @@ function NoIndex({ title, children }) {
 export default function App() {
   return (
     <AuthProvider>
-      <WishlistProvider>
-        <CartProvider>
-          <Router>
+      <ShippingProvider>
+        <WishlistProvider>
+          <CartProvider>
+            <Router>
             <ScrollToTop />
             <MonitoringTracker />
             <div className="flex flex-col min-h-screen w-full max-w-full overflow-x-hidden bg-surface text-on-surface antialiased selection:bg-primary selection:text-white">
@@ -130,6 +132,7 @@ export default function App() {
           </Router>
         </CartProvider>
       </WishlistProvider>
+      </ShippingProvider>
     </AuthProvider>
   );
 }

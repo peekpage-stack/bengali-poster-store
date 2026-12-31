@@ -4,6 +4,7 @@ import { Sparkles, ArrowRight, Layers, Palette } from 'lucide-react';
 import RevealOnScroll from '../components/RevealOnScroll';
 import SeoHead from '../components/SeoHead';
 import { productsApi } from '../services/api';
+import { useShipping } from '../context/ShippingContext';
 import { formatINRPrice } from '../utils/posterPricing';
 
 function CollectionCollage({ images = [], heroImage, alt }) {
@@ -72,6 +73,7 @@ function CollectionCollage({ images = [], heroImage, alt }) {
 }
 
 export default function Collections() {
+  const { shippingInformation } = useShipping();
   const [collections, setCollections] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -107,7 +109,7 @@ export default function Collections() {
     <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-surface pb-16 sm:pb-24">
       <SeoHead
         title="Bengali Poster Collections & Categories | PeekPage"
-        description="Explore curated Bengali poster categories and collections at PeekPage with transparent INR pricing and flat ₹69 India-wide shipping."
+        description={`Explore curated Bengali poster categories and collections at PeekPage with transparent INR pricing. ${shippingInformation || 'India-wide shipping.'}`}
         canonicalPath="/collections"
         schemas={[breadcrumbSchema]}
       />

@@ -16,12 +16,14 @@ import { ProductGridSkeleton } from '../components/ProductCardSkeleton';
 import QuickViewModal from '../components/QuickViewModal';
 import SeoHead from '../components/SeoHead';
 import { useCart } from '../context/CartContext';
+import { useShipping } from '../context/ShippingContext';
 import { productsApi } from '../services/api';
 
 const PAGE_SIZE = 12;
 
 export default function Shop() {
   const { priceRevision } = useCart();
+  const { shippingInformation } = useShipping();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const initialSearch = searchParams.get('search') || '';
@@ -225,8 +227,8 @@ export default function Shop() {
     ? `${activeCategoryNames[0]} Posters Online | PeekPage`
     : 'Shop Bengali Posters Online | PeekPage';
   const shopDescription = activeCategoryNames.length === 1
-    ? `Browse ${activeCategoryNames[0]} Bengali posters at PeekPage with transparent INR pricing, A5/A4/A3 sizes, and flat ₹69 India-wide shipping.`
-    : 'Browse all active Bengali posters at PeekPage with transparent INR pricing, A5/A4/A3 sizes, mixed-design bulk discounts, and flat ₹69 India-wide shipping.';
+    ? `Browse ${activeCategoryNames[0]} Bengali posters at PeekPage with transparent INR pricing and A5/A4/A3 sizes. ${shippingInformation || ''}`.trim()
+    : `Browse all active Bengali posters at PeekPage with transparent INR pricing, A5/A4/A3 sizes, and mixed-design bulk discounts. ${shippingInformation || ''}`.trim();
   const breadcrumbSchema = {
     '@context': 'https://schema.org',
     '@type': 'BreadcrumbList',

@@ -208,6 +208,9 @@ def llms_txt(request):
     categories = list(Category.objects.filter(is_active=True).order_by('display_order', 'name_en')[:30])
     social_links = list(SocialMediaLink.objects.filter(is_active=True).order_by('display_order'))
 
+    from apps.site_content.shipping import build_shipping_information, get_shipping_config
+    shipping_line = build_shipping_information(get_shipping_config(store_cfg=store))
+
     lines = [
         f'# {store.store_name or "PeekPage"}',
         '',
@@ -219,7 +222,7 @@ def llms_txt(request):
         f'- Support Email: {store.contact_email}',
         f'- Support Hours: {store.business_hours or "24 hours a day, 7 days a week"}',
         f'- Currency: {store.currency_code} ({store.currency_symbol})',
-        f'- Shipping: Flat ₹{int(store.default_shipping_charge) if store.default_shipping_charge == int(store.default_shipping_charge) else store.default_shipping_charge} across India. The expected delivery date is confirmed and communicated after order confirmation.',
+        f'- Shipping: {shipping_line} The expected delivery date is confirmed and communicated after order confirmation.',
     ]
     if store.whatsapp_number:
         lines.append(f'- WhatsApp: {store.whatsapp_number}')

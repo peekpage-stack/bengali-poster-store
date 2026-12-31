@@ -168,6 +168,7 @@ class Order(models.Model):
     )
     tax_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0, help_text="Tax / VAT component.")
     shipping_charge = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    shipping_rule = models.CharField(max_length=40, blank=True, default='', help_text="Immutable shipping rule snapshot applied at order creation (e.g. FLAT_RATE, FREE_SHIPPING_THRESHOLD).")
     discount_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     total_mrp = models.DecimalField(max_digits=10, decimal_places=2, default=0, help_text="Snapshot total MRP across all line items.")
     product_discount_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0, help_text="Snapshot product-level savings (Total MRP - Selling Subtotal).")

@@ -1,8 +1,10 @@
 import { Link } from 'react-router-dom';
 import { ShieldCheck, Truck, Clock, Mail, MessageCircle, ExternalLink } from 'lucide-react';
 import { OFFICIAL_BUSINESS } from '../utils/businessInfo';
+import { useShipping } from '../context/ShippingContext';
 
 export default function Footer() {
+  const { deliveryChargeLabel, shippingSummary, ready } = useShipping();
   return (
     <footer className="relative mt-20 overflow-hidden border-t border-outline-variant/50 bg-surface-container text-on-surface">
       <div className="pointer-events-none absolute inset-0 paper-grain opacity-50" aria-hidden="true" />
@@ -25,7 +27,7 @@ export default function Footer() {
                 <Truck className="h-4 w-4" />
               </span>
               <div className="font-label text-left">
-                <span className="block text-xs font-semibold text-on-surface">Flat ₹69 Shipping</span>
+                <span className="block text-xs font-semibold text-on-surface">{shippingSummary}</span>
                 <span className="block text-[11px] text-on-surface-variant">Across India</span>
               </div>
             </div>
@@ -161,7 +163,9 @@ export default function Footer() {
           <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
             <Link to="/privacy-policy" className="transition-colors hover:text-primary">Privacy</Link>
             <Link to="/terms-and-conditions" className="transition-colors hover:text-primary">Terms</Link>
-            <Link to="/shipping-policy" className="transition-colors hover:text-primary">Shipping (₹69)</Link>
+            <Link to="/shipping-policy" className="transition-colors hover:text-primary">
+              {ready && deliveryChargeLabel ? `Shipping (${deliveryChargeLabel})` : 'Shipping'}
+            </Link>
             <Link to="/return-refund-policy" className="transition-colors hover:text-primary">Returns</Link>
             <Link to="/contact-us" className="transition-colors hover:text-primary">Contact</Link>
           </div>

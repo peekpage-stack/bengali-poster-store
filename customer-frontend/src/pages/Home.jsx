@@ -22,6 +22,7 @@ import SeoHead from '../components/SeoHead';
 import { AnnouncementSection, PromotionalBannerStrip } from '../components/DynamicPromotionsAndNotices';
 import { OFFICIAL_BUSINESS } from '../utils/businessInfo';
 import { useCart } from '../context/CartContext';
+import { useShipping } from '../context/ShippingContext';
 import {
   homepageApi,
   unifiedProductsApi,
@@ -33,6 +34,7 @@ import { getAvailableSizeOptions } from '../utils/posterPricing';
 
 export default function Home() {
   const { priceRevision } = useCart();
+  const { deliveryChargeLabel, shippingSummary, ready } = useShipping();
   const [selectedFilter, setSelectedFilter] = useState('All');
   const [unifiedHome, setUnifiedHome] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -330,7 +332,9 @@ export default function Home() {
                   <span className="text-xs leading-tight">Mix &amp; Save Tiers</span>
                 </div>
                 <div>
-                  <span className="block text-sm font-bold text-on-surface sm:text-base">₹69 Flat</span>
+                  <span className="block text-sm font-bold text-on-surface sm:text-base">
+                    {ready && deliveryChargeLabel ? `${deliveryChargeLabel} Flat` : 'Flat Rate'}
+                  </span>
                   <span className="text-xs leading-tight">India-Wide Shipping</span>
                 </div>
                 <div>
@@ -962,7 +966,7 @@ export default function Home() {
               },
               {
                 icon: Truck,
-                title: 'Flat ₹69 Shipping',
+                title: shippingSummary,
                 text: 'Simple flat shipping across India in INR. Your expected delivery date is shared clearly after order confirmation.',
               },
               {

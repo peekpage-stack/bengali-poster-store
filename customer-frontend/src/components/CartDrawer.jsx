@@ -531,7 +531,9 @@ export default function CartDrawer() {
                 <div className="flex justify-between">
                   <span>Shipping</span>
                   <span className="text-on-surface font-medium">
-                    {shipping === 0 ? <span className="text-secondary font-bold">FREE</span> : formatINRPrice(shipping)}
+                    {shipping === null
+                      ? <span className="text-on-surface-variant">Calculated at checkout</span>
+                      : shipping === 0 ? <span className="text-secondary font-bold">FREE</span> : formatINRPrice(shipping)}
                   </span>
                 </div>
                 <div className="pt-2 border-t border-surface-container flex justify-between items-baseline">

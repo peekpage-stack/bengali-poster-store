@@ -812,21 +812,13 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None, merch_pro
                 code='unsupported_coupon',
             )
 
-    free_threshold = FREE_SHIPPING_THRESHOLD
-    std_shipping = STANDARD_SHIPPING_CHARGE
-    try:
-        from apps.site_content.models import StoreSettings
-        store_cfg = StoreSettings.get_solo()
-        free_threshold = store_cfg.free_shipping_threshold
-        std_shipping = store_cfg.default_shipping_charge
-    except Exception:
-        pass
-
-    shipping_charge = (
-        Decimal('0.00')
-        if (is_free_shipping_coupon or (free_threshold > Decimal('0.00') and subtotal >= free_threshold))
-        else std_shipping
+    from apps.site_content.shipping import calculate_shipping
+    shipping_info = calculate_shipping(
+        subtotal,
+        is_free_shipping_coupon=is_free_shipping_coupon,
     )
+    shipping_charge = shipping_info['shipping_charge']
+    shipping_rule = shipping_info['rule']
     tax_amount = Decimal('0.00')
     product_subtotal = _money(sum(
         (it['subtotal'] for it in priced_items if not it.get('is_bundle') and it.get('product_type') != 'MERCHANDISE'),
@@ -856,6 +848,7 @@ def calculate_checkout(items, coupon_code='', posters=None, user=None, merch_pro
         'subtotal': subtotal,
         'eligible_subtotal': _money(eligible_subtotal),
         'shipping_charge': shipping_charge,
+        'shipping_rule': shipping_rule,
         'tax_amount': tax_amount,
         'discount': discount,
         'total_savings': total_savings,
@@ -900,6 +893,7 @@ def quote_response(quote):
         'subtotal': f"{quote['subtotal']:.2f}",
         'eligible_subtotal': f"{quote.get('eligible_subtotal', quote['subtotal']):.2f}",
         'shipping_charge': f"{quote['shipping_charge']:.2f}",
+        'shipping_rule': quote.get('shipping_rule', 'FLAT_RATE'),
         'tax_amount': f"{quote.get('tax_amount', Decimal('0.00')):.2f}",
         'discount': f"{quote['discount']:.2f}",
         'total_savings': f"{quote.get('total_savings', quote['discount']):.2f}",

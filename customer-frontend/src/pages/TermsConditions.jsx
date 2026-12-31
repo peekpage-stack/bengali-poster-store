@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import PolicyLayout from '../components/PolicyLayout';
 import { OFFICIAL_BUSINESS } from '../utils/businessInfo';
 import { siteContentApi } from '../services/api';
+import { useShipping } from '../context/ShippingContext';
 
 const SECTIONS = [
   { id: 'acceptance', label: '1. Introduction & Acceptance' },
@@ -19,6 +20,7 @@ const SECTIONS = [
 ];
 
 export default function TermsConditions() {
+  const { shippingInformation } = useShipping();
   const [effectiveDate, setEffectiveDate] = useState(OFFICIAL_BUSINESS.effectiveDate);
 
   useEffect(() => {
@@ -89,7 +91,7 @@ export default function TermsConditions() {
       <section id="shipping-cancellation" className="scroll-mt-28 space-y-3">
         <h2 className="font-headline text-2xl sm:text-3xl text-on-surface font-normal">5. Shipping &amp; Cancellations</h2>
         <ul className="list-disc pl-5 space-y-1.5">
-          <li>Standard shipping is a flat <strong>₹69 across India</strong>.</li>
+          <li>{shippingInformation || 'Standard India-wide shipping is calculated dynamically by our server at checkout.'}</li>
           <li>{OFFICIAL_BUSINESS.deliveryDatePolicy}</li>
           <li>Order cancellation requests are only accepted <strong>before dispatch</strong> via email ({OFFICIAL_BUSINESS.email}), WhatsApp, or Instagram. Full cancellation steps are listed in our{' '}
             <Link to="/return-refund-policy" className="text-primary font-semibold hover:underline">Return, Refund &amp; Exchange Policy</Link>.

@@ -6,6 +6,7 @@ import SeoHead from '../components/SeoHead';
 import { PromotionalBannerStrip } from '../components/DynamicPromotionsAndNotices';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
+import { useShipping } from '../context/ShippingContext';
 import { productsApi, FRAME_FINISHES, MAT_OPTIONS } from '../services/api';
 import { formatINRPrice } from '../utils/posterPricing';
 
@@ -544,6 +545,7 @@ function BundlePurchaseBox({ collection }) {
 export default function CollectionDetail() {
   const { id } = useParams();
   const { priceRevision } = useCart();
+  const { shippingInformation } = useShipping();
   const [quickViewProduct, setQuickViewProduct] = useState(null);
   const [requestState, setRequestState] = useState({
     id: null,
@@ -604,7 +606,7 @@ export default function CollectionDetail() {
   const colTitle = collection.name || 'Collection';
   const colDesc = collection.description
     ? collection.description.slice(0, 155)
-    : `Explore ${colTitle} Bengali posters at PeekPage. Flat ₹69 shipping across India.`;
+    : `Explore ${colTitle} Bengali posters at PeekPage. ${shippingInformation || 'India-wide shipping.'}`;
   const breadcrumbSchema = {
     '@context': 'https://schema.org',
     '@type': 'BreadcrumbList',

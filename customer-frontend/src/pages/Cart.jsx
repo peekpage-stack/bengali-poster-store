@@ -691,7 +691,9 @@ export default function Cart() {
                 <dd className="font-semibold text-on-surface">
                   {selectedItems.length === 0
                     ? formatINRPrice(0)
-                    : selectedShipping === 0 ? <span className="text-secondary font-bold">FREE</span> : formatINRPrice(selectedShipping)}
+                    : selectedShipping === null
+                      ? <span className="text-on-surface-variant">Calculated at checkout</span>
+                      : selectedShipping === 0 ? <span className="text-secondary font-bold">FREE</span> : formatINRPrice(selectedShipping)}
                 </dd>
               </div>
               <div className="flex items-baseline justify-between border-t border-surface-container pt-3">

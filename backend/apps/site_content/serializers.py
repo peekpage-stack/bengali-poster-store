@@ -159,6 +159,8 @@ class StoreSettingsSerializer(serializers.ModelSerializer):
             'invoice_footer_note',
             'default_shipping_charge',
             'free_shipping_threshold',
+            'free_shipping_enabled',
+            'shipping_is_active',
             'estimated_delivery_days',
             'order_id_prefix',
             'minimum_order_amount',

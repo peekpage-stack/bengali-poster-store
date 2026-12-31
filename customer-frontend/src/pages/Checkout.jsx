@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, ChevronDown, ChevronUp, Clock, Layers, Lock, Minus, Plus, RefreshCw, ShieldCheck, Tag, Trash2, X, Zap } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
+import { useShipping } from '../context/ShippingContext';
 import OrderTruckOverlay from '../components/OrderTruckOverlay';
 import BulkDiscountProgress from '../components/BulkDiscountProgress';
 import CelebrationOverlay from '../components/CelebrationOverlay';
@@ -131,6 +132,7 @@ export default function Checkout() {
     removeCouponIfMatches,
     cartReady,
   } = useCart();
+  const { deliveryChargeLabel, ready: shippingReady } = useShipping();
 
   const isBuyNowMode = checkoutSession?.mode === 'buy_now' && Array.isArray(buyNowItems) && buyNowItems.length > 0;
   const items = isBuyNowMode ? buyNowItems : selectedItems;
@@ -1450,7 +1452,9 @@ export default function Checkout() {
                 Stock is rechecked and deducted only if the transaction commits successfully. View our{' '}
                 <Link to="/privacy-policy" className="text-primary hover:underline">Privacy Policy</Link>,{' '}
                 <Link to="/terms-and-conditions" className="text-primary hover:underline">Terms</Link>,{' '}
-                <Link to="/shipping-policy" className="text-primary hover:underline">Shipping (₹69)</Link>, and{' '}
+                <Link to="/shipping-policy" className="text-primary hover:underline">
+                  {shippingReady && deliveryChargeLabel ? `Shipping (${deliveryChargeLabel})` : 'Shipping Policy'}
+                </Link>, and{' '}
                 <Link to="/return-refund-policy" className="text-primary hover:underline">Return &amp; Refund Policy</Link>.
               </p>
               {preview && <p className="text-[10px] text-secondary flex items-center justify-center gap-1"><CheckCircle2 className="w-3 h-3" />Current quote verified by the store API</p>}

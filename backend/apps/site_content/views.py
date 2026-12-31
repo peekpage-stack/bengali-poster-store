@@ -390,26 +390,55 @@ class StoreSettingsAdminView(generics.RetrieveUpdateAPIView):
     def update(self, request, *args, **kwargs):
         partial = kwargs.pop('partial', False)
         instance = self.get_object()
+        prev_shipping = {
+            'default_shipping_charge': f'{instance.default_shipping_charge:.2f}',
+            'free_shipping_threshold': f'{instance.free_shipping_threshold:.2f}',
+            'free_shipping_enabled': bool(getattr(instance, 'free_shipping_enabled', True)),
+            'shipping_is_active': bool(getattr(instance, 'shipping_is_active', True)),
+            'estimated_delivery_days': instance.estimated_delivery_days,
+        }
         serializer = self.get_serializer(instance, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
         updated = serializer.save(updated_by=request.admin_user.get('username', 'admin'))
 
+        from .shipping import build_shipping_information, get_shipping_config, invalidate_shipping_cache
+        new_version = invalidate_shipping_cache(updated.updated_at)
+        shipping_cfg = get_shipping_config(store_cfg=updated)
+        new_shipping = {
+            'default_shipping_charge': f'{updated.default_shipping_charge:.2f}',
+            'free_shipping_threshold': f'{updated.free_shipping_threshold:.2f}',
+            'free_shipping_enabled': bool(getattr(updated, 'free_shipping_enabled', True)),
+            'shipping_is_active': bool(getattr(updated, 'shipping_is_active', True)),
+            'estimated_delivery_days': updated.estimated_delivery_days,
+        }
+        shipping_changes = {
+            k: {'previous': prev_shipping[k], 'new': new_shipping[k]}
+            for k in new_shipping
+            if prev_shipping[k] != new_shipping[k]
+        }
+
         try:
             from apps.admin_auth.mongo import get_admin_logs_collection
-            get_admin_logs_collection().insert_one({
+            log_entry = {
                 'admin': request.admin_user.get('username', 'admin'),
                 'admin_id': str(request.admin_user.get('_id', '')),
                 'action': 'STORE_SETTINGS_UPDATED',
                 'updated_fields': sorted(list(serializer.validated_data.keys())),
                 'timestamp': timezone.now(),
-            })
+            }
+            if shipping_changes:
+                log_entry['shipping_changes'] = shipping_changes
+            get_admin_logs_collection().insert_one(log_entry)
         except Exception:
             pass
 
+        payload_settings = self.get_serializer(updated).data
+        payload_settings['shipping_version'] = new_version
+        payload_settings['shipping_information'] = build_shipping_information(shipping_cfg)
         return Response(
             {
                 'message': 'Store settings saved successfully.',
-                'settings': self.get_serializer(updated).data,
+                'settings': payload_settings,
             },
             status=status.HTTP_200_OK,
         )
