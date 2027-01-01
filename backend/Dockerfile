@@ -1,9 +1,15 @@
-FROM python:3.11-slim
+FROM python:3.12-slim
 
 WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
+
+# System packages needed by Pillow/ReportLab/psycopg2 runtime stability & TLS
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    libpq5 \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.lock .
 RUN pip install --no-cache-dir --requirement requirements.lock

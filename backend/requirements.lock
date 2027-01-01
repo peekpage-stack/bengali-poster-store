@@ -1,16 +1,31 @@
+# PeekPage Django Backend — Reproducible Production Lockfile
+# Generated from verified runtime environment (Django 5.2.19)
+# Includes all runtime dependencies + transitive packages required by
+# Razorpay SDK, ReportLab PDF invoices, MongoDB admin auth, PostgreSQL, and Gunicorn.
+# NOTE: If enabling REDIS_URL in production, install redis>=5.2,<6 on the VPS
+# (e.g. uncomment below and regenerate this lockfile inside the build container).
+# redis==5.2.1
+
 asgiref==3.13.0
 bcrypt==5.0.0
+certifi==2026.11.20
+charset-normalizer==3.5.3
 Django==5.2.19
 django-cors-headers==4.9.0
 djangorestframework==3.18.3
 djangorestframework-simplejwt==5.5.1
 dnspython==2.9.2
 gunicorn==23.0.0; sys_platform != "win32"
+idna==3.20
 Pillow==13.0.0
 psycopg2-binary==2.9.13
 PyJWT==2.15.1
 pymongo==4.20.2
 python-dotenv==1.2.4
+razorpay==2.0.2
+reportlab==5.2.0
+requests==2.34.2
 sqlparse==0.6.1
 tzdata==2026.6
+urllib3==2.8.0
 whitenoise==6.12.0

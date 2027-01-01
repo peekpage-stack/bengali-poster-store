@@ -12,9 +12,6 @@ export default defineConfig({
             if (id.includes('react-router') || id.includes('react-dom') || id.includes('/react/')) {
               return 'react-vendor';
             }
-            if (id.includes('recharts') || id.includes('d3-')) {
-              return 'charts-vendor';
-            }
             if (id.includes('lucide-react') || id.includes('axios')) {
               return 'ui-vendor';
             }

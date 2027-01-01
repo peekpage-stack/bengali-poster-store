@@ -15,9 +15,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Always load .env without overriding variables injected by aaPanel/systemd
 load_dotenv(BASE_DIR / '.env', override=False)
 
-RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "")
-RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET", "")
-RAZORPAY_WEBHOOK_SECRET = os.getenv("RAZORPAY_WEBHOOK_SECRET", "")
+RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "").strip()
+RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
+RAZORPAY_WEBHOOK_SECRET = os.getenv("RAZORPAY_WEBHOOK_SECRET", "").strip()
 
 
 def env_bool(name, default):
@@ -100,12 +100,23 @@ if APP_ENV == 'production' and (
 SECRET_KEY = configured_secret_key or secrets.token_urlsafe(50)
 
 
-#ngrok added for testin
+# Production Razorpay live-mode safeguard (opt-in: never silently switches modes)
+RAZORPAY_LIVE_MODE_REQUIRED = env_bool('RAZORPAY_LIVE_MODE_REQUIRED', False)
+if APP_ENV == 'production' and RAZORPAY_LIVE_MODE_REQUIRED:
+    if not (RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET):
+        raise ImproperlyConfigured(
+            'RAZORPAY_LIVE_MODE_REQUIRED=True requires RAZORPAY_KEY_ID, '
+            'RAZORPAY_KEY_SECRET, and RAZORPAY_WEBHOOK_SECRET.'
+        )
+    if not RAZORPAY_KEY_ID.startswith('rzp_live_'):
+        raise ImproperlyConfigured(
+            'RAZORPAY_LIVE_MODE_REQUIRED=True rejects non-live Razorpay keys (expected rzp_live_ prefix).'
+        )
 
 ALLOWED_HOSTS = list(dict.fromkeys([
     *env_list(
         'DJANGO_ALLOWED_HOSTS',
-        ['127.0.0.1', 'localhost', '100.76.116.53','.ngrok-free.dev'],
+        ['127.0.0.1', 'localhost', '.ngrok-free.dev'] if APP_ENV == 'development' else [],
     ),
     *(['.trycloudflare.com'] if APP_ENV == 'development' else []),
 ]))
@@ -376,11 +387,11 @@ MAX_PRODUCT_IMAGE_PIXELS = env_int(
 
 CUSTOMER_FRONTEND_URL = frontend_origin(
     'CUSTOMER_FRONTEND_URL',
-    'http://100.76.116.53:8081',
+    'http://localhost:5173' if APP_ENV == 'development' else '',
 )
 ADMIN_FRONTEND_URL = frontend_origin(
     'ADMIN_FRONTEND_URL',
-    'http://100.76.116.53:8787',
+    'http://localhost:5174' if APP_ENV == 'development' else '',
 )
 if APP_ENV == 'production' and (
     not os.getenv('CUSTOMER_FRONTEND_URL') or not os.getenv('ADMIN_FRONTEND_URL')

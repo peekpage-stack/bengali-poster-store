@@ -31,3 +31,10 @@ charset-normalizer==3.5.3
 
 # Payments (Razorpay Standard Checkout)
 razorpay==2.0.2
+requests==2.34.2
+certifi==2026.11.20
+idna==3.20
+urllib3==2.8.0
+
+# Optional Redis cache client (required ONLY when REDIS_URL is configured)
+# redis>=5.2,<6

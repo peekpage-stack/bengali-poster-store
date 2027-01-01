@@ -24,6 +24,20 @@ def database_is_ready():
     return True
 
 
+def mongo_is_ready():
+    """Lightweight ping against MongoDB admin authentication database (no secrets leaked)."""
+    try:
+        from apps.admin_auth.mongo import get_mongo_client
+        get_mongo_client().admin.command('ping')
+    except Exception as error:
+        logger.error(
+            'MongoDB readiness check failed.',
+            extra={'exception_type': type(error).__name__},
+        )
+        return False
+    return True
+
+
 def cache_is_ready():
     try:
         cache.set('__peekpage_health__', '1', timeout=10)
@@ -39,18 +53,26 @@ def cache_is_ready():
 @require_GET
 @never_cache
 def liveness(request):
+    """Indicates Django process is alive and serving requests."""
     return JsonResponse({'status': 'ok'})
 
 
 @require_GET
 @never_cache
 def readiness(request):
+    """
+    Indicates critical dependencies (PostgreSQL, MongoDB, cache) are accessible.
+    Never exposes credentials, URIs, or internal error messages.
+    """
     db_ok = database_is_ready()
-    if not db_ok:
-        return JsonResponse({'status': 'not_ready', 'database': 'down'}, status=503)
+    mongo_ok = mongo_is_ready()
     cache_ok = cache_is_ready()
-    return JsonResponse({
-        'status': 'ready',
-        'database': 'ok',
+
+    overall_ok = db_ok and mongo_ok
+    payload = {
+        'status': 'ready' if overall_ok else 'not_ready',
+        'database': 'ok' if db_ok else 'down',
+        'mongodb': 'ok' if mongo_ok else 'down',
         'cache': 'ok' if cache_ok else 'degraded',
-    })
+    }
+    return JsonResponse(payload, status=200 if overall_ok else 503)
